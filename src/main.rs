@@ -15312,6 +15312,26 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        cli::CliAction::PreviewMap {
+            script_path,
+            target,
+            output_path,
+            scale,
+            check_only,
+            quiet,
+        } => {
+            if let Err(err) = preview::cmd_preview_map(
+                &script_path,
+                target.as_deref(),
+                output_path.as_deref(),
+                scale,
+                check_only,
+                quiet,
+            ) {
+                eprintln!("Error: {}", err);
+                std::process::exit(1);
+            }
+        }
         cli::CliAction::Build {
             script_path,
             output_path,

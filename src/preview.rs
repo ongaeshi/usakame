@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -10,7 +10,10 @@ use crate::sound::{
     MusicData, SAMPLE_RATE, SfxData, SoundKey, is_builtin_preset, parse_tail_sounds,
     synthesize_preset_pcm,
 };
-use crate::{SpriteData, parse_tail_resources_full};
+use crate::{
+    BankData, MapObject, SpriteData, Tilemap, UnresolvedMapToken, normalize_map_name,
+    parse_tail_maps_and_objects, parse_tail_resources_full,
+};
 
 // ==========================================
 // 共通 RGBA 描画・PNG 書き出しヘルパ
@@ -1393,6 +1396,884 @@ pub fn cmd_preview_sfx(
                 }
             }
         }
+    }
+
+    Ok(())
+}
+
+// ==========================================
+// `uk preview map` / `uk map`
+// ==========================================
+
+pub struct MapPreviewItem {
+    pub name: String,
+    pub display_name: String,
+    pub tilemap: Tilemap,
+    pub width: usize,
+    pub height: usize,
+    pub tile_w: usize,
+    pub tile_h: usize,
+    pub placed_cells: usize,
+    pub empty_cells: usize,
+    pub unique_tiles: usize,
+    pub objects: Vec<MapObject>,
+    pub missing_by_id: BTreeMap<i32, Vec<(i32, i32)>>,
+    pub missing_cells: HashMap<(i32, i32), i32>,
+    pub unresolved_tokens: Vec<UnresolvedMapToken>,
+    pub unresolved_cells: HashMap<(i32, i32), String>,
+}
+
+fn default_map_output_path(script_path: &Path, target: Option<&str>) -> PathBuf {
+    let stem = script_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("map");
+    if let Some(t) = target {
+        PathBuf::from(format!(
+            "screenshots/{}_{}.png",
+            stem,
+            sanitize_filename_part(t)
+        ))
+    } else {
+        PathBuf::from(format!("screenshots/{}_map.png", stem))
+    }
+}
+
+fn bank_tile_has_pixels(bank0: Option<&BankData>, tile_id: i32) -> bool {
+    let Some(bank) = bank0 else {
+        return false;
+    };
+    if tile_id < 0 || bank.sheet_width < 16 || bank.sheet_height < 16 {
+        return false;
+    }
+    let cols = (bank.sheet_width / 16).max(1) as i32;
+    let ux = (tile_id % cols) * 16;
+    let vy = (tile_id / cols) * 16;
+    if ux < 0
+        || vy < 0
+        || (ux + 16) as u16 > bank.sheet_width
+        || (vy + 16) as u16 > bank.sheet_height
+    {
+        return false;
+    }
+    let bw = bank.width as usize;
+    for py in 0..16usize {
+        for px in 0..16usize {
+            let off = ((vy as usize + py) * bw + (ux as usize + px)) * 4;
+            if bank.rgba.get(off + 3).copied().unwrap_or(0) > 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn build_map_preview_items(
+    tail_data: &str,
+    sprites: &HashMap<i32, SpriteData>,
+    banks: &HashMap<i32, BankData>,
+    name_table: &HashMap<String, Vec<i32>>,
+    target: Option<&str>,
+    script_path: &Path,
+) -> Result<(Vec<MapPreviewItem>, bool), String> {
+    let empty_aliases: HashMap<char, i32> = HashMap::new();
+    let (store, _aliases) = parse_tail_maps_and_objects(tail_data, &empty_aliases, name_table);
+
+    if store.order.is_empty() {
+        if let Some(t) = target {
+            let clean = normalize_map_name(t);
+            return Err(format!(
+                "Map `:{}` not found in `{}` (no @MAP definitions)",
+                clean,
+                script_path.display()
+            ));
+        }
+        return Ok((Vec::new(), true));
+    }
+
+    let selected_names: Vec<String> = if let Some(t) = target {
+        let clean = normalize_map_name(t);
+        if !store.order.iter().any(|n| n == &clean) {
+            return Err(format!(
+                "Map `:{}` not found in `{}`",
+                clean,
+                script_path.display()
+            ));
+        }
+        vec![clean]
+    } else {
+        store.order.clone()
+    };
+
+    let bank0 = banks.get(&0);
+    let mut items = Vec::with_capacity(selected_names.len());
+
+    for name in selected_names {
+        let tmap = store
+            .maps
+            .get(&name)
+            .map(|rc| rc.borrow().clone())
+            .unwrap_or_default();
+
+        let mut max_x = tmap.width.max(0);
+        let mut max_y = tmap.height.max(0);
+        for &(cx, cy) in tmap.cells.keys() {
+            if cx >= 0 && cx + 1 > max_x {
+                max_x = cx + 1;
+            }
+            if cy >= 0 && cy + 1 > max_y {
+                max_y = cy + 1;
+            }
+        }
+        let unresolved_for_map: Vec<UnresolvedMapToken> = store
+            .unresolved_tokens
+            .iter()
+            .filter(|u| u.map_name == name)
+            .cloned()
+            .collect();
+        for u in &unresolved_for_map {
+            if u.x >= 0 && u.x + 1 > max_x {
+                max_x = u.x + 1;
+            }
+            if u.y >= 0 && u.y + 1 > max_y {
+                max_y = u.y + 1;
+            }
+        }
+
+        let width = max_x.max(1) as usize;
+        let height = max_y.max(1) as usize;
+
+        let mut tile_w = 16usize;
+        let mut tile_h = 16usize;
+        let mut placed_cells = 0usize;
+        let mut unique_ids = BTreeSet::new();
+        let mut missing_by_id: BTreeMap<i32, Vec<(i32, i32)>> = BTreeMap::new();
+        let mut missing_cells: HashMap<(i32, i32), i32> = HashMap::new();
+
+        // タイルサイズをマップ内で最初に解決できたスプライトに合わせる
+        let mut sorted_cells: Vec<((i32, i32), i32)> =
+            tmap.cells.iter().map(|(&k, &v)| (k, v)).collect();
+        sorted_cells.sort_by_key(|&((cx, cy), _)| (cy, cx));
+
+        let mut found_tile_size = false;
+        for ((cx, cy), tile_id) in sorted_cells {
+            if tile_id < 0 {
+                continue;
+            }
+            placed_cells += 1;
+            unique_ids.insert(tile_id);
+            if let Some(sp) = sprites.get(&tile_id) {
+                if !found_tile_size {
+                    tile_w = (sp.width as usize).max(1);
+                    tile_h = (sp.height as usize).max(1);
+                    found_tile_size = true;
+                }
+            } else if !bank_tile_has_pixels(bank0, tile_id) {
+                missing_by_id.entry(tile_id).or_default().push((cx, cy));
+                missing_cells.insert((cx, cy), tile_id);
+            }
+        }
+
+        let mut unresolved_cells: HashMap<(i32, i32), String> = HashMap::new();
+        for u in &unresolved_for_map {
+            unresolved_cells.insert((u.x, u.y), u.token.clone());
+        }
+
+        let total_cells = width * height;
+        let empty_cells = total_cells.saturating_sub(placed_cells);
+        let objects = store
+            .objects_by_map
+            .get(&name)
+            .cloned()
+            .unwrap_or_default();
+
+        items.push(MapPreviewItem {
+            display_name: format!(":{}", name),
+            name,
+            tilemap: tmap,
+            width,
+            height,
+            tile_w,
+            tile_h,
+            placed_cells,
+            empty_cells,
+            unique_tiles: unique_ids.len(),
+            objects,
+            missing_by_id,
+            missing_cells,
+            unresolved_tokens: unresolved_for_map,
+            unresolved_cells,
+        });
+    }
+
+    Ok((items, false))
+}
+
+fn choose_map_auto_scale(items: &[MapPreviewItem]) -> usize {
+    let max_px_w = items
+        .iter()
+        .map(|it| it.width * it.tile_w)
+        .max()
+        .unwrap_or(256);
+    let sum_px_h: usize = items.iter().map(|it| it.height * it.tile_h).sum();
+
+    if items.len() <= 1 {
+        if max_px_w <= 160 && sum_px_h <= 160 {
+            4
+        } else if max_px_w <= 320 && sum_px_h <= 320 {
+            3
+        } else if max_px_w <= 640 && sum_px_h <= 640 {
+            2
+        } else {
+            1
+        }
+    } else if max_px_w <= 256 && sum_px_h <= 384 {
+        2
+    } else {
+        1
+    }
+}
+
+pub fn render_maps_overview_rgba(
+    items: &[MapPreviewItem],
+    sprites: &HashMap<i32, SpriteData>,
+    banks: &HashMap<i32, BankData>,
+    header_title: &str,
+    scale: usize,
+) -> (Vec<u8>, usize, usize) {
+    let scale = scale.clamp(1, 16);
+    let pad = 16usize;
+    let top_header_h = 28usize;
+    let card_pad = 10usize;
+    let card_header_h = 18usize;
+    let ruler_left = 26usize;
+    let ruler_top = 12usize;
+    let card_gap = 14usize;
+
+    let bank0 = banks.get(&0);
+
+    struct PanelLayout {
+        w: usize,
+        h: usize,
+        grid_w: usize,
+        grid_h: usize,
+    }
+
+    let mut panels = Vec::with_capacity(items.len());
+    let mut max_panel_w = header_title.len() * 6 + pad * 2;
+    let mut total_panels_h = 0usize;
+
+    for (idx, item) in items.iter().enumerate() {
+        let grid_w = item.width * item.tile_w * scale;
+        let grid_h = item.height * item.tile_h * scale;
+        let warn_cnt = item.missing_cells.len() + item.unresolved_tokens.len();
+        let meta_str = if warn_cnt > 0 {
+            format!(
+                "{}  {}x{} ({}x{}px) | tiles:{}/{} | obj:{} | WARN:{}",
+                item.display_name,
+                item.width,
+                item.height,
+                item.width * item.tile_w,
+                item.height * item.tile_h,
+                item.placed_cells,
+                item.width * item.height,
+                item.objects.len(),
+                warn_cnt
+            )
+        } else {
+            format!(
+                "{}  {}x{} ({}x{}px) | tiles:{}/{} | obj:{}",
+                item.display_name,
+                item.width,
+                item.height,
+                item.width * item.tile_w,
+                item.height * item.tile_h,
+                item.placed_cells,
+                item.width * item.height,
+                item.objects.len()
+            )
+        };
+        let min_header_w = meta_str.len() * 6 + 8;
+        let content_w = (ruler_left + grid_w).max(min_header_w);
+        let w = card_pad * 2 + content_w;
+        let h = card_pad * 2 + card_header_h + ruler_top + grid_h;
+        max_panel_w = max_panel_w.max(w);
+        total_panels_h += h;
+        if idx + 1 < items.len() {
+            total_panels_h += card_gap;
+        }
+        panels.push(PanelLayout {
+            w,
+            h,
+            grid_w,
+            grid_h,
+        });
+    }
+
+    let canvas_w = (max_panel_w + pad * 2).max(320);
+    let canvas_h = top_header_h + pad * 2 + total_panels_h;
+    let mut buf = vec![0u8; canvas_w * canvas_h * 4];
+
+    // 背景
+    fill_rect_rgba(
+        &mut buf,
+        canvas_w,
+        canvas_h,
+        0,
+        0,
+        canvas_w as i32,
+        canvas_h as i32,
+        [20, 23, 30, 255],
+    );
+    // トップヘッダバー
+    fill_rect_rgba(
+        &mut buf,
+        canvas_w,
+        canvas_h,
+        0,
+        0,
+        canvas_w as i32,
+        top_header_h as i32,
+        [28, 32, 42, 255],
+    );
+    fill_rect_rgba(
+        &mut buf,
+        canvas_w,
+        canvas_h,
+        0,
+        top_header_h as i32 - 1,
+        canvas_w as i32,
+        1,
+        [56, 62, 80, 255],
+    );
+    draw_text_rgba(
+        &mut buf,
+        canvas_w,
+        canvas_h,
+        pad as i32,
+        10,
+        header_title,
+        [220, 228, 244, 255],
+        1,
+    );
+
+    let checker_a = [24, 27, 36, 255];
+    let checker_b = [30, 34, 44, 255];
+    let grid_line_col = [42, 48, 62, 255];
+
+    let mut cur_y = top_header_h + pad;
+    for (item, layout) in items.iter().zip(panels.iter()) {
+        let card_x = pad;
+        let card_y = cur_y;
+        cur_y += layout.h + card_gap;
+
+        // カード背景＆枠
+        fill_rect_rgba(
+            &mut buf,
+            canvas_w,
+            canvas_h,
+            card_x as i32,
+            card_y as i32,
+            layout.w as i32,
+            layout.h as i32,
+            [28, 33, 44, 255],
+        );
+        draw_rect_outline_rgba(
+            &mut buf,
+            canvas_w,
+            canvas_h,
+            card_x as i32,
+            card_y as i32,
+            layout.w as i32,
+            layout.h as i32,
+            [64, 72, 92, 255],
+        );
+
+        let warn_cnt = item.missing_cells.len() + item.unresolved_tokens.len();
+        let meta_str = if warn_cnt > 0 {
+            format!(
+                "{}  {}x{} ({}x{}px) | tiles:{}/{} | obj:{} | WARN:{}",
+                item.display_name,
+                item.width,
+                item.height,
+                item.width * item.tile_w,
+                item.height * item.tile_h,
+                item.placed_cells,
+                item.width * item.height,
+                item.objects.len(),
+                warn_cnt
+            )
+        } else {
+            format!(
+                "{}  {}x{} ({}x{}px) | tiles:{}/{} | obj:{}",
+                item.display_name,
+                item.width,
+                item.height,
+                item.width * item.tile_w,
+                item.height * item.tile_h,
+                item.placed_cells,
+                item.width * item.height,
+                item.objects.len()
+            )
+        };
+        let header_color = if warn_cnt > 0 {
+            [255, 160, 190, 255]
+        } else {
+            [140, 215, 255, 255]
+        };
+        draw_text_rgba(
+            &mut buf,
+            canvas_w,
+            canvas_h,
+            (card_x + card_pad) as i32,
+            (card_y + card_pad) as i32,
+            &meta_str,
+            header_color,
+            1,
+        );
+
+        let origin_x = card_x + card_pad + ruler_left;
+        let origin_y = card_y + card_pad + card_header_h + ruler_top;
+        let cell_w_px = item.tile_w * scale;
+        let cell_h_px = item.tile_h * scale;
+
+        // 座標ルーラー（上端・左端）
+        let x_step = if cell_w_px < 10 { 10 } else { 5 };
+        let y_step = if cell_h_px < 10 { 10 } else { 5 };
+        for cx in (0..item.width).step_by(x_step) {
+            let rx = origin_x + cx * cell_w_px;
+            fill_rect_rgba(
+                &mut buf,
+                canvas_w,
+                canvas_h,
+                rx as i32,
+                origin_y as i32 - 3,
+                1,
+                3,
+                [110, 122, 150, 255],
+            );
+            draw_text_rgba(
+                &mut buf,
+                canvas_w,
+                canvas_h,
+                rx as i32 + 1,
+                origin_y as i32 - 11,
+                &cx.to_string(),
+                [150, 162, 190, 255],
+                1,
+            );
+        }
+        for cy in (0..item.height).step_by(y_step) {
+            let ry = origin_y + cy * cell_h_px;
+            fill_rect_rgba(
+                &mut buf,
+                canvas_w,
+                canvas_h,
+                origin_x as i32 - 3,
+                ry as i32,
+                3,
+                1,
+                [110, 122, 150, 255],
+            );
+            let label = cy.to_string();
+            let lx = origin_x as i32 - 5 - (label.len() as i32 * 6);
+            draw_text_rgba(
+                &mut buf,
+                canvas_w,
+                canvas_h,
+                lx.max(card_x as i32 + 2),
+                ry as i32 + 1,
+                &label,
+                [150, 162, 190, 255],
+                1,
+            );
+        }
+
+        // 各セルの描画
+        let checker_sz = (4 * scale).max(4);
+        for cy in 0..item.height {
+            for cx in 0..item.width {
+                let dst_x = origin_x + cx * cell_w_px;
+                let dst_y = origin_y + cy * cell_h_px;
+                let tile_id = item.tilemap.get(cx as i32, cy as i32);
+
+                // 空セル / 透過背景用の控えめな暗色チェッカー
+                for py in 0..cell_h_px {
+                    for px in 0..cell_w_px {
+                        let is_a = ((px / checker_sz) + (py / checker_sz)) % 2 == 0;
+                        let bg = if is_a { checker_a } else { checker_b };
+                        let off = ((dst_y + py) * canvas_w + (dst_x + px)) * 4;
+                        buf[off..off + 4].copy_from_slice(&bg);
+                    }
+                }
+
+                if let Some(_tok) = item.unresolved_cells.get(&(cx as i32, cy as i32)) {
+                    // 未解決トークン警告セル
+                    fill_rect_rgba(
+                        &mut buf,
+                        canvas_w,
+                        canvas_h,
+                        dst_x as i32,
+                        dst_y as i32,
+                        cell_w_px as i32,
+                        cell_h_px as i32,
+                        [95, 20, 58, 255],
+                    );
+                    draw_rect_outline_rgba(
+                        &mut buf,
+                        canvas_w,
+                        canvas_h,
+                        dst_x as i32,
+                        dst_y as i32,
+                        cell_w_px as i32,
+                        cell_h_px as i32,
+                        [255, 64, 160, 255],
+                    );
+                    draw_text_rgba(
+                        &mut buf,
+                        canvas_w,
+                        canvas_h,
+                        dst_x as i32 + ((cell_w_px as i32 - 5).max(1) / 2),
+                        dst_y as i32 + ((cell_h_px as i32 - 7).max(1) / 2),
+                        "?",
+                        [255, 225, 240, 255],
+                        1,
+                    );
+                } else if tile_id < 0 {
+                    // 空セル境界線（上・左のみ薄く描画して格子を可視化）
+                    fill_rect_rgba(
+                        &mut buf,
+                        canvas_w,
+                        canvas_h,
+                        dst_x as i32,
+                        dst_y as i32,
+                        cell_w_px as i32,
+                        1,
+                        grid_line_col,
+                    );
+                    fill_rect_rgba(
+                        &mut buf,
+                        canvas_w,
+                        canvas_h,
+                        dst_x as i32,
+                        dst_y as i32,
+                        1,
+                        cell_h_px as i32,
+                        grid_line_col,
+                    );
+                } else if let Some(sp) = sprites.get(&tile_id) {
+                    let sw = (sp.width as usize).min(item.tile_w);
+                    let sh = (sp.height as usize).min(item.tile_h);
+                    for sy in 0..sh {
+                        for sx in 0..sw {
+                            let src_off = (sy * sp.width as usize + sx) * 4;
+                            let src_px = [
+                                sp.rgba[src_off],
+                                sp.rgba[src_off + 1],
+                                sp.rgba[src_off + 2],
+                                sp.rgba[src_off + 3],
+                            ];
+                            if src_px[3] == 0 {
+                                continue;
+                            }
+                            for dy in 0..scale {
+                                for dx in 0..scale {
+                                    let dst_off = ((dst_y + sy * scale + dy) * canvas_w
+                                        + (dst_x + sx * scale + dx))
+                                        * 4;
+                                    blend_pixel(&mut buf[dst_off..dst_off + 4], src_px);
+                                }
+                            }
+                        }
+                    }
+                } else if bank_tile_has_pixels(bank0, tile_id)
+                    && let Some(bank) = bank0
+                {
+                    let cols = (bank.sheet_width / 16).max(1) as i32;
+                    let ux = ((tile_id % cols) * 16) as usize;
+                    let vy = ((tile_id / cols) * 16) as usize;
+                    let bw = bank.width as usize;
+                    for sy in 0..16usize.min(item.tile_h) {
+                        for sx in 0..16usize.min(item.tile_w) {
+                            let src_off = ((vy + sy) * bw + (ux + sx)) * 4;
+                            let src_px = [
+                                bank.rgba[src_off],
+                                bank.rgba[src_off + 1],
+                                bank.rgba[src_off + 2],
+                                bank.rgba[src_off + 3],
+                            ];
+                            if src_px[3] == 0 {
+                                continue;
+                            }
+                            for dy in 0..scale {
+                                for dx in 0..scale {
+                                    let dst_off = ((dst_y + sy * scale + dy) * canvas_w
+                                        + (dst_x + sx * scale + dx))
+                                        * 4;
+                                    blend_pixel(&mut buf[dst_off..dst_off + 4], src_px);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // 未定義スプライト ID 警告セル
+                    fill_rect_rgba(
+                        &mut buf,
+                        canvas_w,
+                        canvas_h,
+                        dst_x as i32,
+                        dst_y as i32,
+                        cell_w_px as i32,
+                        cell_h_px as i32,
+                        [95, 20, 58, 255],
+                    );
+                    draw_rect_outline_rgba(
+                        &mut buf,
+                        canvas_w,
+                        canvas_h,
+                        dst_x as i32,
+                        dst_y as i32,
+                        cell_w_px as i32,
+                        cell_h_px as i32,
+                        [255, 64, 160, 255],
+                    );
+                    let id_label = if cell_w_px >= 18 {
+                        tile_id.to_string()
+                    } else {
+                        "?".to_string()
+                    };
+                    let lx = dst_x as i32 + ((cell_w_px as i32 - (id_label.len() as i32 * 6 - 1)).max(1) / 2);
+                    let ly = dst_y as i32 + ((cell_h_px as i32 - 7).max(1) / 2);
+                    draw_text_rgba(
+                        &mut buf,
+                        canvas_w,
+                        canvas_h,
+                        lx,
+                        ly,
+                        &id_label,
+                        [255, 225, 240, 255],
+                        1,
+                    );
+                }
+            }
+        }
+
+        // マップ外周枠線
+        draw_rect_outline_rgba(
+            &mut buf,
+            canvas_w,
+            canvas_h,
+            origin_x as i32 - 1,
+            origin_y as i32 - 1,
+            layout.grid_w as i32 + 2,
+            layout.grid_h as i32 + 2,
+            [78, 88, 114, 255],
+        );
+
+        // @OBJECTS オーバーレイ
+        for obj in &item.objects {
+            let ox = origin_x as i32 + obj.x * scale as i32;
+            let oy = origin_y as i32 + obj.y * scale as i32;
+            let marker_sz = (8 * scale as i32).clamp(6, 16);
+
+            // 黒縁 + 黄色/シアン枠マーカー
+            draw_rect_outline_rgba(
+                &mut buf,
+                canvas_w,
+                canvas_h,
+                ox - 1,
+                oy - 1,
+                marker_sz + 2,
+                marker_sz + 2,
+                [14, 16, 22, 255],
+            );
+            draw_rect_outline_rgba(
+                &mut buf,
+                canvas_w,
+                canvas_h,
+                ox,
+                oy,
+                marker_sz,
+                marker_sz,
+                [255, 220, 64, 255],
+            );
+
+            // type ラベル
+            let label = &obj.obj_type;
+            if !label.is_empty() {
+                let lw = (label.chars().count() * 6 + 3) as i32;
+                let lx = ox;
+                let ly = if oy >= origin_y as i32 + 10 {
+                    oy - 9
+                } else {
+                    oy + marker_sz + 2
+                };
+                fill_rect_rgba(
+                    &mut buf,
+                    canvas_w,
+                    canvas_h,
+                    lx,
+                    ly,
+                    lw,
+                    9,
+                    [16, 20, 30, 235],
+                );
+                draw_text_rgba(
+                    &mut buf,
+                    canvas_w,
+                    canvas_h,
+                    lx + 2,
+                    ly + 1,
+                    label,
+                    [255, 235, 110, 255],
+                    1,
+                );
+            }
+        }
+    }
+
+    (buf, canvas_w, canvas_h)
+}
+
+pub fn cmd_preview_map(
+    script_path: &Path,
+    target: Option<&str>,
+    output_path: Option<&Path>,
+    scale_opt: Option<usize>,
+    check_only: bool,
+    quiet: bool,
+) -> Result<(), String> {
+    let tail_data = load_tail_data_from_path(script_path)?;
+    let base_dir = script_path.parent();
+    let (sprites, banks, _palettes, name_table) = parse_tail_resources_full(&tail_data, base_dir);
+    let (items, is_empty) =
+        build_map_preview_items(&tail_data, &sprites, &banks, &name_table, target, script_path)?;
+
+    if is_empty {
+        if check_only {
+            if !quiet {
+                println!(
+                    "[uk map] SKIP: No @MAP definitions found in `{}`",
+                    script_path.display()
+                );
+            }
+            return Ok(());
+        }
+        return Err(format!(
+            "No @MAP definitions found in `{}`",
+            script_path.display()
+        ));
+    }
+
+    let mut total_issues = 0usize;
+    let mut total_placed = 0usize;
+    let mut total_objects = 0usize;
+
+    for item in &items {
+        total_placed += item.placed_cells;
+        total_objects += item.objects.len();
+
+        if !quiet {
+            println!(
+                "  - {} : {}x{} cells ({}x{}px), placed={}, empty={}, types={}, objects={}",
+                item.display_name,
+                item.width,
+                item.height,
+                item.width * item.tile_w,
+                item.height * item.tile_h,
+                item.placed_cells,
+                item.empty_cells,
+                item.unique_tiles,
+                item.objects.len()
+            );
+        }
+
+        for (tile_id, coords) in &item.missing_by_id {
+            total_issues += coords.len();
+            let sample = coords[0];
+            eprintln!(
+                "[WARNING] Map {}: undefined sprite ID {} ({} cell(s), e.g. ({}, {}))",
+                item.display_name,
+                tile_id,
+                coords.len(),
+                sample.0,
+                sample.1
+            );
+        }
+
+        let mut unresolved_grouped: BTreeMap<&str, Vec<(i32, i32)>> = BTreeMap::new();
+        for u in &item.unresolved_tokens {
+            unresolved_grouped
+                .entry(u.token.as_str())
+                .or_default()
+                .push((u.x, u.y));
+        }
+        for (tok, coords) in unresolved_grouped {
+            total_issues += coords.len();
+            let sample = coords[0];
+            eprintln!(
+                "[WARNING] Map {}: unresolved tile token `{}` ({} cell(s), e.g. ({}, {}))",
+                item.display_name,
+                tok,
+                coords.len(),
+                sample.0,
+                sample.1
+            );
+        }
+    }
+
+    if check_only {
+        if total_issues > 0 {
+            return Err(format!(
+                "Map validation failed: {} undefined/unresolved tile reference(s) in `{}`",
+                total_issues,
+                script_path.display()
+            ));
+        }
+        if !quiet {
+            println!(
+                "[uk map] OK: {} ({} map(s), {} placed cell(s), {} object(s))",
+                script_path.display(),
+                items.len(),
+                total_placed,
+                total_objects
+            );
+        }
+        return Ok(());
+    }
+
+    let scale = scale_opt
+        .unwrap_or_else(|| choose_map_auto_scale(&items))
+        .clamp(1, 16);
+
+    let header_title = format!(
+        "{} | {} map(s), {} placed, {} obj | {}x",
+        script_path.display(),
+        items.len(),
+        total_placed,
+        total_objects,
+        scale
+    );
+
+    let (rgba, out_w, out_h) =
+        render_maps_overview_rgba(&items, &sprites, &banks, &header_title, scale);
+    let out_path = output_path
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_map_output_path(script_path, target));
+
+    write_rgba_png(&out_path, &rgba, out_w, out_h)?;
+
+    if !quiet {
+        println!(
+            "[uk map] Saved {} ({}x{}, {} map(s), {} placed cell(s), {} object(s), scale {}x)",
+            out_path.display(),
+            out_w,
+            out_h,
+            items.len(),
+            total_placed,
+            total_objects,
+            scale
+        );
     }
 
     Ok(())

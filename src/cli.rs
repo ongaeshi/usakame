@@ -148,6 +148,15 @@ pub enum CliAction {
         check_only: bool,
         quiet: bool,
     },
+    /// `uk preview map [script.rb] [target] [-s out.png] [--scale N] [--check-only] [-q|--quiet]` / `uk map ...`
+    PreviewMap {
+        script_path: PathBuf,
+        target: Option<String>,
+        output_path: Option<PathBuf>,
+        scale: Option<usize>,
+        check_only: bool,
+        quiet: bool,
+    },
     /// ヘルプ表示
     Help,
     /// バージョン表示
@@ -181,7 +190,7 @@ USAGE:
     uk edit [spr|map|all] [script.rb]   Launch built-in Sprite / Tilemap Editor (default: spr)
     uk viewer [script.rb] [options]     Launch integrated Resource & Live Play Viewer (default: game.rb)
         -t, --tab <1..4>                Initial tab: 1:PLAY, 2:SPRITE, 3:MAP, 4:SOUND (default: 2)
-    uk preview <kind> [script] [opts]   Non-interactive asset preview & dump (spr, sfx)
+    uk preview <kind> [script] [opts]   Non-interactive asset preview & dump (spr, sfx, map)
     uk spr [script.rb] [target] [opts]  Render sprites/animations to labeled PNG (alias: preview spr)
         -s, -o, --output <out.png>      Output PNG path (default: screenshots/<stem>_sprites.png)
         --scale <N>                     Integer pixel scale (default: 4 overview, 8 single)
@@ -193,6 +202,11 @@ USAGE:
         --play                          Force audio playback even with -s
         -w, --watch                     Watch file for changes and re-preview automatically
         --check-only, --check           Validate audio (fail on clip/silent, exit 0 if none)
+        -q, --quiet                     Suppress normal summary output (errors/warnings only)
+    uk map [script.rb] [target] [opts]  Render tilemaps & @OBJECTS to labeled PNG (alias: preview map)
+        -s, -o, --output <out.png>      Output PNG path (default: screenshots/<stem>_map.png)
+        --scale <N>                     Integer pixel scale 1..16 (default: auto)
+        --check-only, --check           Validate maps without writing PNG (exit 0 if none)
         -q, --quiet                     Suppress normal summary output (errors/warnings only)
     uk examples [dest_dir]              Extract bundled example scripts (default: ./examples)
     uk update-docs [dir]                Update AGENTS.md and docs/ in current or specified directory
@@ -302,7 +316,7 @@ where
         "preview" => parse_preview_args(&rest[1..]),
         "spr" => parse_preview_spr_args(&rest[1..]),
         "sfx" => parse_preview_sfx_args(&rest[1..]),
-        "map" => parse_edit_args(&rest[1..], EditorKind::Tilemap),
+        "map" => parse_preview_map_args(&rest[1..]),
         "run-with-edit" | "run_with_edit" => parse_run_with_edit_args(&rest[1..]),
         "run" => parse_run_args(&rest[1..]),
         "check" => parse_check_args(&rest[1..]),
@@ -953,19 +967,92 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
 
 fn parse_preview_args(args: &[String]) -> Result<CliAction, String> {
     let Some(kind) = args.first() else {
-        return Err("Missing preview kind. Usage: `uk preview <spr|sfx> [script.rb] [target] [options]`".to_string());
+        return Err("Missing preview kind. Usage: `uk preview <spr|sfx|map> [script.rb] [target] [options]`".to_string());
     };
     match kind.to_ascii_lowercase().as_str() {
         "spr" | "sprite" | "sprites" => parse_preview_spr_args(&args[1..]),
         "sfx" | "sound" | "music" | "bgm" => parse_preview_sfx_args(&args[1..]),
-        "map" | "tilemap" => Err(
-            "`uk preview map` is not yet implemented. Use `uk edit map` or `uk viewer`.".to_string(),
-        ),
+        "map" | "tilemap" | "maps" => parse_preview_map_args(&args[1..]),
         other => Err(format!(
-            "Unknown preview kind `{}` (expected `spr` or `sfx`).",
+            "Unknown preview kind `{}` (expected `spr`, `sfx`, or `map`).",
             other
         )),
     }
+}
+
+fn parse_preview_map_args(args: &[String]) -> Result<CliAction, String> {
+    let mut script_path: Option<PathBuf> = None;
+    let mut target: Option<String> = None;
+    let mut output_path: Option<PathBuf> = None;
+    let mut scale: Option<usize> = None;
+    let mut check_only: bool = false;
+    let mut quiet: bool = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-s" | "--screenshot" | "-o" | "--output" => {
+                i += 1;
+                let s = args
+                    .get(i)
+                    .ok_or_else(|| "Missing argument for -s / -o / --output".to_string())?;
+                output_path = Some(PathBuf::from(s));
+            }
+            "--scale" | "-x" => {
+                i += 1;
+                let s = args
+                    .get(i)
+                    .ok_or_else(|| "Missing argument for --scale".to_string())?;
+                let parsed = s
+                    .parse::<usize>()
+                    .map_err(|_| format!("Invalid scale value: {}", s))?;
+                if parsed == 0 || parsed > 16 {
+                    return Err(format!("Scale must be between 1 and 16 (got {})", parsed));
+                }
+                scale = Some(parsed);
+            }
+            "--check-only" | "--check" => {
+                check_only = true;
+            }
+            "-q" | "--quiet" => {
+                quiet = true;
+            }
+            arg if arg.starts_with('-') => {
+                return Err(format!("Unknown option for `uk map`: {}", arg));
+            }
+            arg => {
+                if script_path.is_none() {
+                    let lower = arg.to_ascii_lowercase();
+                    let looks_like_file = lower.ends_with(".rb")
+                        || lower.ends_with(".map")
+                        || lower.ends_with(".res")
+                        || lower.ends_with(".txt")
+                        || Path::new(arg).exists();
+                    let looks_like_target = arg.starts_with(':') || !looks_like_file;
+                    if looks_like_target && !Path::new(arg).exists() {
+                        script_path = Some(PathBuf::from("game.rb"));
+                        target = Some(arg.to_string());
+                    } else {
+                        script_path = Some(PathBuf::from(arg));
+                    }
+                } else if target.is_none() {
+                    target = Some(arg.to_string());
+                } else {
+                    return Err(format!("Unexpected extra argument for `uk map`: {}", arg));
+                }
+            }
+        }
+        i += 1;
+    }
+
+    Ok(CliAction::PreviewMap {
+        script_path: script_path.unwrap_or_else(|| PathBuf::from("game.rb")),
+        target,
+        output_path,
+        scale,
+        check_only,
+        quiet,
+    })
 }
 
 fn parse_preview_spr_args(args: &[String]) -> Result<CliAction, String> {

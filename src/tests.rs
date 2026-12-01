@@ -7260,8 +7260,50 @@ fn test_cli_preview_spr_and_sfx_parsing() {
         }
     );
 
-    // 3. uk preview map returns helpful error, while uk edit / uk viewer stay intact
-    assert!(cli::parse_cli_args(["uk", "preview", "map"].map(String::from)).is_err());
+    // 3. uk preview map / uk map, while uk edit / uk viewer stay intact
+    assert_eq!(
+        cli::parse_cli_args(["uk", "preview", "map"].map(String::from)).unwrap(),
+        cli::CliAction::PreviewMap {
+            script_path: std::path::PathBuf::from("game.rb"),
+            target: None,
+            output_path: None,
+            scale: None,
+            check_only: false,
+            quiet: false,
+        }
+    );
+    assert_eq!(
+        cli::parse_cli_args(
+            ["uk", "map", ":stage1", "-s", "tmp/s1.png", "--scale", "3", "--check-only", "-q"]
+                .map(String::from)
+        )
+        .unwrap(),
+        cli::CliAction::PreviewMap {
+            script_path: std::path::PathBuf::from("game.rb"),
+            target: Some(":stage1".to_string()),
+            output_path: Some(std::path::PathBuf::from("tmp/s1.png")),
+            scale: Some(3),
+            check_only: true,
+            quiet: true,
+        }
+    );
+    assert_eq!(
+        cli::parse_cli_args(
+            ["uk", "preview", "tilemap", "examples/demo.rb", ":stage2", "--check"]
+                .map(String::from)
+        )
+        .unwrap(),
+        cli::CliAction::PreviewMap {
+            script_path: std::path::PathBuf::from("examples/demo.rb"),
+            target: Some(":stage2".to_string()),
+            output_path: None,
+            scale: None,
+            check_only: true,
+            quiet: false,
+        }
+    );
+    assert!(cli::parse_cli_args(["uk", "map", "--scale", "0"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "map", "--scale", "17"].map(String::from)).is_err());
     assert_eq!(
         cli::parse_cli_args(["uk", "edit", "spr", "game.rb"].map(String::from)).unwrap(),
         cli::CliAction::Edit {
@@ -7486,6 +7528,114 @@ ch1 wave=tri vol=6 T120 L4 O3 c g
     )
     .unwrap();
     preview::cmd_preview_sfx(Some(&ok_rb), None, None, None, false, true, true).unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_preview_map_multi_and_check_only() {
+    let tmp_dir = std::env::temp_dir().join("uk_test_preview_map");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    // 1. 複数 @MAP + 1文字エイリアス + @OBJECTS からの一覧 PNG および単体ターゲット PNG 生成
+    let rb_path = tmp_dir.join("maps.rb");
+    let script = r#"def draw; cls(0); end
+__END__
+@SPRITE :wall 8x8
+11111111
+12222221
+12222221
+11111111
+11111111
+12222221
+12222221
+11111111
+
+@SPRITE :floor 8x8
+55555555
+56555565
+55555555
+55555555
+55555555
+56555565
+55555555
+55555555
+
+@MAP :stage1
+#=:wall .=empty
+####
+#..#
+####
+
+@OBJECTS :stage1
+player 12 12
+coin 20 12
+
+@MAP :stage2
+#=:wall ,=:floor
+####
+#,,#
+#,,#
+####
+
+@OBJECTS :stage2
+boss 16 16
+"#;
+    std::fs::write(&rb_path, script).unwrap();
+
+    let all_png = tmp_dir.join("all_maps.png");
+    preview::cmd_preview_map(&rb_path, None, Some(&all_png), Some(2), false, false).unwrap();
+    assert!(all_png.exists());
+    let dec_all = png::Decoder::new(std::fs::File::open(&all_png).unwrap());
+    let reader_all = dec_all.read_info().unwrap();
+    assert!(reader_all.info().width >= 320);
+    assert!(reader_all.info().height >= 180);
+
+    let stage1_png = tmp_dir.join("stage1.png");
+    preview::cmd_preview_map(&rb_path, Some(":stage1"), Some(&stage1_png), None, false, true).unwrap();
+    assert!(stage1_png.exists());
+    let dec_s1 = png::Decoder::new(std::fs::File::open(&stage1_png).unwrap());
+    let reader_s1 = dec_s1.read_info().unwrap();
+    assert!(reader_s1.info().height < reader_all.info().height);
+
+    // 正常なマップでの --check-only は成功
+    preview::cmd_preview_map(&rb_path, None, None, None, true, true).unwrap();
+    // 存在しないターゲット指定はエラー
+    assert!(preview::cmd_preview_map(&rb_path, Some(":missing"), None, None, true, true).is_err());
+
+    // 2. @MAP 0件ファイルは通常実行でエラー、--check-only では SKIP 正常終了
+    let empty_rb = tmp_dir.join("empty_map.rb");
+    std::fs::write(&empty_rb, "def draw; cls(0); end\n").unwrap();
+    assert!(preview::cmd_preview_map(&empty_rb, None, None, None, false, true).is_err());
+    preview::cmd_preview_map(&empty_rb, None, None, None, true, true).unwrap();
+
+    // 3. 未定義タイル ID を含むマップは PNG 生成可能だが --check-only でエラー
+    let bad_rb = tmp_dir.join("bad_map.rb");
+    std::fs::write(
+        &bad_rb,
+        r#"def draw; cls(0); end
+__END__
+@SPRITE 1 8x8
+77777777
+77777777
+77777777
+77777777
+77777777
+77777777
+77777777
+77777777
+
+@MAP :broken
+1 99 1
+"#,
+    )
+    .unwrap();
+    let bad_png = tmp_dir.join("broken.png");
+    preview::cmd_preview_map(&bad_rb, None, Some(&bad_png), Some(2), false, true).unwrap();
+    assert!(bad_png.exists());
+    let err = preview::cmd_preview_map(&bad_rb, None, None, None, true, true).unwrap_err();
+    assert!(err.contains("validation failed"));
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
