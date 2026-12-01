@@ -129,20 +129,24 @@ pub enum CliAction {
         frames: u32,
         gacha: bool,
     },
-    /// `uk preview spr [script.rb] [target] [-s out.png] [--scale N]` / `uk spr ...`
+    /// `uk preview spr [script.rb] [target] [-s out.png] [--scale N] [--check-only] [-q|--quiet]` / `uk spr ...`
     PreviewSpr {
         script_path: PathBuf,
         target: Option<String>,
         output_path: Option<PathBuf>,
         scale: Option<usize>,
+        check_only: bool,
+        quiet: bool,
     },
-    /// `uk preview sfx [script.rb] [target] [-s out.png] [--no-play] [--watch]` / `uk sfx ...`
+    /// `uk preview sfx [script.rb] [target] [-s out.png] [--no-play] [--watch] [--check-only] [-q|--quiet]` / `uk sfx ...`
     PreviewSfx {
         script_path: Option<PathBuf>,
         target: Option<String>,
         output_path: Option<PathBuf>,
         play: Option<bool>,
         watch: bool,
+        check_only: bool,
+        quiet: bool,
     },
     /// ヘルプ表示
     Help,
@@ -181,11 +185,15 @@ USAGE:
     uk spr [script.rb] [target] [opts]  Render sprites/animations to labeled PNG (alias: preview spr)
         -s, -o, --output <out.png>      Output PNG path (default: screenshots/<stem>_sprites.png)
         --scale <N>                     Integer pixel scale (default: 4 overview, 8 single)
+        --check-only, --check           Validate sprites without writing PNG (exit 0 if none)
+        -q, --quiet                     Suppress normal summary output (errors/warnings only)
     uk sfx [script.rb] [target] [opts]  Preview/play SFX or MUSIC with numeric summary & waveform PNG
         -s, -o, --output <out.png>      Save waveform/envelope or piano-roll PNG (implies --no-play)
         --no-play                       Skip audio playback (headless/CI mode)
         --play                          Force audio playback even with -s
         -w, --watch                     Watch file for changes and re-preview automatically
+        --check-only, --check           Validate audio (fail on clip/silent, exit 0 if none)
+        -q, --quiet                     Suppress normal summary output (errors/warnings only)
     uk examples [dest_dir]              Extract bundled example scripts (default: ./examples)
     uk update-docs [dir]                Update AGENTS.md and docs/ in current or specified directory
     uk check [script.rb] [options]      Headless syntax and runtime verification (default: game.rb)
@@ -965,6 +973,8 @@ fn parse_preview_spr_args(args: &[String]) -> Result<CliAction, String> {
     let mut target: Option<String> = None;
     let mut output_path: Option<PathBuf> = None;
     let mut scale: Option<usize> = None;
+    let mut check_only: bool = false;
+    let mut quiet: bool = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -988,6 +998,12 @@ fn parse_preview_spr_args(args: &[String]) -> Result<CliAction, String> {
                     return Err(format!("Scale must be between 1 and 32 (got {})", parsed));
                 }
                 scale = Some(parsed);
+            }
+            "--check-only" | "--check" => {
+                check_only = true;
+            }
+            "-q" | "--quiet" => {
+                quiet = true;
             }
             arg if arg.starts_with('-') => {
                 return Err(format!("Unknown option for `uk spr`: {}", arg));
@@ -1017,6 +1033,8 @@ fn parse_preview_spr_args(args: &[String]) -> Result<CliAction, String> {
         target,
         output_path,
         scale,
+        check_only,
+        quiet,
     })
 }
 
@@ -1035,6 +1053,8 @@ fn parse_preview_sfx_args(args: &[String]) -> Result<CliAction, String> {
     let mut output_path: Option<PathBuf> = None;
     let mut play: Option<bool> = None;
     let mut watch: bool = false;
+    let mut check_only: bool = false;
+    let mut quiet: bool = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -1054,6 +1074,12 @@ fn parse_preview_sfx_args(args: &[String]) -> Result<CliAction, String> {
             }
             "-w" | "--watch" => {
                 watch = true;
+            }
+            "--check-only" | "--check" => {
+                check_only = true;
+            }
+            "-q" | "--quiet" => {
+                quiet = true;
             }
             arg if arg.starts_with('-') => {
                 return Err(format!("Unknown option for `uk sfx`: {}", arg));
@@ -1085,6 +1111,8 @@ fn parse_preview_sfx_args(args: &[String]) -> Result<CliAction, String> {
         output_path,
         play,
         watch,
+        check_only,
+        quiet,
     })
 }
 

@@ -608,13 +608,35 @@ pub fn cmd_preview_spr(
     target: Option<&str>,
     output_path: Option<&Path>,
     scale_opt: Option<usize>,
+    check_only: bool,
+    quiet: bool,
 ) -> Result<(), String> {
     let tail_data = load_tail_data_from_path(script_path)?;
     let base_dir = script_path.parent();
     let (sprites, _banks, palettes, name_table) = parse_tail_resources_full(&tail_data, base_dir);
 
+    if target.is_none() && check_only && sprites.is_empty() {
+        if !quiet {
+            println!("[uk spr] SKIP: No sprites found in `{}`", script_path.display());
+        }
+        return Ok(());
+    }
+
     let items = resolve_sprite_items(&sprites, &name_table, target, script_path)?;
     let total_frames: usize = items.iter().map(|it| it.frames.len()).sum();
+
+    if check_only {
+        if !quiet {
+            println!(
+                "[uk spr] OK: {} ({} sprite(s), {} frame(s))",
+                script_path.display(),
+                items.len(),
+                total_frames
+            );
+        }
+        return Ok(());
+    }
+
     let scale = scale_opt
         .unwrap_or(if target.is_some() { 8 } else { 4 })
         .clamp(1, 32);
@@ -636,17 +658,19 @@ pub fn cmd_preview_spr(
 
     write_rgba_png(&out_path, &rgba, out_w, out_h)?;
 
-    println!(
-        "[uk spr] Saved {} ({}x{}, {} sprite(s), {} frame(s), scale {}x)",
-        out_path.display(),
-        out_w,
-        out_h,
-        items.len(),
-        total_frames,
-        scale
-    );
-    for item in &items {
-        println!("  - {} ({})", item.label, item.meta);
+    if !quiet {
+        println!(
+            "[uk spr] Saved {} ({}x{}, {} sprite(s), {} frame(s), scale {}x)",
+            out_path.display(),
+            out_w,
+            out_h,
+            items.len(),
+            total_frames,
+            scale
+        );
+        for item in &items {
+            println!("  - {} ({})", item.label, item.meta);
+        }
     }
 
     Ok(())
@@ -1082,11 +1106,61 @@ fn resolve_single_sound<'a>(
     })
 }
 
+fn print_music_channels(label: &str, music: &MusicData, quiet: bool) {
+    if !quiet {
+        if music.pattern_steps > 0 {
+            println!("  Pattern  : {} steps", music.pattern_steps);
+        }
+        if music.channels.iter().any(|c| c.is_some()) {
+            println!("  Channels :");
+            for (idx, ch_opt) in music.channels.iter().enumerate() {
+                if let Some(ch) = ch_opt {
+                    match (ch.beats, ch.tempo_bpm) {
+                        (Some(beats), Some(bpm)) => {
+                            println!(
+                                "    ch{}    : {:.2} beats | {:.3} s ({} samples, T{})",
+                                idx,
+                                beats,
+                                ch.duration_sec,
+                                ch.sample_count,
+                                bpm.round() as u32
+                            );
+                        }
+                        _ => {
+                            println!(
+                                "    ch{}    : {:.3} s ({} samples)",
+                                idx, ch.duration_sec, ch.sample_count
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(warn) = music.channel_length_mismatch_warning() {
+        eprintln!("[uk sfx] {}: {}", label, warn);
+    }
+}
+
+fn collect_audio_issues(label: &str, stats: &AudioStats, issues: &mut Vec<String>) {
+    if stats.clipped_samples > 0 {
+        issues.push(format!(
+            "{}: clipping ({} samples)",
+            label, stats.clipped_samples
+        ));
+    }
+    if stats.is_silent {
+        issues.push(format!("{}: silent (0-amplitude)", label));
+    }
+}
+
 fn run_sfx_once(
     script_path: Option<&Path>,
     target: Option<&str>,
     output_path: Option<&Path>,
     should_play: bool,
+    check_only: bool,
+    quiet: bool,
 ) -> Result<(), String> {
     let (sfx_map, music_map) = if let Some(path) = script_path {
         let tail = load_tail_data_from_path(path)?;
@@ -1100,6 +1174,7 @@ fn run_sfx_once(
 
     if let Some(t) = target {
         let resolved = resolve_single_sound(&sfx_map, &music_map, t)?;
+        let mut issues = Vec::new();
         match resolved {
             ResolvedSound::Sfx {
                 label,
@@ -1108,33 +1183,54 @@ fn run_sfx_once(
                 wav_bytes,
             } => {
                 let stats = analyze_pcm(&pcm);
-                print_audio_stats(&label, kind, &stats);
-                if let Some(out) = output_path {
-                    let (rgba, w, h) = render_waveform_png(&label, kind, &pcm, &stats, None);
-                    write_rgba_png(out, &rgba, w, h)?;
-                    println!("  Waveform : {} ({}x{})", out.display(), w, h);
+                if !quiet {
+                    print_audio_stats(&label, kind, &stats);
                 }
-                if should_play {
-                    if let Err(e) = play_wav_bytes_blocking(&wav_bytes) {
+                if check_only {
+                    collect_audio_issues(&label, &stats, &mut issues);
+                } else {
+                    if let Some(out) = output_path {
+                        let (rgba, w, h) = render_waveform_png(&label, kind, &pcm, &stats, None);
+                        write_rgba_png(out, &rgba, w, h)?;
+                        if !quiet {
+                            println!("  Waveform : {} ({}x{})", out.display(), w, h);
+                        }
+                    }
+                    if should_play && let Err(e) = play_wav_bytes_blocking(&wav_bytes) {
                         eprintln!("  [warn] Audio playback skipped: {}", e);
                     }
                 }
             }
             ResolvedSound::Music { label, data } => {
                 let stats = analyze_pcm(&data.pcm);
-                print_audio_stats(&label, "@MUSIC", &stats);
-                if let Some(out) = output_path {
-                    let (rgba, w, h) =
-                        render_waveform_png(&label, "@MUSIC", &data.pcm, &stats, Some(&data.spec));
-                    write_rgba_png(out, &rgba, w, h)?;
-                    println!("  PianoRoll: {} ({}x{})", out.display(), w, h);
+                if !quiet {
+                    print_audio_stats(&label, "@MUSIC", &stats);
                 }
-                if should_play {
-                    if let Err(e) = play_wav_bytes_blocking(&data.wav_bytes) {
+                print_music_channels(&label, &data, quiet);
+                if check_only {
+                    collect_audio_issues(&label, &stats, &mut issues);
+                } else {
+                    if let Some(out) = output_path {
+                        let (rgba, w, h) = render_waveform_png(
+                            &label,
+                            "@MUSIC",
+                            &data.pcm,
+                            &stats,
+                            Some(&data.spec),
+                        );
+                        write_rgba_png(out, &rgba, w, h)?;
+                        if !quiet {
+                            println!("  PianoRoll: {} ({}x{})", out.display(), w, h);
+                        }
+                    }
+                    if should_play && let Err(e) = play_wav_bytes_blocking(&data.wav_bytes) {
                         eprintln!("  [warn] Audio playback skipped: {}", e);
                     }
                 }
             }
+        }
+        if !issues.is_empty() {
+            return Err(format!("Audio check failed: {}", issues.join("; ")));
         }
         return Ok(());
     }
@@ -1149,22 +1245,60 @@ fn run_sfx_once(
         music_sorted.insert(k.to_string(), v);
     }
 
+    let source_label = script_path
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "game.rb".to_string());
+
     if sfx_sorted.is_empty() && music_sorted.is_empty() {
+        if check_only {
+            if !quiet {
+                println!(
+                    "[uk sfx] SKIP: No @SFX or @MUSIC definitions found in `{}`",
+                    source_label
+                );
+            }
+            return Ok(());
+        }
         return Err(format!(
             "No @SFX or @MUSIC definitions found in `{}`",
-            script_path
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "game.rb".to_string())
+            source_label
         ));
     }
 
+    let mut issues = Vec::new();
     for (label, sfx) in &sfx_sorted {
         let stats = analyze_pcm(&sfx.pcm);
-        print_audio_stats(label, "@SFX", &stats);
+        if !quiet {
+            print_audio_stats(label, "@SFX", &stats);
+        }
+        if check_only {
+            collect_audio_issues(label, &stats, &mut issues);
+        }
     }
     for (label, music) in &music_sorted {
         let stats = analyze_pcm(&music.pcm);
-        print_audio_stats(label, "@MUSIC", &stats);
+        if !quiet {
+            print_audio_stats(label, "@MUSIC", &stats);
+        }
+        print_music_channels(label, music, quiet);
+        if check_only {
+            collect_audio_issues(label, &stats, &mut issues);
+        }
+    }
+
+    if check_only {
+        if !issues.is_empty() {
+            return Err(format!("Audio check failed: {}", issues.join("; ")));
+        }
+        if !quiet {
+            println!(
+                "[uk sfx] OK: {} ({} SFX, {} MUSIC)",
+                source_label,
+                sfx_sorted.len(),
+                music_sorted.len()
+            );
+        }
+        return Ok(());
     }
 
     if let Some(out) = output_path {
@@ -1172,13 +1306,29 @@ fn run_sfx_once(
             let stats = analyze_pcm(&sfx.pcm);
             let (rgba, w, h) = render_waveform_png(label, "@SFX", &sfx.pcm, &stats, None);
             write_rgba_png(out, &rgba, w, h)?;
-            println!("[uk sfx] Saved waveform PNG for {} -> {} ({}x{})", label, out.display(), w, h);
+            if !quiet {
+                println!(
+                    "[uk sfx] Saved waveform PNG for {} -> {} ({}x{})",
+                    label,
+                    out.display(),
+                    w,
+                    h
+                );
+            }
         } else if let Some((label, music)) = music_sorted.iter().next() {
             let stats = analyze_pcm(&music.pcm);
             let (rgba, w, h) =
                 render_waveform_png(label, "@MUSIC", &music.pcm, &stats, Some(&music.spec));
             write_rgba_png(out, &rgba, w, h)?;
-            println!("[uk sfx] Saved piano-roll PNG for {} -> {} ({}x{})", label, out.display(), w, h);
+            if !quiet {
+                println!(
+                    "[uk sfx] Saved piano-roll PNG for {} -> {} ({}x{})",
+                    label,
+                    out.display(),
+                    w,
+                    h
+                );
+            }
         }
     }
 
@@ -1203,9 +1353,15 @@ pub fn cmd_preview_sfx(
     output_path: Option<&Path>,
     play: Option<bool>,
     watch: bool,
+    check_only: bool,
+    quiet: bool,
 ) -> Result<(), String> {
-    let should_play = play.unwrap_or(output_path.is_none());
-    run_sfx_once(script_path, target, output_path, should_play)?;
+    let should_play = if check_only {
+        false
+    } else {
+        play.unwrap_or(output_path.is_none())
+    };
+    run_sfx_once(script_path, target, output_path, should_play, check_only, quiet)?;
 
     if watch {
         let watch_path = script_path.unwrap_or_else(|| Path::new("game.rb"));
@@ -1215,18 +1371,24 @@ pub fn cmd_preview_sfx(
                 watch_path.display()
             ));
         }
-        println!(
-            "[uk sfx] Watching `{}` for changes (Ctrl+C to stop)...",
-            watch_path.display()
-        );
+        if !quiet {
+            println!(
+                "[uk sfx] Watching `{}` for changes (Ctrl+C to stop)...",
+                watch_path.display()
+            );
+        }
         let mut last_mtimes = collect_sound_watch_mtimes(watch_path);
         loop {
             std::thread::sleep(Duration::from_millis(200));
             let cur_mtimes = collect_sound_watch_mtimes(watch_path);
             if cur_mtimes != last_mtimes {
                 last_mtimes = cur_mtimes;
-                println!("--- Reloaded ---");
-                if let Err(e) = run_sfx_once(Some(watch_path), target, output_path, should_play) {
+                if !quiet {
+                    println!("--- Reloaded ---");
+                }
+                if let Err(e) =
+                    run_sfx_once(Some(watch_path), target, output_path, should_play, check_only, quiet)
+                {
                     eprintln!("[uk sfx] Error: {}", e);
                 }
             }

@@ -7143,6 +7143,8 @@ fn test_cli_preview_spr_and_sfx_parsing() {
             target: None,
             output_path: Some(std::path::PathBuf::from("out.png")),
             scale: Some(6),
+            check_only: false,
+            quiet: false,
         }
     );
 
@@ -7157,10 +7159,12 @@ fn test_cli_preview_spr_and_sfx_parsing() {
             target: Some(":golem".to_string()),
             output_path: Some(std::path::PathBuf::from("tmp/golem.png")),
             scale: None,
+            check_only: false,
+            quiet: false,
         }
     );
 
-    let act3 = cli::parse_cli_args(["uk", "spr", ":hero"].map(String::from)).unwrap();
+    let act3 = cli::parse_cli_args(["uk", "spr", ":hero", "--check-only", "-q"].map(String::from)).unwrap();
     assert_eq!(
         act3,
         cli::CliAction::PreviewSpr {
@@ -7168,6 +7172,8 @@ fn test_cli_preview_spr_and_sfx_parsing() {
             target: Some(":hero".to_string()),
             output_path: None,
             scale: None,
+            check_only: true,
+            quiet: true,
         }
     );
 
@@ -7184,6 +7190,8 @@ fn test_cli_preview_spr_and_sfx_parsing() {
             output_path: Some(std::path::PathBuf::from("tmp/sfx.png")),
             play: None,
             watch: false,
+            check_only: false,
+            quiet: false,
         }
     );
 
@@ -7199,6 +7207,8 @@ fn test_cli_preview_spr_and_sfx_parsing() {
             output_path: None,
             play: Some(false),
             watch: false,
+            check_only: false,
+            quiet: false,
         }
     );
 
@@ -7211,6 +7221,42 @@ fn test_cli_preview_spr_and_sfx_parsing() {
             output_path: None,
             play: None,
             watch: true,
+            check_only: false,
+            quiet: false,
+        }
+    );
+
+    let sfx4 = cli::parse_cli_args(
+        ["uk", "sfx", "game.rb", "--check-only", "--quiet"].map(String::from),
+    )
+    .unwrap();
+    assert_eq!(
+        sfx4,
+        cli::CliAction::PreviewSfx {
+            script_path: Some(std::path::PathBuf::from("game.rb")),
+            target: None,
+            output_path: None,
+            play: None,
+            watch: false,
+            check_only: true,
+            quiet: true,
+        }
+    );
+
+    let sfx5 = cli::parse_cli_args(
+        ["uk", "sfx", "game.rb", "--check", "-q"].map(String::from),
+    )
+    .unwrap();
+    assert_eq!(
+        sfx5,
+        cli::CliAction::PreviewSfx {
+            script_path: Some(std::path::PathBuf::from("game.rb")),
+            target: None,
+            output_path: None,
+            play: None,
+            watch: false,
+            check_only: true,
+            quiet: true,
         }
     );
 
@@ -7258,7 +7304,7 @@ __END__
     std::fs::write(&rb_path, script).unwrap();
 
     let all_png = tmp_dir.join("all.png");
-    preview::cmd_preview_spr(&rb_path, None, Some(&all_png), Some(4)).unwrap();
+    preview::cmd_preview_spr(&rb_path, None, Some(&all_png), Some(4), false, false).unwrap();
     assert!(all_png.exists());
     let dec = png::Decoder::new(std::fs::File::open(&all_png).unwrap());
     let reader = dec.read_info().unwrap();
@@ -7266,7 +7312,7 @@ __END__
     assert!(reader.info().height >= 40);
 
     let golem_png = tmp_dir.join("golem.png");
-    preview::cmd_preview_spr(&rb_path, Some(":golem"), Some(&golem_png), Some(8)).unwrap();
+    preview::cmd_preview_spr(&rb_path, Some(":golem"), Some(&golem_png), Some(8), false, false).unwrap();
     assert!(golem_png.exists());
     let dec2 = png::Decoder::new(std::fs::File::open(&golem_png).unwrap());
     let reader2 = dec2.read_info().unwrap();
@@ -7308,7 +7354,7 @@ ch1 wave=tri vol=6 T140 L4 O3 c g
     std::fs::write(&rb_path, script).unwrap();
 
     let boom_png = tmp_dir.join("boom.png");
-    preview::cmd_preview_sfx(Some(&rb_path), Some(":boom"), Some(&boom_png), Some(false), false)
+    preview::cmd_preview_sfx(Some(&rb_path), Some(":boom"), Some(&boom_png), Some(false), false, false, false)
         .unwrap();
     assert!(boom_png.exists());
     let dec = png::Decoder::new(std::fs::File::open(&boom_png).unwrap());
@@ -7316,7 +7362,7 @@ ch1 wave=tri vol=6 T140 L4 O3 c g
     assert_eq!(reader.info().width, 640);
 
     let theme_png = tmp_dir.join("theme.png");
-    preview::cmd_preview_sfx(Some(&rb_path), Some(":theme"), Some(&theme_png), None, false).unwrap();
+    preview::cmd_preview_sfx(Some(&rb_path), Some(":theme"), Some(&theme_png), None, false, false, false).unwrap();
     assert!(theme_png.exists());
     let dec2 = png::Decoder::new(std::fs::File::open(&theme_png).unwrap());
     let reader2 = dec2.read_info().unwrap();
@@ -7331,9 +7377,115 @@ ch1 wave=tri vol=6 T140 L4 O3 c g
         Some(&inline_png),
         Some(false),
         false,
+        false,
+        false,
     )
     .unwrap();
     assert!(inline_png.exists());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_music_channel_beats_and_length_mismatch_warning() {
+    let sfx_map = std::collections::HashMap::new();
+
+    // 1. チャンネル長が一致するケース (ch0: L8 x 4 = 2 beats, ch1: L4 x 2 = 2 beats @ T140)
+    let matched_spec = "
+ch0 wave=square vol=4 T140 L8 O4 c e g > c
+ch1 wave=tri vol=6 T140 L4 O3 c g
+";
+    let matched = sound::MusicData::from_spec(matched_spec, &sfx_map);
+    let ch0 = matched.channels[0].as_ref().expect("ch0 should be present");
+    let ch1 = matched.channels[1].as_ref().expect("ch1 should be present");
+    assert!(matched.channels[2].is_none());
+    assert!((ch0.beats.unwrap() - 2.0).abs() < 0.01);
+    assert!((ch1.beats.unwrap() - 2.0).abs() < 0.01);
+    assert!((ch0.duration_sec - ch1.duration_sec).abs() < 0.005);
+    assert!(matched.channel_length_mismatch_warning().is_none());
+
+    // 2. チャンネル長がズレているケース (ch0: 4 beats, ch1: 2 beats @ T120)
+    let mismatched_spec = "
+ch0 wave=square vol=4 T120 L4 O4 c d e f
+ch1 wave=tri vol=6 T120 L4 O3 c g
+";
+    let mismatched = sound::MusicData::from_spec(mismatched_spec, &sfx_map);
+    let m_ch0 = mismatched.channels[0].as_ref().unwrap();
+    let m_ch1 = mismatched.channels[1].as_ref().unwrap();
+    assert!((m_ch0.beats.unwrap() - 4.0).abs() < 0.01);
+    assert!((m_ch1.beats.unwrap() - 2.0).abs() < 0.01);
+    assert!((m_ch0.duration_sec - 2.0).abs() < 0.01);
+    assert!((m_ch1.duration_sec - 1.0).abs() < 0.01);
+    let warn = mismatched
+        .channel_length_mismatch_warning()
+        .expect("should emit length mismatch warning");
+    assert!(warn.contains("[WARNING]"));
+    assert!(warn.contains("ch0"));
+    assert!(warn.contains("ch1"));
+}
+
+#[test]
+fn test_preview_check_only_empty_skip_and_audio_errors() {
+    let tmp_dir = std::env::temp_dir().join("uk_test_preview_check_only");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    // 1. 定義 0 件のスクリプト
+    let empty_rb = tmp_dir.join("empty.rb");
+    std::fs::write(&empty_rb, "def draw; cls(0); end\n").unwrap();
+
+    // 通常実行ではエラー
+    assert!(preview::cmd_preview_spr(&empty_rb, None, None, None, false, false).is_err());
+    assert!(preview::cmd_preview_sfx(Some(&empty_rb), None, None, Some(false), false, false, false).is_err());
+
+    // --check-only 指定時は SKIP 扱いで正常終了 (0)
+    preview::cmd_preview_spr(&empty_rb, None, None, None, true, true).unwrap();
+    preview::cmd_preview_sfx(Some(&empty_rb), None, None, None, false, true, true).unwrap();
+
+    // ターゲット明示で未定義の場合は --check-only でもエラー
+    assert!(preview::cmd_preview_spr(&empty_rb, Some(":missing"), None, None, true, true).is_err());
+    assert!(preview::cmd_preview_sfx(Some(&empty_rb), Some(":missing"), None, None, false, true, true).is_err());
+
+    // 2. 無音 (@SFX) を含むスクリプト -> --check-only でエラー
+    let silent_rb = tmp_dir.join("silent.rb");
+    std::fs::write(
+        &silent_rb,
+        "def draw; cls(0); end\n__END__\n@SFX :mute\nwave:square freq:440 dur:0.2 vol:0.0\n",
+    )
+    .unwrap();
+    let silent_err = preview::cmd_preview_sfx(Some(&silent_rb), None, None, None, false, true, true)
+        .unwrap_err();
+    assert!(silent_err.contains("silent"));
+
+    // 3. クリッピング (@WAV) を含むスクリプト -> --check-only でエラー
+    let clip_wav = sound::pcm_to_wav_bytes(&[32767, -32767, 32767, -32767], sound::SAMPLE_RATE);
+    let clip_b64 = crate::encode_base64(&clip_wav);
+    let clip_rb = tmp_dir.join("clip.rb");
+    std::fs::write(
+        &clip_rb,
+        format!("def draw; cls(0); end\n__END__\n@WAV :loud\n{}\n", clip_b64),
+    )
+    .unwrap();
+    let clip_err = preview::cmd_preview_sfx(Some(&clip_rb), None, None, None, false, true, true)
+        .unwrap_err();
+    assert!(clip_err.contains("clipping"));
+
+    // 4. 正常な @SFX + 長さ不一致 @MUSIC -> --check-only では正常終了（WARNING のみでエラーにしない）
+    let ok_rb = tmp_dir.join("ok_with_warn.rb");
+    std::fs::write(
+        &ok_rb,
+        r#"def draw; cls(0); end
+__END__
+@SFX :beep
+wave:square freq:440 dur:0.15 vol:0.5 env:decay
+
+@MUSIC :bgm
+ch0 wave=square vol=4 T120 L4 O4 c d e f
+ch1 wave=tri vol=6 T120 L4 O3 c g
+"#,
+    )
+    .unwrap();
+    preview::cmd_preview_sfx(Some(&ok_rb), None, None, None, false, true, true).unwrap();
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

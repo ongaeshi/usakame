@@ -14679,12 +14679,16 @@ fn main() {
             target,
             output_path,
             scale,
+            check_only,
+            quiet,
         } => {
             if let Err(err) = preview::cmd_preview_spr(
                 &script_path,
                 target.as_deref(),
                 output_path.as_deref(),
                 scale,
+                check_only,
+                quiet,
             ) {
                 eprintln!("Error: {}", err);
                 std::process::exit(1);
@@ -14696,6 +14700,8 @@ fn main() {
             output_path,
             play,
             watch,
+            check_only,
+            quiet,
         } => {
             if let Err(err) = preview::cmd_preview_sfx(
                 script_path.as_deref(),
@@ -14703,6 +14709,8 @@ fn main() {
                 output_path.as_deref(),
                 play,
                 watch,
+                check_only,
+                quiet,
             ) {
                 eprintln!("Error: {}", err);
                 std::process::exit(1);

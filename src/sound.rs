@@ -1224,9 +1224,14 @@ fn parse_semitone(note_char: char, accidental: Option<char>) -> Option<i32> {
 
 /// `@SFX` のテキスト定義またはインライン文字列から PCM サンプル列を生成する
 pub fn parse_and_synthesize_sfx_pcm(spec: &str) -> Vec<i16> {
+    parse_and_synthesize_sfx_pcm_with_meta(spec).0
+}
+
+/// `@SFX` のテキスト定義またはインライン文字列から PCM サンプル列と実効テンポ (BPM) を生成する
+pub fn parse_and_synthesize_sfx_pcm_with_meta(spec: &str) -> (Vec<i16>, Option<f32>) {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
 
     // プリセット指定のチェック (`:jump`, `jump pitch=1.2` 等)
@@ -1252,13 +1257,13 @@ pub fn parse_and_synthesize_sfx_pcm(spec: &str) -> Vec<i16> {
         if all_kv
             && let Some(pcm) = synthesize_preset_pcm(candidate, pitch_mul, speed_mul, vol_mul)
         {
-            return pcm;
+            return (pcm, None);
         }
     }
 
     // Key-Value シンセレシピ記法 (`wave:square freq:440->880 dur:0.15 env:decay`) のチェック
     if let Ok(Some(recipe)) = try_parse_synth_recipe(trimmed) {
-        return synthesize_recipe_pcm(&recipe);
+        return (synthesize_recipe_pcm(&recipe), None);
     }
 
     let mut waveform = Waveform::Square;
@@ -1417,7 +1422,12 @@ pub fn parse_and_synthesize_sfx_pcm(spec: &str) -> Vec<i16> {
         }
     }
 
-    synthesize_events_pcm(&events)
+    let effective_bpm = if mml_mode {
+        Some(tempo_bpm.unwrap_or(120.0))
+    } else {
+        tempo_bpm
+    };
+    (synthesize_events_pcm(&events), effective_bpm)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1643,11 +1653,21 @@ impl SfxData {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct MusicChannelInfo {
+    pub sample_count: usize,
+    pub duration_sec: f32,
+    pub tempo_bpm: Option<f32>,
+    pub beats: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct MusicData {
     pub spec: String,
     pub pcm: Vec<i16>,
     pub wav_bytes: Vec<u8>,
+    pub channels: [Option<MusicChannelInfo>; 4],
+    pub pattern_steps: usize,
 }
 
 /// 複数チャンネルの PCM トラックを加算合成・クリッピング防止して1本の PCM にミックスする
@@ -1767,12 +1787,23 @@ impl MusicData {
         }
 
         // 2) インライン ch0..ch3 指定がある場合は各チャンネルを合成してミックス
+        let mut channels: [Option<MusicChannelInfo>; 4] = Default::default();
         if ch_specs.iter().any(|v| !v.is_empty()) {
             let mut tracks = Vec::new();
-            for ch_lines in &ch_specs {
+            for (ch_idx, ch_lines) in ch_specs.iter().enumerate() {
                 if !ch_lines.is_empty() {
                     let joined = ch_lines.join("\n");
-                    tracks.push(parse_and_synthesize_sfx_pcm(&joined));
+                    let (ch_pcm, tempo_bpm) = parse_and_synthesize_sfx_pcm_with_meta(&joined);
+                    let sample_count = ch_pcm.len();
+                    let duration_sec = sample_count as f32 / SAMPLE_RATE as f32;
+                    let beats = tempo_bpm.map(|bpm| duration_sec * (bpm / 60.0));
+                    channels[ch_idx] = Some(MusicChannelInfo {
+                        sample_count,
+                        duration_sec,
+                        tempo_bpm,
+                        beats,
+                    });
+                    tracks.push(ch_pcm);
                 }
             }
             let inline_mixed = mix_pcm_tracks(&tracks);
@@ -1784,6 +1815,63 @@ impl MusicData {
             spec: spec.trim().to_string(),
             pcm: final_pcm,
             wav_bytes,
+            channels,
+            pattern_steps: pattern_rows.len(),
+        }
+    }
+
+    /// 有効な（非空の）複数チャンネル間で曲長が一致しない場合に警告メッセージを返す
+    pub fn channel_length_mismatch_warning(&self) -> Option<String> {
+        let active: Vec<(usize, &MusicChannelInfo)> = self
+            .channels
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, ch)| {
+                ch.as_ref()
+                    .filter(|c| c.sample_count > 0)
+                    .map(|c| (idx, c))
+            })
+            .collect();
+        if active.len() < 2 {
+            return None;
+        }
+        let min_sec = active
+            .iter()
+            .map(|(_, c)| c.duration_sec)
+            .fold(f32::INFINITY, f32::min);
+        let max_sec = active
+            .iter()
+            .map(|(_, c)| c.duration_sec)
+            .fold(0.0f32, f32::max);
+        let diff_sec = max_sec - min_sec;
+
+        let beat_diff = {
+            let beats_list: Vec<f32> = active.iter().filter_map(|(_, c)| c.beats).collect();
+            if beats_list.len() == active.len() && beats_list.len() >= 2 {
+                let min_b = beats_list.iter().copied().fold(f32::INFINITY, f32::min);
+                let max_b = beats_list.iter().copied().fold(0.0f32, f32::max);
+                Some(max_b - min_b)
+            } else {
+                None
+            }
+        };
+
+        // 浮動小数・サンプル丸め誤差を除外した閾値: 15ms 以上 または 0.05 拍以上の差
+        if diff_sec >= 0.015 || beat_diff.is_some_and(|d| d >= 0.05) {
+            let details: Vec<String> = active
+                .iter()
+                .map(|(idx, c)| match c.beats {
+                    Some(b) => format!("ch{}: {:.2} beats ({:.3}s)", idx, b, c.duration_sec),
+                    None => format!("ch{}: {:.3}s", idx, c.duration_sec),
+                })
+                .collect();
+            Some(format!(
+                "[WARNING] Channel length mismatch ({:.3}s diff; loop seam may desync): {}",
+                diff_sec,
+                details.join(", ")
+            ))
+        } else {
+            None
         }
     }
 }
