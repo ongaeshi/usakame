@@ -493,11 +493,21 @@ impl SaveStore {
     }
 
     pub fn resolve_native_path(&self) -> Result<Option<PathBuf>, String> {
+        let env_dir = std::env::var_os("USAKAME_SAVE_DIR");
+        self.resolve_native_path_with_env(env_dir.as_deref())
+    }
+
+    pub fn resolve_native_path_with_env(
+        &self,
+        env_save_dir: Option<&std::ffi::OsStr>,
+    ) -> Result<Option<PathBuf>, String> {
         let (id, salt) = self.require_configured()?;
         let base = if let Some(ref dir) = self.custom_dir {
             Some(dir.clone())
         } else if self.headless {
             None
+        } else if let Some(dir) = parse_env_save_dir(env_save_dir) {
+            Some(dir)
         } else {
             default_save_dir()
         };
@@ -693,6 +703,21 @@ impl SaveStore {
     }
 }
 
+pub fn parse_env_save_dir(raw: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let raw = raw?;
+    match raw.to_str() {
+        Some(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(trimmed))
+            }
+        }
+        None => Some(PathBuf::from(raw)),
+    }
+}
+
 pub fn default_save_dir() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -732,5 +757,118 @@ pub fn default_save_dir() -> Option<PathBuf> {
     #[cfg(target_arch = "wasm32")]
     {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn test_parse_env_save_dir() {
+        assert_eq!(parse_env_save_dir(None), None);
+        assert_eq!(parse_env_save_dir(Some(OsStr::new(""))), None);
+        assert_eq!(parse_env_save_dir(Some(OsStr::new("   \t\n "))), None);
+        assert_eq!(
+            parse_env_save_dir(Some(OsStr::new("/tmp/usakame_saves"))),
+            Some(PathBuf::from("/tmp/usakame_saves"))
+        );
+        assert_eq!(
+            parse_env_save_dir(Some(OsStr::new("  C:\\temp\\saves  "))),
+            Some(PathBuf::from("C:\\temp\\saves"))
+        );
+    }
+
+    #[test]
+    fn test_resolve_native_path_priority() {
+        let mut store = SaveStore::new(true);
+        store.configure(Some("my_game".to_string()), Some("a1b2c3d4".to_string()));
+        store.custom_dir = Some(PathBuf::from("/custom/dir"));
+
+        // 1. custom_dir takes highest priority even when headless and USAKAME_SAVE_DIR are set
+        assert_eq!(
+            store
+                .resolve_native_path_with_env(Some(OsStr::new("/env/dir")))
+                .unwrap(),
+            Some(PathBuf::from("/custom/dir").join("my_game_a1b2c3d4.json"))
+        );
+
+        // 2. headless takes priority over USAKAME_SAVE_DIR and default_save_dir
+        store.custom_dir = None;
+        assert_eq!(
+            store
+                .resolve_native_path_with_env(Some(OsStr::new("/env/dir")))
+                .unwrap(),
+            None
+        );
+
+        // 3. USAKAME_SAVE_DIR overrides OS default when not headless and custom_dir is None
+        store.headless = false;
+        assert_eq!(
+            store
+                .resolve_native_path_with_env(Some(OsStr::new("/env/dir")))
+                .unwrap(),
+            Some(PathBuf::from("/env/dir").join("my_game_a1b2c3d4.json"))
+        );
+
+        // 4. Empty or whitespace-only USAKAME_SAVE_DIR falls back to default_save_dir
+        let expected_default = default_save_dir().map(|d| d.join("my_game_a1b2c3d4.json"));
+        assert_eq!(
+            store
+                .resolve_native_path_with_env(Some(OsStr::new("   ")))
+                .unwrap(),
+            expected_default
+        );
+        assert_eq!(
+            store.resolve_native_path_with_env(None).unwrap(),
+            expected_default
+        );
+    }
+
+    #[test]
+    fn test_save_store_temp_dir_read_write_delete() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "usakame_save_unit_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+
+        let mut store = SaveStore::new(false);
+        store.custom_dir = Some(temp_dir.clone());
+        store.configure(Some("unit_game".to_string()), Some("1234abcd".to_string()));
+
+        store.set("score", SaveValue::Int(42)).unwrap();
+        store
+            .set("name", SaveValue::String("kame".to_string()))
+            .unwrap();
+        store.flush_if_dirty();
+
+        let expected_path = temp_dir.join("unit_game_1234abcd.json");
+        assert!(expected_path.exists());
+
+        let mut store2 = SaveStore::new(false);
+        store2.custom_dir = Some(temp_dir.clone());
+        store2.configure(Some("unit_game".to_string()), Some("1234abcd".to_string()));
+        assert_eq!(store2.get("score").unwrap(), Some(SaveValue::Int(42)));
+        assert_eq!(
+            store2.get("name").unwrap(),
+            Some(SaveValue::String("kame".to_string()))
+        );
+
+        assert!(store2.delete("score").unwrap());
+        store2.flush_if_dirty();
+
+        let mut store3 = SaveStore::new(false);
+        store3.custom_dir = Some(temp_dir.clone());
+        store3.configure(Some("unit_game".to_string()), Some("1234abcd".to_string()));
+        assert!(!store3.has_key("score").unwrap());
+        assert!(store3.has_key("name").unwrap());
+
+        store3.clear().unwrap();
+        store3.flush_if_dirty();
+        assert!(!expected_path.exists());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

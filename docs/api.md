@@ -313,6 +313,7 @@ config(
 * **`save_clear()`**: この `save_id` + `save_salt` のセーブデータをすべて消去します。
 
 > **保存先の目安**
+> * **環境変数 `USAKAME_SAVE_DIR` 指定時（優先）**: `<USAKAME_SAVE_DIR>/<save_id>_<save_salt>.json`（空文字・空白のみの場合は無視され、OS 標準ディレクトリを使用します。CI やサンドボックス環境でのテストに便利です）
 > * **Windows**: `%APPDATA%\usakame\saves\<save_id>_<save_salt>.json`
 > * **macOS**: `~/Library/Application Support/usakame/saves/<save_id>_<save_salt>.json`
 > * **Linux**: `~/.local/share/usakame/saves/<save_id>_<save_salt>.json`
