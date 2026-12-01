@@ -1526,6 +1526,29 @@ impl Tilemap {
         aliases: &HashMap<char, i32>,
         names: &HashMap<String, Vec<i32>>,
     ) {
+        let mut ignored = Vec::new();
+        self.parse_row_line_with_symbols_tracking(
+            start_x,
+            y,
+            line,
+            aliases,
+            names,
+            "default",
+            &mut ignored,
+        );
+    }
+
+    /// エイリアスおよびスプライト名テーブルを考慮して行 `y` に反映し、未解決トークンを記録する
+    pub fn parse_row_line_with_symbols_tracking(
+        &mut self,
+        start_x: i32,
+        y: i32,
+        line: &str,
+        aliases: &HashMap<char, i32>,
+        names: &HashMap<String, Vec<i32>>,
+        map_name: &str,
+        unresolved: &mut Vec<UnresolvedMapToken>,
+    ) {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             return;
@@ -1543,7 +1566,18 @@ impl Tilemap {
                 let val = if matches!(tok, "." | ".." | "_" | "-") {
                     -1
                 } else if let Some(hex) = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")) {
-                    i32::from_str_radix(hex, 16).unwrap_or(-1)
+                    match i32::from_str_radix(hex, 16) {
+                        Ok(v) => v,
+                        Err(_) => {
+                            unresolved.push(UnresolvedMapToken {
+                                map_name: map_name.to_string(),
+                                x,
+                                y,
+                                token: tok.to_string(),
+                            });
+                            -1
+                        }
+                    }
                 } else if let Ok(v) = tok.parse::<i32>() {
                     v
                 } else if let Some(ids) = names.get(tok).or_else(|| {
@@ -1557,25 +1591,141 @@ impl Tilemap {
                 } else if tok.chars().count() == 1 && let Some(&id) = aliases.get(&tok.chars().next().unwrap()) {
                     id
                 } else {
-                    i32::from_str_radix(tok, 16).unwrap_or(-1)
+                    match i32::from_str_radix(tok, 16) {
+                        Ok(v) => v,
+                        Err(_) => {
+                            unresolved.push(UnresolvedMapToken {
+                                map_name: map_name.to_string(),
+                                x,
+                                y,
+                                token: tok.to_string(),
+                            });
+                            -1
+                        }
+                    }
                 };
                 self.set(x, y, val);
                 x += 1;
             }
         } else {
             for (dx, ch) in trimmed.chars().enumerate() {
+                let x = start_x + dx as i32;
                 let val = if let Some(&id) = aliases.get(&ch) {
                     id
                 } else {
                     match ch {
                         '.' | '_' | '-' => -1,
                         c if c.is_ascii_hexdigit() => c.to_digit(16).map(|v| v as i32).unwrap_or(-1),
-                        _ => -1,
+                        _ => {
+                            unresolved.push(UnresolvedMapToken {
+                                map_name: map_name.to_string(),
+                                x,
+                                y,
+                                token: ch.to_string(),
+                            });
+                            -1
+                        }
                     }
                 };
-                self.set(start_x + dx as i32, y, val);
+                self.set(x, y, val);
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnresolvedMapToken {
+    pub map_name: String,
+    pub x: i32,
+    pub y: i32,
+    pub token: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TilemapStore {
+    pub maps: HashMap<String, Rc<RefCell<Tilemap>>>,
+    pub order: Vec<String>,
+    pub current: String,
+    pub initial_maps: HashMap<String, Tilemap>,
+    pub objects_by_map: HashMap<String, Vec<MapObject>>,
+    pub unresolved_tokens: Vec<UnresolvedMapToken>,
+}
+
+pub fn normalize_map_name(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches(':');
+    if trimmed.is_empty() {
+        "default".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+impl TilemapStore {
+    pub fn new_empty() -> Self {
+        let mut maps = HashMap::new();
+        let default_map = Tilemap::new();
+        maps.insert("default".to_string(), Rc::new(RefCell::new(default_map.clone())));
+        let mut initial_maps = HashMap::new();
+        initial_maps.insert("default".to_string(), default_map);
+        Self {
+            maps,
+            order: Vec::new(),
+            current: "default".to_string(),
+            initial_maps,
+            objects_by_map: HashMap::new(),
+            unresolved_tokens: Vec::new(),
+        }
+    }
+
+    pub fn current_map(&self) -> Rc<RefCell<Tilemap>> {
+        self.maps
+            .get(&self.current)
+            .or_else(|| self.maps.get("default"))
+            .expect("default tilemap must exist")
+            .clone()
+    }
+
+    pub fn default_map(&self) -> Rc<RefCell<Tilemap>> {
+        self.maps
+            .get("default")
+            .expect("default tilemap must exist")
+            .clone()
+    }
+
+    pub fn resolve_map(&self, name: Option<&str>) -> Result<Rc<RefCell<Tilemap>>, mrubyedge::Error> {
+        let target = match name {
+            None => &self.current,
+            Some(n) => n,
+        };
+        if let Some(m) = self.maps.get(target) {
+            Ok(m.clone())
+        } else {
+            Err(mrubyedge::Error::ArgumentError(format!(
+                "unknown map :{}",
+                target
+            )))
+        }
+    }
+
+    pub fn has_map_or_objects(&self, name: &str) -> bool {
+        name == "default"
+            || self.maps.contains_key(name)
+            || self.objects_by_map.contains_key(name)
+    }
+
+    pub fn reset_map(&mut self, name: Option<&str>) -> Result<(), mrubyedge::Error> {
+        let target = name.unwrap_or(&self.current).to_string();
+        if target == "all" && name.is_some() {
+            for (k, cell) in &self.maps {
+                let init = self.initial_maps.get(k).cloned().unwrap_or_default();
+                *cell.borrow_mut() = init;
+            }
+            return Ok(());
+        }
+        let cell = self.resolve_map(Some(&target))?;
+        let init = self.initial_maps.get(&target).cloned().unwrap_or_default();
+        *cell.borrow_mut() = init;
+        Ok(())
     }
 }
 
@@ -1849,17 +1999,97 @@ pub fn parse_tail_map(data_section: &str) -> Tilemap {
     parse_tail_map_with_symbols(data_section, &EMPTY_ALIASES, &name_table).0
 }
 
-/// エイリアスおよびスプライト名テーブルを考慮して `Tilemap` と最新のエイリアステーブルを生成する
-pub fn parse_tail_map_with_symbols(
+/// `@MAP [:name] [offset_x] [offset_y]` ヘッダの引数を解析する
+fn parse_map_section_header(rest: &str) -> (String, i32, i32) {
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    if parts.is_empty() || parts[0].starts_with('#') {
+        return ("default".to_string(), 0, 0);
+    }
+    if let Ok(ox) = parts[0].parse::<i32>() {
+        let oy = parts
+            .get(1)
+            .and_then(|s| s.parse::<i32>().ok())
+            .unwrap_or(0);
+        return ("default".to_string(), ox, oy);
+    }
+    let name = normalize_map_name(parts[0]);
+    let ox = parts
+        .get(1)
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(0);
+    let oy = parts
+        .get(2)
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(0);
+    (name, ox, oy)
+}
+
+/// `@OBJECTS [:name]` ヘッダの引数を解析する
+fn parse_objects_section_header(rest: &str, last_map_name: &str) -> String {
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    match parts.first() {
+        Some(tok) if !tok.starts_with('#') => normalize_map_name(tok),
+        _ => last_map_name.to_string(),
+    }
+}
+
+/// 1行分の `@OBJECTS` データを `MapObject` に変換する
+fn parse_object_data_line(line: &str) -> Option<MapObject> {
+    let tokens = tokenize_object_line(line);
+    if tokens.len() < 3 {
+        return None;
+    }
+    let obj_type = tokens[0].clone();
+    let x = tokens[1].parse::<i32>().unwrap_or(0);
+    let y = tokens[2].parse::<i32>().unwrap_or(0);
+    let mut props = HashMap::new();
+
+    for tok in &tokens[3..] {
+        let mut parts = tok.splitn(2, '=');
+        let key = parts.next().unwrap_or("").trim();
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(val) = parts.next() {
+            props.insert(key.to_string(), parse_prop_value(val));
+        } else {
+            props.insert(key.to_string(), MapPropValue::Bool(true));
+        }
+    }
+
+    Some(MapObject {
+        obj_type,
+        x,
+        y,
+        props,
+    })
+}
+
+/// 複数名前付き `@MAP` と `@OBJECTS` を一括パースし、`TilemapStore` と最新のエイリアステーブルを返す
+pub fn parse_tail_maps_and_objects(
     data_section: &str,
     initial_aliases: &HashMap<char, i32>,
     names: &HashMap<String, Vec<i32>>,
-) -> (Tilemap, HashMap<char, i32>) {
-    let mut tilemap = Tilemap::new();
+) -> (TilemapStore, HashMap<char, i32>) {
+    enum Section {
+        None,
+        Map {
+            name: String,
+            offset_x: i32,
+            cur_y: i32,
+        },
+        Objects {
+            map_name: String,
+        },
+    }
+
+    let mut raw_maps: HashMap<String, Tilemap> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    let mut objects_by_map: HashMap<String, Vec<MapObject>> = HashMap::new();
+    let mut unresolved_tokens: Vec<UnresolvedMapToken> = Vec::new();
     let mut aliases = initial_aliases.clone();
-    let mut in_map = false;
-    let mut offset_x = 0i32;
-    let mut cur_y = 0i32;
+    let mut section = Section::None;
+    let mut last_map_name = "default".to_string();
 
     for raw_line in data_section.lines() {
         let line = raw_line.trim();
@@ -1870,62 +2100,127 @@ pub fn parse_tail_map_with_symbols(
         if let Some(rest) = line.strip_prefix("@MAP")
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
-            in_map = true;
-            let mut parts = rest.split_whitespace();
-            offset_x = parts
-                .next()
-                .and_then(|s| s.parse::<i32>().ok())
-                .unwrap_or(0);
-            cur_y = parts
-                .next()
-                .and_then(|s| s.parse::<i32>().ok())
-                .unwrap_or(0);
-        } else if line.starts_with('@') {
-            in_map = false;
-        } else if in_map {
-            // エイリアス宣言行であれば aliases を更新して行カウントは進めない
-            if parse_alias_declarations(line, names, &mut aliases) {
-                continue;
+            let (name, offset_x, offset_y) = parse_map_section_header(rest);
+            if !raw_maps.contains_key(&name) {
+                order.push(name.clone());
+                raw_maps.insert(name.clone(), Tilemap::new());
             }
+            last_map_name = name.clone();
+            section = Section::Map {
+                name,
+                offset_x,
+                cur_y: offset_y,
+            };
+            continue;
+        } else if let Some(rest) = line.strip_prefix("@OBJECTS")
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            let map_name = parse_objects_section_header(rest, &last_map_name);
+            section = Section::Objects { map_name };
+            continue;
+        } else if line.starts_with('@') {
+            section = Section::None;
+            continue;
+        }
 
-            if line.starts_with('#') {
-                let is_hash_alias = aliases.contains_key(&'#');
-                let has_sep = line.contains(|c: char| c.is_ascii_whitespace() || c == ',');
-                let is_map_data = is_hash_alias
-                    && if has_sep {
-                        line.split(|c: char| c.is_ascii_whitespace() || c == ',').all(|token| {
-                            let tok = token.trim();
-                            tok.is_empty()
-                                || tok == "."
-                                || tok == ".."
-                                || tok == "_"
-                                || tok == "-"
-                                || tok.parse::<i32>().is_ok()
-                                || names.contains_key(tok)
-                                || names.contains_key(&format!(":{}", tok))
-                                || (tok.chars().count() == 1
-                                    && aliases.contains_key(&tok.chars().next().unwrap()))
-                        })
-                    } else {
-                        line.chars().all(|ch| {
-                            matches!(ch, '.' | '_' | '-')
-                                || ch.is_ascii_hexdigit()
-                                || aliases.contains_key(&ch)
-                        })
-                    };
-                if !is_map_data {
+        match &mut section {
+            Section::Map {
+                name,
+                offset_x,
+                cur_y,
+            } => {
+                // エイリアス宣言行であれば aliases を更新して行カウントは進めない
+                if parse_alias_declarations(line, names, &mut aliases) {
                     continue;
                 }
+
+                if line.starts_with('#') {
+                    let is_hash_alias = aliases.contains_key(&'#');
+                    let has_sep = line.contains(|c: char| c.is_ascii_whitespace() || c == ',');
+                    let is_map_data = is_hash_alias
+                        && if has_sep {
+                            line.split(|c: char| c.is_ascii_whitespace() || c == ',').all(|token| {
+                                let tok = token.trim();
+                                tok.is_empty()
+                                    || tok == "."
+                                    || tok == ".."
+                                    || tok == "_"
+                                    || tok == "-"
+                                    || tok.parse::<i32>().is_ok()
+                                    || names.contains_key(tok)
+                                    || names.contains_key(&format!(":{}", tok))
+                                    || (tok.chars().count() == 1
+                                        && aliases.contains_key(&tok.chars().next().unwrap()))
+                            })
+                        } else {
+                            line.chars().all(|ch| {
+                                matches!(ch, '.' | '_' | '-')
+                                    || ch.is_ascii_hexdigit()
+                                    || aliases.contains_key(&ch)
+                            })
+                        };
+                    if !is_map_data {
+                        continue;
+                    }
+                }
+
+                let tmap = raw_maps.entry(name.clone()).or_insert_with(Tilemap::new);
+                tmap.parse_row_line_with_symbols_tracking(
+                    *offset_x,
+                    *cur_y,
+                    line,
+                    &aliases,
+                    names,
+                    name,
+                    &mut unresolved_tokens,
+                );
+                *cur_y += 1;
+                if *cur_y > tmap.height {
+                    tmap.height = *cur_y;
+                }
             }
-            tilemap.parse_row_line_with_symbols(offset_x, cur_y, line, &aliases, names);
-            cur_y += 1;
-            if cur_y > tilemap.height {
-                tilemap.height = cur_y;
+            Section::Objects { map_name } => {
+                if line.starts_with('#') {
+                    continue;
+                }
+                if let Some(obj) = parse_object_data_line(line) {
+                    objects_by_map.entry(map_name.clone()).or_default().push(obj);
+                }
             }
+            Section::None => {}
         }
     }
 
-    (tilemap, aliases)
+    if !raw_maps.contains_key("default") {
+        raw_maps.insert("default".to_string(), Tilemap::new());
+    }
+
+    let initial_maps = raw_maps.clone();
+    let maps = raw_maps
+        .into_iter()
+        .map(|(k, v)| (k, Rc::new(RefCell::new(v))))
+        .collect();
+
+    let store = TilemapStore {
+        maps,
+        order,
+        current: "default".to_string(),
+        initial_maps,
+        objects_by_map,
+        unresolved_tokens,
+    };
+    (store, aliases)
+}
+
+/// エイリアスおよびスプライト名テーブルを考慮して `Tilemap` と最新のエイリアステーブルを生成する
+pub fn parse_tail_map_with_symbols(
+    data_section: &str,
+    initial_aliases: &HashMap<char, i32>,
+    names: &HashMap<String, Vec<i32>>,
+) -> (Tilemap, HashMap<char, i32>) {
+    let (store, aliases) = parse_tail_maps_and_objects(data_section, initial_aliases, names);
+    let default_map = store.default_map().borrow().clone();
+    (default_map, aliases)
 }
 
 /// Rubyグローバル変数 `$MAP`（文字列配列または2次元整数配列）から `Tilemap` に反映する
@@ -7610,6 +7905,142 @@ pub fn compute_surface_draw_params(
     );
 }
 
+fn parse_map_name_arg(args: &[Rc<RObject>], idx: usize) -> Result<Option<String>, mrubyedge::Error> {
+    let Some(arg) = args.get(idx) else {
+        return Ok(None);
+    };
+    if arg.is_nil() {
+        return Ok(None);
+    }
+    match &arg.value {
+        RValue::Symbol(sym) => Ok(Some(normalize_map_name(&sym.name))),
+        RValue::String(_, _) => {
+            let s = String::try_from(arg.as_ref()).map_err(|_| mrubyedge::Error::TypeMismatch)?;
+            Ok(Some(normalize_map_name(&s)))
+        }
+        _ => Err(mrubyedge::Error::TypeMismatch),
+    }
+}
+
+fn parse_tile_id_arg(
+    arg: &RObject,
+    sprite_names: &HashMap<String, Vec<i32>>,
+    map_aliases: &HashMap<char, i32>,
+    api_name: &str,
+) -> Result<i32, mrubyedge::Error> {
+    match &arg.value {
+        RValue::Integer(n) => Ok(*n as i32),
+        RValue::Float(f) => Ok(*f as i32),
+        RValue::Symbol(sym) => {
+            let clean = sym.name.trim_start_matches(':');
+            if let Some(ids) = sprite_names.get(clean).or_else(|| sprite_names.get(&format!(":{}", clean))) {
+                Ok(ids.first().copied().unwrap_or(0))
+            } else {
+                Err(mrubyedge::Error::ArgumentError(format!(
+                    "unknown sprite symbol :{clean} for {api_name}"
+                )))
+            }
+        }
+        RValue::String(_, _) => {
+            let s = String::try_from(arg).map_err(|_| mrubyedge::Error::TypeMismatch)?;
+            let clean = s.trim_start_matches(':');
+            if s.chars().count() == 1
+                && let Some(&id) = map_aliases.get(&s.chars().next().unwrap())
+            {
+                Ok(id)
+            } else if let Some(ids) = sprite_names.get(clean).or_else(|| sprite_names.get(&format!(":{}", clean))) {
+                Ok(ids.first().copied().unwrap_or(0))
+            } else {
+                Err(mrubyedge::Error::ArgumentError(format!(
+                    "unknown sprite label or alias '{s}' for {api_name}"
+                )))
+            }
+        }
+        _ => Err(mrubyedge::Error::TypeMismatch),
+    }
+}
+
+struct ParsedMapDrawArgs {
+    tilemap: Rc<RefCell<Tilemap>>,
+    cel_x: i32,
+    cel_y: i32,
+    sx: i32,
+    sy: i32,
+    cel_w: i32,
+    cel_h: i32,
+    target_bank_id: i32,
+}
+
+fn parse_map_draw_args(
+    args: &[Rc<RObject>],
+    store: &TilemapStore,
+    default_bank_id: i32,
+) -> Result<ParsedMapDrawArgs, mrubyedge::Error> {
+    let (tilemap, offset) = match args.first().map(|a| &a.value) {
+        Some(RValue::Symbol(sym)) => {
+            let name = normalize_map_name(&sym.name);
+            (store.resolve_map(Some(&name))?, 1)
+        }
+        Some(RValue::String(_, _)) => {
+            let s = String::try_from(args[0].as_ref()).map_err(|_| mrubyedge::Error::TypeMismatch)?;
+            let name = normalize_map_name(&s);
+            (store.resolve_map(Some(&name))?, 1)
+        }
+        _ => (store.current_map(), 0),
+    };
+    let (default_w, default_h) = {
+        let t = tilemap.borrow();
+        (t.width.max(16), t.height.max(16))
+    };
+    let cel_x = arg_i32(args, offset, 0);
+    let cel_y = arg_i32(args, offset + 1, 0);
+    let sx = arg_i32(args, offset + 2, 0);
+    let sy = arg_i32(args, offset + 3, 0);
+    let cel_w = arg_i32(args, offset + 4, default_w);
+    let cel_h = arg_i32(args, offset + 5, default_h);
+    let target_bank_id = if args.len() > offset + 6 && !args[offset + 6].is_nil() {
+        arg_i32(args, offset + 6, default_bank_id)
+    } else {
+        default_bank_id
+    };
+    Ok(ParsedMapDrawArgs {
+        tilemap,
+        cel_x,
+        cel_y,
+        sx,
+        sy,
+        cel_w,
+        cel_h,
+        target_bank_id,
+    })
+}
+
+pub fn compute_visible_map_range(
+    cel_w: i32,
+    cel_h: i32,
+    sx: i32,
+    sy: i32,
+    step: i32,
+    tile_size_scaled: f32,
+    cam_x: f32,
+    cam_y: f32,
+    sw: f32,
+    sh: f32,
+) -> (i32, i32, i32, i32) {
+    if cel_w <= 0 || cel_h <= 0 || tile_size_scaled <= 0.0 || sw <= 0.0 || sh <= 0.0 {
+        return (0, 0, 0, 0);
+    }
+    if step <= 0 {
+        return (0, cel_w, 0, cel_h);
+    }
+    let step_f = step as f32;
+    let dx0 = (((cam_x - tile_size_scaled - sx as f32) / step_f).floor() as i32).clamp(0, cel_w);
+    let dx1 = (((cam_x + sw - sx as f32) / step_f).ceil() as i32).clamp(0, cel_w);
+    let dy0 = (((cam_y - tile_size_scaled - sy as f32) / step_f).floor() as i32).clamp(0, cel_h);
+    let dy1 = (((cam_y + sh - sy as f32) / step_f).ceil() as i32).clamp(0, cel_h);
+    (dx0, dx1, dy0, dy1)
+}
+
 fn register_engine_api(
     vm: &mut VM,
     sprites: Rc<RefCell<HashMap<i32, SpriteData>>>,
@@ -7619,8 +8050,7 @@ fn register_engine_api(
     active_map_bank: Rc<RefCell<i32>>,
     palettes: Rc<RefCell<HashMap<i32, PaletteRgba>>>,
     active_pal_bank: Rc<RefCell<i32>>,
-    tilemap: Rc<RefCell<Tilemap>>,
-    objects: Rc<RefCell<Vec<MapObject>>>,
+    tilemap_store: Rc<RefCell<TilemapStore>>,
     emoji_atlas: Rc<RefCell<emoji::EmojiAtlas>>,
     bitmap_font: Rc<BitmapFont>,
     draw_state: Rc<RefCell<DrawState>>,
@@ -8060,7 +8490,7 @@ fn register_engine_api(
     );
 
     // mget(cel_x = 0, cel_y = 0): タイルマップ上のセル (cel_x, cel_y) のタイル番号を取得（未設定・空セルは nil）
-    let map_for_mget = tilemap.clone();
+    let store_for_mget = tilemap_store.clone();
     mrb_define_cmethod(
         vm,
         obj_class.clone(),
@@ -8068,7 +8498,8 @@ fn register_engine_api(
         Box::new(move |_vm, args| {
             let cx = arg_i32(args, 0, 0);
             let cy = arg_i32(args, 1, 0);
-            let val = map_for_mget.borrow().get(cx, cy);
+            let map_rc = store_for_mget.borrow().current_map();
+            let val = map_rc.borrow().get(cx, cy);
             if val < 0 {
                 Ok(Rc::new(RObject::nil()))
             } else {
@@ -8078,7 +8509,7 @@ fn register_engine_api(
     );
 
     // mset(cel_x = 0, cel_y = 0, val = nil): タイルマップ上のセル (cel_x, cel_y) にタイル番号 val を設定（nil で消去、負数は ArgumentError）
-    let map_for_mset = tilemap.clone();
+    let store_for_mset = tilemap_store.clone();
     let names_for_mset = sprite_names.clone();
     let aliases_for_mset = map_aliases.clone();
     mrb_define_cmethod(
@@ -8088,54 +8519,28 @@ fn register_engine_api(
         Box::new(move |_vm, args| {
             let cx = arg_i32(args, 0, 0);
             let cy = arg_i32(args, 1, 0);
+            let map_rc = store_for_mset.borrow().current_map();
             if args.len() < 3 || args[2].is_nil() {
-                map_for_mset.borrow_mut().remove(cx, cy);
+                map_rc.borrow_mut().remove(cx, cy);
                 return Ok(Rc::new(RObject::nil()));
             }
-            let val = match &args[2].value {
-                RValue::Integer(n) => *n,
-                RValue::Float(f) => *f as i64,
-                RValue::Symbol(sym) => {
-                    let s = &sym.name;
-                    let clean = s.trim_start_matches(':');
-                    let names_ref = names_for_mset.borrow();
-                    if let Some(ids) = names_ref.get(clean).or_else(|| names_ref.get(&format!(":{}", clean))) {
-                        ids.first().copied().unwrap_or(0) as i64
-                    } else {
-                        return Err(mrubyedge::Error::ArgumentError(format!(
-                            "unknown sprite symbol :{clean} for mset"
-                        )));
-                    }
-                }
-                RValue::String(_, _) => {
-                    let s = String::try_from(args[2].as_ref()).map_err(|_| mrubyedge::Error::TypeMismatch)?;
-                    let clean = s.trim_start_matches(':');
-                    let names_ref = names_for_mset.borrow();
-                    let aliases_ref = aliases_for_mset.borrow();
-                    if s.chars().count() == 1 && let Some(&id) = aliases_ref.get(&s.chars().next().unwrap()) {
-                        id as i64
-                    } else if let Some(ids) = names_ref.get(clean).or_else(|| names_ref.get(&format!(":{}", clean))) {
-                        ids.first().copied().unwrap_or(0) as i64
-                    } else {
-                        return Err(mrubyedge::Error::ArgumentError(format!(
-                            "unknown sprite label or alias '{s}' for mset"
-                        )));
-                    }
-                }
-                _ => return Err(mrubyedge::Error::TypeMismatch),
+            let val = {
+                let names_ref = names_for_mset.borrow();
+                let aliases_ref = aliases_for_mset.borrow();
+                parse_tile_id_arg(&args[2], &names_ref, &aliases_ref, "mset")?
             };
             if val < 0 {
                 return Err(mrubyedge::Error::ArgumentError(format!(
                     "tile ID cannot be negative ({val}). Use nil or mdel(x, y) to erase a tile."
                 )));
             }
-            map_for_mset.borrow_mut().set(cx, cy, val as i32);
+            map_rc.borrow_mut().set(cx, cy, val);
             Ok(Rc::new(RObject::nil()))
         }),
     );
 
     // mdel(cel_x = 0, cel_y = 0): タイルマップ上のセル (cel_x, cel_y) のタイルを消去
-    let map_for_mdel = tilemap.clone();
+    let store_for_mdel = tilemap_store.clone();
     mrb_define_cmethod(
         vm,
         obj_class.clone(),
@@ -8143,13 +8548,14 @@ fn register_engine_api(
         Box::new(move |_vm, args| {
             let cx = arg_i32(args, 0, 0);
             let cy = arg_i32(args, 1, 0);
-            map_for_mdel.borrow_mut().remove(cx, cy);
+            let map_rc = store_for_mdel.borrow().current_map();
+            map_rc.borrow_mut().remove(cx, cy);
             Ok(Rc::new(RObject::nil()))
         }),
     );
 
     // mclear(cel_x = 0, cel_y = 0): mdel のエイリアス
-    let map_for_mclear = tilemap.clone();
+    let store_for_mclear = tilemap_store.clone();
     mrb_define_cmethod(
         vm,
         obj_class.clone(),
@@ -8157,8 +8563,111 @@ fn register_engine_api(
         Box::new(move |_vm, args| {
             let cx = arg_i32(args, 0, 0);
             let cy = arg_i32(args, 1, 0);
-            map_for_mclear.borrow_mut().remove(cx, cy);
+            let map_rc = store_for_mclear.borrow().current_map();
+            map_rc.borrow_mut().remove(cx, cy);
             Ok(Rc::new(RObject::nil()))
+        }),
+    );
+
+    // map_use(name = :default) / use_map(name = :default): 操作対象のカレントマップを切り替える
+    let store_for_map_use = tilemap_store.clone();
+    let map_use_fn = Rc::new(move |_vm: &mut VM, args: &[Rc<RObject>]| {
+        let name = parse_map_name_arg(args, 0)?.unwrap_or_else(|| "default".to_string());
+        let mut st = store_for_map_use.borrow_mut();
+        st.resolve_map(Some(&name))?;
+        st.current = name;
+        Ok(Rc::new(RObject::nil()))
+    });
+    let map_use_fn_alias = map_use_fn.clone();
+    mrb_define_cmethod(
+        vm,
+        obj_class.clone(),
+        "map_use",
+        Box::new(move |vm, args| map_use_fn(vm, args)),
+    );
+    mrb_define_cmethod(
+        vm,
+        obj_class.clone(),
+        "use_map",
+        Box::new(move |vm, args| map_use_fn_alias(vm, args)),
+    );
+
+    // map_reset(name = nil): マップを初期 @MAP 定義状態へ復元する（nil でカレント、:all で全マップ）
+    let store_for_map_reset = tilemap_store.clone();
+    mrb_define_cmethod(
+        vm,
+        obj_class.clone(),
+        "map_reset",
+        Box::new(move |_vm, args| {
+            let name = parse_map_name_arg(args, 0)?;
+            store_for_map_reset.borrow_mut().reset_map(name.as_deref())?;
+            Ok(Rc::new(RObject::nil()))
+        }),
+    );
+
+    // map_size(name = nil): マップの [width, height] を返す（nil でカレント）
+    let store_for_map_size = tilemap_store.clone();
+    mrb_define_cmethod(
+        vm,
+        obj_class.clone(),
+        "map_size",
+        Box::new(move |_vm, args| {
+            let name = parse_map_name_arg(args, 0)?;
+            let map_rc = store_for_map_size.borrow().resolve_map(name.as_deref())?;
+            let tmap = map_rc.borrow();
+            Ok(Rc::new(RObject::array(vec![
+                Rc::new(RObject::integer(tmap.width as i64)),
+                Rc::new(RObject::integer(tmap.height as i64)),
+            ])))
+        }),
+    );
+
+    // mfind(tile_or_sym, name = nil): 指定タイルに一致する全セル座標 [[x, y], ...] を y 昇順 -> x 昇順で返す
+    let store_for_mfind = tilemap_store.clone();
+    let names_for_mfind = sprite_names.clone();
+    let aliases_for_mfind = map_aliases.clone();
+    mrb_define_cmethod(
+        vm,
+        obj_class.clone(),
+        "mfind",
+        Box::new(move |_vm, args| {
+            let Some(first) = args.first() else {
+                return Err(mrubyedge::Error::ArgumentError(
+                    "mfind requires a tile ID, sprite symbol, or alias".to_string(),
+                ));
+            };
+            if first.is_nil() {
+                return Err(mrubyedge::Error::ArgumentError(
+                    "mfind tile argument cannot be nil".to_string(),
+                ));
+            }
+            let target_id = {
+                let names_ref = names_for_mfind.borrow();
+                let aliases_ref = aliases_for_mfind.borrow();
+                parse_tile_id_arg(first, &names_ref, &aliases_ref, "mfind")?
+            };
+            let name = parse_map_name_arg(args, 1)?;
+            let map_rc = store_for_mfind.borrow().resolve_map(name.as_deref())?;
+            let tmap = map_rc.borrow();
+            if target_id < 0 {
+                return Ok(Rc::new(RObject::array(Vec::new())));
+            }
+            let mut coords: Vec<(i32, i32)> = tmap
+                .cells
+                .iter()
+                .filter_map(|(&(x, y), &v)| if v == target_id { Some((x, y)) } else { None })
+                .collect();
+            coords.sort_by_key(|&(x, y)| (y, x));
+            let result = coords
+                .into_iter()
+                .map(|(x, y)| {
+                    Rc::new(RObject::array(vec![
+                        Rc::new(RObject::integer(x as i64)),
+                        Rc::new(RObject::integer(y as i64)),
+                    ]))
+                })
+                .collect();
+            Ok(Rc::new(RObject::array(result)))
         }),
     );
 
@@ -8783,24 +9292,37 @@ fn register_engine_api(
         }),
     );
 
-    // objects(filter_type = nil): 現在のマップに配置されたオブジェクト一覧を取得する。
-    // filter_type が指定された場合はその type に一致するもののみを返す。
-    let objects_for_api = objects.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "objects",
-        Box::new(move |_vm, args| {
-            let filter_opt: Option<String> = args.first().and_then(|arg| {
-                match &arg.value {
-                    RValue::Symbol(sym) => Some(sym.name.clone()),
-                    RValue::String(s, _) => String::from_utf8(s.borrow().clone()).ok(),
-                    _ => None,
+    // map_objects(filter_type = nil, name = nil) / objects(filter_type = nil, name = nil):
+    // 指定マップ（nil でカレントマップ）に配置されたオブジェクト一覧を取得する。
+    let store_for_objects = tilemap_store.clone();
+    let map_objects_fn = Rc::new(move |_vm: &mut VM, args: &[Rc<RObject>]| {
+        let filter_opt: Option<String> = args.first().and_then(|arg| {
+            if arg.is_nil() {
+                return None;
+            }
+            match &arg.value {
+                RValue::Symbol(sym) => Some(sym.name.clone()),
+                RValue::String(s, _) => String::from_utf8(s.borrow().clone()).ok(),
+                _ => None,
+            }
+        });
+        let map_name_opt = parse_map_name_arg(args, 1)?;
+        let st = store_for_objects.borrow();
+        let target_name = match map_name_opt {
+            Some(ref name) => {
+                if !st.has_map_or_objects(name) {
+                    return Err(mrubyedge::Error::ArgumentError(format!(
+                        "unknown map :{}",
+                        name
+                    )));
                 }
-            });
+                name.as_str()
+            }
+            None => st.current.as_str(),
+        };
 
-            let list = objects_for_api.borrow();
-            let mut result = Vec::new();
+        let mut result = Vec::new();
+        if let Some(list) = st.objects_by_map.get(target_name) {
             for obj in list.iter() {
                 if let Some(ref filter) = filter_opt {
                     if &obj.obj_type != filter {
@@ -8809,9 +9331,22 @@ fn register_engine_api(
                 }
                 result.push(obj.to_ruby_hash());
             }
+        }
 
-            Ok(Rc::new(RObject::array(result)))
-        }),
+        Ok(Rc::new(RObject::array(result)))
+    });
+    let map_objects_fn_alias = map_objects_fn.clone();
+    mrb_define_cmethod(
+        vm,
+        obj_class.clone(),
+        "map_objects",
+        Box::new(move |vm, args| map_objects_fn(vm, args)),
+    );
+    mrb_define_cmethod(
+        vm,
+        obj_class.clone(),
+        "objects",
+        Box::new(move |vm, args| map_objects_fn_alias(vm, args)),
     );
 
     // file_mtime(path): 指定ファイルの最終更新時刻（UNIXミリ秒）を返す。存在しない場合は0。
@@ -10405,7 +10940,7 @@ fn register_engine_api(
         let banks_for_headless_map = banks.clone();
         let act_map_for_headless = active_map_bank.clone();
         let sprites_for_headless_map = sprites.clone();
-        let map_for_headless = tilemap.clone();
+        let store_for_headless_map = tilemap_store.clone();
         let state_for_headless_map = draw_state.clone();
         let cfg_for_headless_map = config.clone();
         let surfs_for_headless_map = surfaces.clone();
@@ -10414,44 +10949,47 @@ fn register_engine_api(
             obj_class.clone(),
             "map",
             Box::new(move |_vm, args| {
+                let parsed = {
+                    let st = store_for_headless_map.borrow();
+                    parse_map_draw_args(args, &st, *act_map_for_headless.borrow())?
+                };
                 let state = *state_for_headless_map.borrow();
-                if state.is_clip_empty() {
+                if state.is_clip_empty() || parsed.cel_w <= 0 || parsed.cel_h <= 0 {
                     return Ok(Rc::new(RObject::nil()));
                 }
                 let cfg = cfg_for_headless_map.borrow();
                 let sp_scale = cfg.sprite_scale;
                 let sw = cfg.screen_width as f32;
                 let sh = cfg.screen_height as f32;
-                let tmap = map_for_headless.borrow();
-                let cel_x = arg_i32(args, 0, 0);
-                let cel_y = arg_i32(args, 1, 0);
-                let sx = arg_i32(args, 2, 0);
-                let sy = arg_i32(args, 3, 0);
-                let cel_w = arg_i32(args, 4, tmap.width.max(16));
-                let cel_h = arg_i32(args, 5, tmap.height.max(16));
-                let target_bank_id = if args.len() >= 7 && !args[6].is_nil() {
-                    arg_i32(args, 6, 0)
-                } else {
-                    *act_map_for_headless.borrow()
-                };
-                if cel_w <= 0 || cel_h <= 0 {
-                    return Ok(Rc::new(RObject::nil()));
-                }
+                let tmap = parsed.tilemap.borrow();
                 let banks_ref = banks_for_headless_map.borrow();
-                let bank_opt = banks_ref.get(&target_bank_id);
+                let bank_opt = banks_ref.get(&parsed.target_bank_id);
                 let sprites_ref = sprites_for_headless_map.borrow();
                 let step = (SPRITE_SIZE as f32 * sp_scale) as i32;
-                for dy in 0..cel_h {
-                    for dx in 0..cel_w {
-                        let tile_id = tmap.get(cel_x + dx, cel_y + dy);
+                let tile_size_scaled = SPRITE_SIZE as f32 * sp_scale;
+                let (dx0, dx1, dy0, dy1) = compute_visible_map_range(
+                    parsed.cel_w,
+                    parsed.cel_h,
+                    parsed.sx,
+                    parsed.sy,
+                    step,
+                    tile_size_scaled,
+                    state.cam_x,
+                    state.cam_y,
+                    sw,
+                    sh,
+                );
+                for dy in dy0..dy1 {
+                    for dx in dx0..dx1 {
+                        let tile_id = tmap.get(parsed.cel_x + dx, parsed.cel_y + dy);
                         if tile_id < 0 {
                             continue;
                         }
-                        let draw_x = (sx + dx * step) as f32 - state.cam_x;
-                        let draw_y = (sy + dy * step) as f32 - state.cam_y;
-                        if draw_x + 16.0 * sp_scale <= 0.0
+                        let draw_x = (parsed.sx + dx * step) as f32 - state.cam_x;
+                        let draw_y = (parsed.sy + dy * step) as f32 - state.cam_y;
+                        if draw_x + tile_size_scaled <= 0.0
                             || draw_x >= sw
-                            || draw_y + 16.0 * sp_scale <= 0.0
+                            || draw_y + tile_size_scaled <= 0.0
                             || draw_y >= sh
                         {
                             continue;
@@ -11399,11 +11937,11 @@ fn register_engine_api(
         }),
     );
 
-    // map(cel_x = 0, cel_y = 0, sx = 0, sy = 0, cel_w = map.width, cel_h = map.height, bank = nil): タイルマップを描画
+    // map([layer,] cel_x = 0, cel_y = 0, sx = 0, sy = 0, cel_w = map.width, cel_h = map.height, bank = nil): タイルマップを描画
     let banks_for_map = banks.clone();
     let act_map_for_map = active_map_bank.clone();
     let sprites_for_map = sprites.clone();
-    let map_for_draw = tilemap.clone();
+    let store_for_map = tilemap_store.clone();
     let state_for_map = draw_state.clone();
     let cfg_for_map = config.clone();
     let surfs_for_map = surfaces.clone();
@@ -11412,42 +11950,44 @@ fn register_engine_api(
         obj_class.clone(),
         "map",
         Box::new(move |_vm, args| {
+            let parsed = {
+                let st = store_for_map.borrow();
+                parse_map_draw_args(args, &st, *act_map_for_map.borrow())?
+            };
             let state = *state_for_map.borrow();
-            if state.is_clip_empty() {
+            if state.is_clip_empty() || parsed.cel_w <= 0 || parsed.cel_h <= 0 {
                 return Ok(Rc::new(RObject::nil()));
             }
             let cfg = cfg_for_map.borrow();
             let sp_scale = cfg.sprite_scale;
             let sw = state.screen_w as f32;
             let sh = state.screen_h as f32;
-            let tmap = map_for_draw.borrow();
-            let cel_x = arg_i32(args, 0, 0);
-            let cel_y = arg_i32(args, 1, 0);
-            let sx = arg_i32(args, 2, 0);
-            let sy = arg_i32(args, 3, 0);
-            let cel_w = arg_i32(args, 4, tmap.width.max(16));
-            let cel_h = arg_i32(args, 5, tmap.height.max(16));
-            let target_bank_id = if args.len() >= 7 && !args[6].is_nil() {
-                arg_i32(args, 6, 0)
-            } else {
-                *act_map_for_map.borrow()
-            };
-            if cel_w <= 0 || cel_h <= 0 {
-                return Ok(Rc::new(RObject::nil()));
-            }
+            let tmap = parsed.tilemap.borrow();
             let banks_ref = banks_for_map.borrow();
-            let bank_opt = banks_ref.get(&target_bank_id);
+            let bank_opt = banks_ref.get(&parsed.target_bank_id);
             let sprites_ref = sprites_for_map.borrow();
             let step = (SPRITE_SIZE as f32 * sp_scale) as i32;
-            for dy in 0..cel_h {
-                for dx in 0..cel_w {
-                    let tile_id = tmap.get(cel_x + dx, cel_y + dy);
+            let tile_size_scaled = SPRITE_SIZE as f32 * sp_scale;
+            let (dx0, dx1, dy0, dy1) = compute_visible_map_range(
+                parsed.cel_w,
+                parsed.cel_h,
+                parsed.sx,
+                parsed.sy,
+                step,
+                tile_size_scaled,
+                state.cam_x,
+                state.cam_y,
+                sw,
+                sh,
+            );
+            for dy in dy0..dy1 {
+                for dx in dx0..dx1 {
+                    let tile_id = tmap.get(parsed.cel_x + dx, parsed.cel_y + dy);
                     if tile_id < 0 {
                         continue;
                     }
-                    let draw_x = (sx + dx * step) as f32 - state.cam_x;
-                    let draw_y = (sy + dy * step) as f32 - state.cam_y;
-                    let tile_size_scaled = SPRITE_SIZE as f32 * sp_scale;
+                    let draw_x = (parsed.sx + dx * step) as f32 - state.cam_x;
+                    let draw_y = (parsed.sy + dy * step) as f32 - state.cam_y;
                     if draw_x + tile_size_scaled <= 0.0
                         || draw_x >= sw
                         || draw_y + tile_size_scaled <= 0.0
@@ -11742,8 +12282,12 @@ fn register_engine_api(
         }),
     );
 
-    let initial_objs_array: Vec<Rc<RObject>> =
-        objects.borrow().iter().map(|o| o.to_ruby_hash()).collect();
+    let initial_objs_array: Vec<Rc<RObject>> = tilemap_store
+        .borrow()
+        .objects_by_map
+        .get("default")
+        .map(|objs| objs.iter().map(|o| o.to_ruby_hash()).collect())
+        .unwrap_or_default();
     vm.globals.insert("$OBJECTS".to_string(), Rc::new(RObject::array(initial_objs_array)));
 }
 
@@ -12103,6 +12647,7 @@ pub struct GameRuntime {
     pub palettes: Rc<RefCell<HashMap<i32, PaletteRgba>>>,
     pub active_pal_bank: Rc<RefCell<i32>>,
     pub tilemap: Rc<RefCell<Tilemap>>,
+    pub tilemap_store: Rc<RefCell<TilemapStore>>,
     pub objects: Rc<RefCell<Vec<MapObject>>>,
     pub emoji_atlas: Rc<RefCell<emoji::EmojiAtlas>>,
     pub bitmap_font: Rc<BitmapFont>,
@@ -12117,7 +12662,7 @@ pub struct GameRuntime {
     pub map_aliases: Rc<RefCell<HashMap<char, i32>>>,
     pub script_args: Vec<String>,
     initial_globals: HashMap<String, Rc<RObject>>,
-    initial_tail_map: Tilemap,
+    initial_tail_maps: HashMap<String, Tilemap>,
     headless: bool,
     base_dir: Option<std::path::PathBuf>,
 }
@@ -12156,8 +12701,12 @@ impl GameRuntime {
             parse_tail_resources_full(tail_data, base_dir);
         let mut bgs_map = bg::parse_tail_bgs(tail_data, base_dir);
         static EMPTY_ALIASES: std::sync::LazyLock<HashMap<char, i32>> = std::sync::LazyLock::new(HashMap::new);
-        let (tail_map, map_aliases_map) = parse_tail_map_with_symbols(tail_data, &EMPTY_ALIASES, &sprite_names_map);
-        let tail_objects = parse_tail_objects(tail_data);
+        let (parsed_store, map_aliases_map) = parse_tail_maps_and_objects(tail_data, &EMPTY_ALIASES, &sprite_names_map);
+        let tail_objects = parsed_store
+            .objects_by_map
+            .get("default")
+            .cloned()
+            .unwrap_or_default();
         let (mut sfx_map, mut music_map) = sound::parse_tail_sounds(tail_data);
 
         let mut rite =
@@ -12192,7 +12741,8 @@ impl GameRuntime {
         let active_map_bank = Rc::new(RefCell::new(0));
         let palettes = Rc::new(RefCell::new(palettes_map));
         let active_pal_bank = Rc::new(RefCell::new(0));
-        let tilemap = Rc::new(RefCell::new(tail_map.clone()));
+        let tilemap = parsed_store.default_map();
+        let tilemap_store = Rc::new(RefCell::new(parsed_store));
         let objects = Rc::new(RefCell::new(tail_objects));
         let emoji_atlas = Rc::new(RefCell::new(emoji::EmojiAtlas::new()));
         let bitmap_font = Rc::new(BitmapFont::new(!headless));
@@ -12221,8 +12771,7 @@ impl GameRuntime {
             active_map_bank.clone(),
             palettes.clone(),
             active_pal_bank.clone(),
-            tilemap.clone(),
-            objects.clone(),
+            tilemap_store.clone(),
             emoji_atlas.clone(),
             bitmap_font.clone(),
             draw_state.clone(),
@@ -12266,7 +12815,16 @@ impl GameRuntime {
         *sprites.borrow_mut() = current_sprites;
 
         let initial_globals = snapshot_globals(&vm);
-        let initial_tail_map = tilemap.borrow().clone();
+        let initial_tail_maps: HashMap<String, Tilemap> = {
+            let mut st = tilemap_store.borrow_mut();
+            let snaps: HashMap<String, Tilemap> = st
+                .maps
+                .iter()
+                .map(|(k, v)| (k.clone(), v.borrow().clone()))
+                .collect();
+            st.initial_maps = snaps.clone();
+            snaps
+        };
 
         Ok(Self {
             vm,
@@ -12281,6 +12839,7 @@ impl GameRuntime {
             palettes,
             active_pal_bank,
             tilemap,
+            tilemap_store,
             objects,
             emoji_atlas,
             bitmap_font,
@@ -12295,7 +12854,7 @@ impl GameRuntime {
             map_aliases,
             script_args: script_args.to_vec(),
             initial_globals,
-            initial_tail_map,
+            initial_tail_maps,
             headless,
             base_dir: base_dir.map(|p| p.to_path_buf()),
         })
@@ -12334,8 +12893,13 @@ impl GameRuntime {
             parse_tail_resources_full(new_tail_data, self.base_dir.as_deref());
         let mut new_bgs_map = bg::parse_tail_bgs(new_tail_data, self.base_dir.as_deref());
         static EMPTY_ALIASES: std::sync::LazyLock<HashMap<char, i32>> = std::sync::LazyLock::new(HashMap::new);
-        let (new_tail_map, new_aliases_map) = parse_tail_map_with_symbols(new_tail_data, &EMPTY_ALIASES, &new_names_map);
-        let new_tail_objects = parse_tail_objects(new_tail_data);
+        let (new_parsed_store, new_aliases_map) =
+            parse_tail_maps_and_objects(new_tail_data, &EMPTY_ALIASES, &new_names_map);
+        let new_tail_objects = new_parsed_store
+            .objects_by_map
+            .get("default")
+            .cloned()
+            .unwrap_or_default();
         let (mut new_sfx_map, mut new_music_map) = sound::parse_tail_sounds(new_tail_data);
 
         *self.objects.borrow_mut() = new_tail_objects;
@@ -12368,7 +12932,7 @@ impl GameRuntime {
 
         *self.is_hot_reloading.borrow_mut() = true;
 
-        let temp_tilemap = Rc::new(RefCell::new(new_tail_map));
+        let temp_store = Rc::new(RefCell::new(new_parsed_store));
         {
             let mut ds = self.draw_state.borrow_mut();
             *ds = DrawState::default();
@@ -12389,8 +12953,7 @@ impl GameRuntime {
             self.active_map_bank.clone(),
             self.palettes.clone(),
             self.active_pal_bank.clone(),
-            temp_tilemap.clone(),
-            self.objects.clone(),
+            temp_store.clone(),
             self.emoji_atlas.clone(),
             self.bitmap_font.clone(),
             self.draw_state.clone(),
@@ -12416,7 +12979,10 @@ impl GameRuntime {
         }
 
         parse_ruby_sprites_global(&new_vm, &mut new_sprites_map, &self.emoji_atlas.borrow());
-        parse_ruby_map_global(&new_vm, &mut temp_tilemap.borrow_mut());
+        {
+            let default_map_rc = temp_store.borrow().default_map();
+            parse_ruby_map_global(&new_vm, &mut default_map_rc.borrow_mut());
+        }
         sound::parse_ruby_sounds_globals(&new_vm, &mut new_sfx_map, &mut new_music_map);
         {
             let mut bank = self.sound_bank.borrow_mut();
@@ -12494,12 +13060,43 @@ impl GameRuntime {
         *self.active_spr_bank.borrow_mut() = 0;
         *self.active_map_bank.borrow_mut() = 0;
 
-        let new_initial_map = temp_tilemap.borrow().clone();
-        if new_initial_map != self.initial_tail_map {
-            *self.tilemap.borrow_mut() = new_initial_map.clone();
-            self.initial_tail_map = new_initial_map;
+        let new_initial_maps: HashMap<String, Tilemap> = {
+            let st = temp_store.borrow();
+            st.maps
+                .iter()
+                .map(|(k, v)| (k.clone(), v.borrow().clone()))
+                .collect()
+        };
+        {
+            let new_objs_by_map = temp_store.borrow().objects_by_map.clone();
+            let mut live_store = self.tilemap_store.borrow_mut();
+            live_store.objects_by_map = new_objs_by_map;
+            if new_initial_maps != self.initial_tail_maps {
+                let new_order = temp_store.borrow().order.clone();
+                let new_unresolved = temp_store.borrow().unresolved_tokens.clone();
+                if let Some(new_def) = new_initial_maps.get("default") {
+                    *self.tilemap.borrow_mut() = new_def.clone();
+                } else {
+                    *self.tilemap.borrow_mut() = Tilemap::new();
+                }
+                let mut new_maps = HashMap::new();
+                new_maps.insert("default".to_string(), self.tilemap.clone());
+                for (k, v) in &new_initial_maps {
+                    if k != "default" {
+                        new_maps.insert(k.clone(), Rc::new(RefCell::new(v.clone())));
+                    }
+                }
+                live_store.maps = new_maps;
+                live_store.order = new_order;
+                live_store.initial_maps = new_initial_maps.clone();
+                live_store.unresolved_tokens = new_unresolved;
+                if !live_store.maps.contains_key(&live_store.current) {
+                    live_store.current = "default".to_string();
+                }
+                self.initial_tail_maps = new_initial_maps;
+            }
         }
-        // 新VMの mget / mset / map が self.tilemap を参照するように再登録
+        // 新VMの mget / mset / map が self.tilemap_store を参照するように再登録
         register_engine_api(
             &mut new_vm,
             self.sprites.clone(),
@@ -12509,8 +13106,7 @@ impl GameRuntime {
             self.active_map_bank.clone(),
             self.palettes.clone(),
             self.active_pal_bank.clone(),
-            self.tilemap.clone(),
-            self.objects.clone(),
+            self.tilemap_store.clone(),
             self.emoji_atlas.clone(),
             self.bitmap_font.clone(),
             self.draw_state.clone(),

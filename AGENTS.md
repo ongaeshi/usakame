@@ -37,12 +37,13 @@ Ruby コードを生成・修正する前に、必ず以下のドキュメント
 * ❌ `Time.now` → ⭕ フレームカウンタ（60FPS想定）から経過秒数を計算する
 * ❌ `[[a, b]].each do |x, y|`（ブロック引数の配列展開非対応）→ ⭕ `each do |pair| x = pair[0]; y = pair[1]` で添字アクセスする
 
-### ③ タイルマップ API（`mget` / `mset` / `mdel`）のルール
+### ③ タイルマップ API（`mget` / `mset` / `mdel` / 複数マップ）のルール
 * **空マスの取得**: `mget(x, y)` は空マス・未設定セルに対して **`nil`** を返します（`-1` ではありません）。
   * ⭕ `if mget(x, y)` でタイルが存在するか判定できます（0番タイルも真になります）。
   * ❌ `if mget(x, y) > 0` や `if mget(x, y) != -1` と書かないこと。
 * **タイルの消去**: 消去には **`mdel(x, y)`** または **`mset(x, y, nil)`** を使用してください。
   * ❌ `mset(x, y, -1)` などの負数を渡すと **`ArgumentError` 例外が発生** します。
+* **名前付き複数マップ（`@MAP :name`）**: `map_use(:stage1)`（`use_map`）でカレントマップを切り替え、`map_reset` で初期状態へ復元、`map(:bg_layer, ...)` でレイヤー直接描画が可能です。`map_size`、`mfind(:wall)`、`map_objects(:enemy, :stage1)`（`objects`）も利用でき、未定義マップ名には `ArgumentError` が発生します。
 
 ### ④ 入力 API（`btn` / `btnp`）のルール
 * **方向ボタン（Symbol / String 専用）**: `:left`, `:right`, `:up`, `:down` の4種類のみを使用してください（旧整数 `0..3` や `:l, :r, :u, :d` は廃止）。

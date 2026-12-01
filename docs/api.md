@@ -162,10 +162,15 @@ end
 | **`spr_ext`** / **`spr_ex`** / **`spr_rot`** | `(id, x = 0, y = 0, rot = 0, scale_x = 1.0, scale_y = nil, flip_x = false, flip_y = false, pal = nil, alpha = 1.0)` | `nil` | 回転・拡大縮小・上下反転・パレットスワップ・不透明度を指定して描画します。`scale_y` を省略（`nil`）した場合は等倍スケーリング、別々に指定した場合は縦横独立スケーリング（Squash & Stretch）が行われます。回転・スケーリングはスプライトの中心ピボット基準です。 |
 | **`spr_clip`** | `(id, x, y, u, v, w, h, flip_x = false, flip_y = false, pal = nil, alpha = 1.0)` | `nil` | 指定したスプライト `id`（整数、`Symbol`、`String`）の左上原点を `(0, 0)` とみなし、ローカル座標 `(u, v)` から幅 `w` × 高さ `h` ピクセルを切り抜いて画面座標 `(x, y)` に描画します。`alpha`（`0.0`〜`1.0`）で不透明度を指定できます。 |
 | **`blt`** | `(x = 0, y = 0, bank = 0, u = 0, v = 0, w = 16, h = 16, rotate = 0, scale = 1.0, pal = nil, alpha = 1.0)` | `nil` | バンク `bank` の矩形領域 `(u, v, w, h)` を画面座標 `(x, y)` にピクセル転送描画します。第3引数 `bank` にはバンク番号（整数）のほか、スプライト名（`Symbol`、例: `:hero`）を渡すこともでき、その場合は該当スプライトの左上を原点とするローカル切り抜きとして動作します。`w` や `h` に負の値を指定すると反転します。第10引数 `pal` でパレットスワップ、第11引数 `alpha`（`0.0`〜`1.0`）で不透明度を指定できます。 |
-| **`map`** | `(cel_x = 0, cel_y = 0, sx = 0, sy = 0, cel_w = map.width, cel_h = map.height)` | `nil` | タイルマップのセル `(cel_x, cel_y)` から幅 `cel_w` × 高さ `cel_h` セル分の領域を、画面（ワールド）座標 `(sx, sy)` を左上基準として一括描画します（`1セル = 16 × 16`px、空マスはスキップ、タイル番号 `0` も有効なタイルとして描画されます）。 |
-| **`mget`** | `(cel_x = 0, cel_y = 0)` | `Integer` / `nil` | タイルマップ上のセル `(cel_x, cel_y)` に配置されているタイル番号（スプライトID）を返します。未設定セルまたは消去済みマスは **`nil`** を返します。`if mget(x, y) == spr_id(:wall)` のように判定可能です。 |
-| **`mset`** | `(cel_x = 0, cel_y = 0, val = nil)` | `nil` | タイルマップ上のセル `(cel_x, cel_y)` のタイル番号を設定します。`val` には整数IDのほか、スプライト名（`Symbol`、例: `:wall`）や1文字エイリアス（例: `"#"`）も指定可能です。`val` に `nil` を渡す（または第3引数を省略する）と該当セルを消去（空マス化）します。 |
-| **`mdel`** / **`mclear`** | `(cel_x = 0, cel_y = 0)` | `nil` | タイルマップ上のセル `(cel_x, cel_y)` に配置されているタイルを消去します（`mset(cel_x, cel_y, nil)` と同等）。 |
+| **`map`** | `([layer,] cel_x = 0, cel_y = 0, sx = 0, sy = 0, cel_w = map.width, cel_h = map.height, bank = nil)` | `nil` | タイルマップのセル `(cel_x, cel_y)` から幅 `cel_w` × 高さ `cel_h` セル分の領域を、画面（ワールド）座標 `(sx, sy)` を左上基準として一括描画します（`1セル = 16 × 16`px、空マスはスキップ、タイル番号 `0` も有効なタイルとして描画されます）。第1引数にマップ名（`Symbol` または `String`、例: `map(:bg_layer)`）を渡すと、カレントマップを切り替えずに指定レイヤーを直接描画します（未定義マップ名は `ArgumentError`）。画面外セルは事前カリングによりスキップされます。 |
+| **`map_use`** / **`use_map`** | `(name = :default)` | `nil` | `mget` / `mset` / `mdel` / `mclear` / `map` 等が操作するカレントマップを切り替えます（`Symbol` または `String`、`nil` で `:default`）。未定義のマップ名は `ArgumentError`（`:default` は `@MAP` 未定義でも空マップとして切り替え可能）。 |
+| **`map_reset`** | `(name = nil)` | `nil` | `mset` / `mdel` 等で実行中に変更されたセルを初期 `@MAP` 定義の状態へ復元します。`name = nil`（省略時）はカレントマップ、`:all` 指定時は全マップ、特定マップ名指定時はそのマップのみを初期化します（未定義マップ名は `ArgumentError`）。 |
+| **`map_size`** | `(name = nil)` | `[width, height]` | 指定マップ（`nil` でカレントマップ）のサイズ `[width, height]` を返します（空マップは `[0, 0]`、未定義マップ名は `ArgumentError`）。 |
+| **`mget`** | `(cel_x = 0, cel_y = 0)` | `Integer` / `nil` | カレントマップ上のセル `(cel_x, cel_y)` に配置されているタイル番号（スプライトID）を返します。未設定セルまたは消去済みマスは **`nil`** を返します。`if mget(x, y) == spr_id(:wall)` のように判定可能です。 |
+| **`mset`** | `(cel_x = 0, cel_y = 0, val = nil)` | `nil` | カレントマップ上のセル `(cel_x, cel_y)` のタイル番号を設定します。`val` には整数IDのほか、スプライト名（`Symbol`、例: `:wall`）や1文字エイリアス（例: `"#"`）も指定可能です。`val` に `nil` を渡す（または第3引数を省略する）と該当セルを消去（空マス化）します。 |
+| **`mdel`** / **`mclear`** | `(cel_x = 0, cel_y = 0)` | `nil` | カレントマップ上のセル `(cel_x, cel_y)` に配置されているタイルを消去します（`mset(cel_x, cel_y, nil)` と同等）。 |
+| **`mfind`** | `(tile_or_sym, name = nil)` | `Array` | 指定マップ（`nil` でカレントマップ）内で、指定された整数タイルID・スプライト名 `Symbol`（`:wall`, `:spawn` 等）・1文字エイリアスに一致する全セルの座標配列 `[[x, y], ...]` を `y` 昇順 → `x` 昇順で返します。 |
+| **`map_objects`** / **`objects`** | `(filter_type = nil, name = nil)` | `Array` | 指定マップ（`nil` でカレントマップ）に紐づく `@OBJECTS` の配列（各要素は `{type: ..., x: ..., y: ..., ...}` の Hash）を返します。`filter_type`（`Symbol` または `String`、`nil` で全件）指定時は `type` が一致するオブジェクトのみ返します。 |
 | **`print_text`** | `(text = "", x = 0, y = 0, col = 7, size = nil, alpha = 1.0, align = :left, outline = nil, shadow = nil)` | `nil` | 文字列 `text` を座標 `(x, y)` 基準、色 `col` の 1-bit ドット絵フォント（ASCII: `6×8`px、日本語全角・漢字: 美咲フォント `8×8`px、半角カナ: `4×8`px）でくっきり描画します。`size` 省略時（`nil`）は解像度によらずデフォルト `8`px で描画されます（`config(text_size: 16)` で全体のデフォルトを `16`px に変更可）。`size` で個別に `8` または `16`、`alpha`（`0.0`〜`1.0`、`nil` で `1.0`）、`align`（`:left` / `:center` / `:right`、複数行時は行ごとに整列）、`outline`（4近傍フチ取り色番号、`nil` で無効）、`shadow`（右下 `(+1, +1)` 影色番号、`nil` で無効）を位置引数で指定できます。 |
 | **`text_width`** | `(text = "", size = nil)` | `Integer` | 文字列 `text` の描画幅（ピクセル単位の整数）を返します。ASCII・全角・半角カナ・絵文字の混在や `\n` を含む複数行（最大行幅）に対応し、`size` 省略時は `config(text_size: ...)` のデフォルトサイズに従います。 |
 | **`text_height`** | `(text = "", size = nil)` | `Integer` | 文字列 `text` の描画高さ（ピクセル単位の整数：`行数 × 8` または `行数 × 16`、空文字列は `0`）を返します。 |
@@ -494,9 +499,17 @@ $SPRITES = [
 ]
 ```
 
-### 3.4 タイルマップ定義フォーマット（`@MAP` / `$MAP`）
+### 3.4 タイルマップ定義フォーマット（`@MAP` / `@OBJECTS` / `$MAP`）
 
-`__END__` セクション内に `@MAP [offset_x] [offset_y]` ブロックを記述することで、マップデータを定義できます。
+`__END__` セクション内に `@MAP [:name] [offset_x] [offset_y]` ブロックを記述することで、マップデータを定義できます。
+
+* **名前付き複数マップ（`@MAP :name`）**:
+  * `@MAP` や `@MAP 0 0` のように名前を省略した場合は、デフォルトマップ `:default` として扱われます。
+  * `@MAP :stage1`、`@MAP :boss_room 0 0`、`@MAP bg_layer` のように名前を指定すると、それぞれ独立したマップ／レイヤーとして保持されます。同じ名前の `@MAP` を複数回記述した場合は同一マップへ追記・上書きされます。
+  * ランタイムでは `map_use(:stage1)` で操作対象を切り替えたり、`map(:bg_layer)` でカレントマップを切り替えずに重ね描きしたりできます。
+* **`@OBJECTS [:name]` のマップ紐付け**:
+  * `@OBJECTS`（名前省略）は直前に宣言された `@MAP` のマップ名（未宣言なら `:default`）に紐付きます。`@OBJECTS :stage1` のようにマップ名を明示することも可能です。
+  * ランタイムでは `map_objects(filter_type = nil, name = nil)`（エイリアス `objects`）で取得できます。
 
 * **1文字エイリアス（凡例）宣言**:
   * `@MAP` セクション冒頭に `<1文字> = <スプライト名または整数ID>`（例: `W = :wall`、`$ = :coin`、`C = :chest`）の形式で凡例を宣言できます（`W=:wall` や `W: :wall` も可、1行に複数宣言も対応）。

@@ -7739,3 +7739,398 @@ end
         assert_eq!(robject_to_bool(rt.vm.globals.get("$p0_b1").unwrap()), Some(true));
     }
 }
+
+#[test]
+fn test_named_maps_and_objects_parsing() {
+    let tail = r#"
+@SPRITE :wall
+11
+11
+
+@SPRITE :ice
+22
+22
+
+@SPRITE :coin
+33
+33
+
+@MAP 0 0
+W = :wall
+WW
+W.
+
+@OBJECTS
+hero 1 1
+
+@MAP :stage1
+C = :coin
+WC
+.Z
+
+@OBJECTS
+enemy 0 0 hp=3
+
+@MAP :stage2 2 1
+W = :ice
+WC
+
+@OBJECTS :stage1
+boss 1 1
+
+@MAP :stage1 0 2
+WW
+"#;
+    let (_, _, _, names) = parse_tail_resources_full(tail, None);
+    let empty_aliases = HashMap::new();
+    let (store, _aliases) = parse_tail_maps_and_objects(tail, &empty_aliases, &names);
+
+    // Order preserved: default, stage1, stage2
+    assert_eq!(store.order, vec!["default", "stage1", "stage2"]);
+
+    // Default map
+    let def = store.maps.get("default").unwrap().borrow();
+    assert_eq!(def.get(0, 0), 1); // :wall -> 1
+    assert_eq!(def.get(1, 1), -1); // '.'
+
+    // stage1: initial + appended at y=2 (after stage2 overrode W to :ice=2)
+    let st1 = store.maps.get("stage1").unwrap().borrow();
+    assert_eq!(st1.get(0, 0), 1);
+    assert_eq!(st1.get(1, 0), 3);
+    assert_eq!(st1.get(0, 2), 2);
+    assert_eq!(st1.get(1, 2), 2);
+
+    // stage2: offset (2, 1), W overridden to :ice (2), C inherited as :coin (3)
+    let st2 = store.maps.get("stage2").unwrap().borrow();
+    assert_eq!(st2.get(2, 1), 2);
+    assert_eq!(st2.get(3, 1), 3);
+
+    // Unresolved token 'Z' at stage1 (1, 1)
+    assert!(
+        store
+            .unresolved_tokens
+            .iter()
+            .any(|u| u.map_name == "stage1" && u.x == 1 && u.y == 1 && u.token == "Z"),
+        "Unresolved token Z should be recorded: {:?}",
+        store.unresolved_tokens
+    );
+
+    // Objects bound per map
+    assert_eq!(store.objects_by_map.get("default").unwrap().len(), 1);
+    assert_eq!(store.objects_by_map.get("default").unwrap()[0].obj_type, "hero");
+    assert_eq!(store.objects_by_map.get("stage1").unwrap().len(), 2);
+    assert_eq!(store.objects_by_map.get("stage1").unwrap()[0].obj_type, "enemy");
+    assert_eq!(store.objects_by_map.get("stage1").unwrap()[1].obj_type, "boss");
+}
+
+#[test]
+fn test_named_maps_ruby_api_and_reset() {
+    let script = r#"
+$err_use = false
+$err_reset = false
+$err_draw = false
+$err_size = false
+$err_find = false
+$err_obj = false
+
+# default map checks
+$def_size = map_size
+$def_t0 = mget(0, 0)
+$def_objs = map_objects.size
+
+# switch to :stage1 via map_use
+map_use(:stage1)
+$s1_size = map_size
+$s1_w = mget(0, 0)
+$s1_found = mfind(:wall)
+$s1_found_alias = mfind("W")
+$s1_enemies = map_objects(:enemy).size
+
+# mutate :stage1 and :stage2
+mset(0, 0, :coin)
+$s1_mut = mget(0, 0)
+
+use_map(:stage2)
+$s2_objs = objects(:boss, :stage2).size
+mset(0, 0, :wall)
+$s2_mut = mget(0, 0)
+
+# map_reset(:stage1) resets only :stage1
+map_reset(:stage1)
+use_map(:stage1)
+$s1_after_reset = mget(0, 0)
+use_map(:stage2)
+$s2_still_mut = mget(0, 0)
+
+# map_reset(:all) resets all maps
+map_reset(:all)
+$s2_after_all = mget(0, 0)
+
+# map_use(nil) switches back to :default
+map_use(nil)
+$back_to_def = mget(0, 0)
+
+# error checks for unknown map names
+begin
+  map_use(:no_such_map)
+rescue ArgumentError
+  $err_use = true
+end
+
+begin
+  map_reset(:no_such_map)
+rescue ArgumentError
+  $err_reset = true
+end
+
+begin
+  map(:no_such_map)
+rescue ArgumentError
+  $err_draw = true
+end
+
+begin
+  map_size(:no_such_map)
+rescue ArgumentError
+  $err_size = true
+end
+
+begin
+  mfind(:wall, :no_such_map)
+rescue ArgumentError
+  $err_find = true
+end
+
+begin
+  map_objects(nil, :no_such_map)
+rescue ArgumentError
+  $err_obj = true
+end
+
+def update
+end
+
+def draw
+  cls
+  map(:bg_layer)
+  map
+end
+__END__
+@SPRITE :wall
+11
+11
+
+@SPRITE :coin
+22
+22
+
+@MAP
+W = :wall
+C = :coin
+WC
+
+@OBJECTS
+hero 0 0
+
+@MAP :bg_layer
+CC
+
+@MAP :stage1
+W.W
+.W.
+W..
+
+@OBJECTS
+enemy 1 1
+coin 2 2
+
+@MAP :stage2
+C.
+
+@OBJECTS :stage2
+boss 0 0
+"#;
+    let (tail, mrb) = cli::compile_ruby_script_str(script).unwrap();
+    let mut rt = GameRuntime::new(&tail, &mrb, true).unwrap();
+    rt.call_update_result().unwrap();
+    rt.call_draw_result().unwrap();
+
+    assert_eq!(robject_to_i32(rt.vm.globals.get("$def_t0").unwrap()), Some(1));
+    assert_eq!(robject_to_i32(rt.vm.globals.get("$def_objs").unwrap()), Some(1));
+    assert_eq!(robject_to_i32(rt.vm.globals.get("$s1_w").unwrap()), Some(1));
+    assert_eq!(robject_to_i32(rt.vm.globals.get("$s1_enemies").unwrap()), Some(1));
+    assert_eq!(robject_to_i32(rt.vm.globals.get("$s1_mut").unwrap()), Some(2));
+    assert_eq!(robject_to_i32(rt.vm.globals.get("$s2_objs").unwrap()), Some(1));
+    assert_eq!(robject_to_i32(rt.vm.globals.get("$s2_mut").unwrap()), Some(1));
+    assert_eq!(robject_to_i32(rt.vm.globals.get("$s1_after_reset").unwrap()), Some(1));
+    assert_eq!(robject_to_i32(rt.vm.globals.get("$s2_still_mut").unwrap()), Some(1));
+    assert_eq!(robject_to_i32(rt.vm.globals.get("$s2_after_all").unwrap()), Some(2));
+    assert_eq!(robject_to_i32(rt.vm.globals.get("$back_to_def").unwrap()), Some(1));
+
+    if let RValue::Array(arr) = &rt.vm.globals.get("$def_size").unwrap().value {
+        let b = arr.borrow();
+        assert_eq!((robject_to_i32(&b[0]), robject_to_i32(&b[1])), (Some(2), Some(1)));
+    } else {
+        panic!("expected array for $def_size");
+    }
+    if let RValue::Array(arr) = &rt.vm.globals.get("$s1_size").unwrap().value {
+        let b = arr.borrow();
+        assert_eq!((robject_to_i32(&b[0]), robject_to_i32(&b[1])), (Some(3), Some(3)));
+    } else {
+        panic!("expected array for $s1_size");
+    }
+
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$err_use").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$err_reset").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$err_draw").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$err_size").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$err_find").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$err_obj").unwrap()), Some(true));
+
+    // Check mfind result ordering (y asc -> x asc): (0,0), (2,0), (1,1), (0,2)
+    let found = rt.vm.globals.get("$s1_found").unwrap();
+    if let RValue::Array(arr) = &found.value {
+        let coords: Vec<(i32, i32)> = arr
+            .borrow()
+            .iter()
+            .map(|pair| {
+                if let RValue::Array(p) = &pair.value {
+                    let b = p.borrow();
+                    (robject_to_i32(&b[0]).unwrap(), robject_to_i32(&b[1]).unwrap())
+                } else {
+                    panic!("expected coordinate pair");
+                }
+            })
+            .collect();
+        assert_eq!(coords, vec![(0, 0), (2, 0), (1, 1), (0, 2)]);
+    } else {
+        panic!("expected array from mfind");
+    }
+}
+
+#[test]
+fn test_named_maps_hot_reload_and_restart() {
+    let script_v1 = r#"
+def setup_stage1
+  map_use(:stage1)
+  mset(0, 0, :coin)
+end
+def read_cur
+  $cur_val = mget(0, 0)
+end
+__END__
+@SPRITE :wall
+11
+11
+@SPRITE :coin
+22
+22
+@MAP
+W = :wall
+C = :coin
+W.
+@MAP :stage1
+W.
+"#;
+    let (tail1, mrb1) = cli::compile_ruby_script_str(script_v1).unwrap();
+    let mut rt = GameRuntime::new(&tail1, &mrb1, true).unwrap();
+    rt.vm.run().ok();
+    // Call setup_stage1 via update-like eval: let's include a script with update
+    let script_v1_run = r#"
+def update
+  if !$did
+    $did = true
+    map_use(:stage1)
+    mset(0, 0, :coin)
+  end
+  $cur_val = mget(0, 0)
+end
+__END__
+@SPRITE :wall
+11
+11
+@SPRITE :coin
+22
+22
+@MAP
+W = :wall
+C = :coin
+W.
+@MAP :stage1
+W.
+"#;
+    let (tail1, mrb1) = cli::compile_ruby_script_str(script_v1_run).unwrap();
+    let mut rt = GameRuntime::new(&tail1, &mrb1, true).unwrap();
+    rt.call_update_result().unwrap();
+    assert_eq!(robject_to_i32(rt.vm.globals.get("$cur_val").unwrap()), Some(2));
+    assert_eq!(rt.tilemap_store.borrow().current, "stage1");
+
+    // Hot reload with unchanged @MAP: should preserve current map (:stage1) and mset change (2)
+    let script_v2 = script_v1_run.replace("$cur_val = mget(0, 0)", "$cur_val = mget(0, 0)\n  $reloaded = true");
+    let (tail2, mrb2) = cli::compile_ruby_script_str(&script_v2).unwrap();
+    rt.hot_reload(&tail2, &mrb2).unwrap();
+    rt.call_update_result().unwrap();
+    assert_eq!(rt.tilemap_store.borrow().current, "stage1");
+    assert_eq!(robject_to_i32(rt.vm.globals.get("$cur_val").unwrap()), Some(2));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$reloaded").unwrap()), Some(true));
+
+    // Restart: should reset current map to "default" and reset :stage1 back to initial (:wall = 1)
+    rt.restart(&tail2, &mrb2).unwrap();
+    assert_eq!(rt.tilemap_store.borrow().current, "default");
+    assert_eq!(
+        rt.tilemap_store
+            .borrow()
+            .maps
+            .get("stage1")
+            .unwrap()
+            .borrow()
+            .get(0, 0),
+        1
+    );
+}
+
+#[test]
+fn test_map_viewport_pre_culling() {
+    // 1. Direct unit test of compute_visible_map_range
+    let (dx0, dx1, dy0, dy1) = compute_visible_map_range(
+        1_000_000,
+        1_000_000,
+        0,
+        0,
+        16,
+        16.0,
+        20_000_000.0,
+        20_000_000.0,
+        256.0,
+        240.0,
+    );
+    assert_eq!((dx0, dx1, dy0, dy1), (1_000_000, 1_000_000, 1_000_000, 1_000_000));
+
+    let (dx0, dx1, dy0, dy1) = compute_visible_map_range(
+        1000, 1000, 0, 0, 16, 16.0, 0.0, 0.0, 256.0, 240.0,
+    );
+    assert_eq!(dx0, 0);
+    assert_eq!(dx1, 16);
+    assert_eq!(dy0, 0);
+    assert_eq!(dy1, 15);
+
+    // 2. Headless draw with huge cel_w / cel_h and huge camera offset completes fast
+    let script = r#"
+def update
+end
+def draw
+  cls
+  camera(1000000, 1000000)
+  map(0, 0, 0, 0, 1000000, 1000000)
+end
+__END__
+@SPRITE :wall
+11
+11
+@MAP
+0
+"#;
+    let (tail, mrb) = cli::compile_ruby_script_str(script).unwrap();
+    let mut rt = GameRuntime::new(&tail, &mrb, true).unwrap();
+    rt.call_draw_result().unwrap();
+}
