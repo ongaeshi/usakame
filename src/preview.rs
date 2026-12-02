@@ -16,10 +16,101 @@ use crate::{
 };
 
 // ==========================================
-// 共通 RGBA 描画・PNG 書き出しヘルパ
+// 空き連番パス生成・共通 RGBA / WAV 書き出しヘルパ
 // ==========================================
 
+/// 指定ディレクトリ内で `<base>_001.<ext>`, `<base>_002.<ext>`, ... をスキャンし、
+/// 既存ファイルと衝突しない最初のパスを返す。
+pub fn next_numbered_output_path(dir: &Path, base: &str, ext: &str) -> PathBuf {
+    let clean_ext = ext.trim().trim_start_matches('.');
+    let clean_base = if base.trim().is_empty() {
+        "output"
+    } else {
+        base.trim()
+    };
+    for i in 1..=9999 {
+        let candidate = dir.join(format!("{}_{:03}.{}", clean_base, i, clean_ext));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    let ts = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    dir.join(format!("{}_{}.{}", clean_base, ts, clean_ext))
+}
+
+/// 出力先としてディレクトリが指定されたか（既存ディレクトリまたは末尾 `/`・`\`）を判定する。
+pub fn is_directory_output_path(path: &Path) -> bool {
+    let raw = path.as_os_str().to_string_lossy();
+    raw.ends_with('/') || raw.ends_with('\\') || path.is_dir()
+}
+
+/// 出力先パス指定を最終ファイルパスへ解決する。
+/// - `None` または空パス: `<default_dir>/<base>_001.<ext>` の空き連番
+/// - ディレクトリパス: `<dir>/<base>_001.<ext>` の空き連番
+/// - 明示ファイルパス: そのまま返す
+pub fn resolve_output_path(
+    requested: Option<&Path>,
+    default_dir: &Path,
+    base: &str,
+    ext: &str,
+) -> PathBuf {
+    match requested {
+        None => next_numbered_output_path(default_dir, base, ext),
+        Some(p) if p.as_os_str().is_empty() => next_numbered_output_path(default_dir, base, ext),
+        Some(p) if is_directory_output_path(p) => next_numbered_output_path(p, base, ext),
+        Some(p) => p.to_path_buf(),
+    }
+}
+
+pub fn resolve_output_target(
+    target: &crate::cli::OutputTarget,
+    default_dir: &Path,
+    base: &str,
+    ext: &str,
+) -> PathBuf {
+    resolve_output_path(target.as_explicit_path(), default_dir, base, ext)
+}
+
+fn ensure_not_source_file_path(path: &Path) -> Result<(), String> {
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        let lower = ext.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "rb" | "mrb" | "spr" | "map" | "sfx" | "res" | "txt"
+        ) {
+            return Err(format!(
+                "Refusing to overwrite source/resource file `{}` with binary preview output",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn write_wav_file(path: &Path, wav_bytes: &[u8]) -> Result<(), String> {
+    ensure_not_source_file_path(path)?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.exists()
+    {
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "Failed to create output directory `{}`: {}",
+                parent.display(),
+                e
+            )
+        })?;
+    }
+    fs::write(path, wav_bytes)
+        .map_err(|e| format!("Failed to write WAV `{}`: {}", path.display(), e))?;
+    Ok(())
+}
+
 pub fn write_rgba_png(path: &Path, rgba: &[u8], width: usize, height: usize) -> Result<(), String> {
+    ensure_not_source_file_path(path)?;
     if rgba.len() != width * height * 4 {
         return Err(format!(
             "Invalid RGBA buffer length: expected {}, got {}",
@@ -211,15 +302,15 @@ fn sanitize_filename_part(s: &str) -> String {
     }
 }
 
-fn default_spr_output_path(script_path: &Path, target: Option<&str>) -> PathBuf {
+pub fn spr_output_base_name(script_path: &Path, target: Option<&str>) -> String {
     let stem = script_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("sprites");
     if let Some(t) = target {
-        PathBuf::from(format!("screenshots/{}_{}.png", stem, sanitize_filename_part(t)))
+        format!("{}_{}", stem, sanitize_filename_part(t))
     } else {
-        PathBuf::from(format!("screenshots/{}_sprites.png", stem))
+        format!("{}_sprites", stem)
     }
 }
 
@@ -655,9 +746,8 @@ pub fn cmd_preview_spr(
     );
 
     let (rgba, out_w, out_h) = render_sprites_overview_rgba(&items, &header_title, scale);
-    let out_path = output_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_spr_output_path(script_path, target));
+    let base = spr_output_base_name(script_path, target);
+    let out_path = resolve_output_path(output_path, Path::new("screenshots"), &base, "png");
 
     write_rgba_png(&out_path, &rgba, out_w, out_h)?;
 
@@ -1157,14 +1247,99 @@ fn collect_audio_issues(label: &str, stats: &AudioStats, issues: &mut Vec<String
     }
 }
 
+pub fn sfx_png_output_base_name(
+    script_path: Option<&Path>,
+    target: Option<&str>,
+    is_inline: bool,
+) -> String {
+    if is_inline && script_path.is_none() {
+        return "sfx_inline".to_string();
+    }
+    let stem = script_path
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+        .unwrap_or("game");
+    if let Some(t) = target {
+        if is_inline {
+            format!("{}_inline", stem)
+        } else {
+            format!("{}_{}", stem, sanitize_filename_part(t))
+        }
+    } else {
+        format!("{}_sfx", stem)
+    }
+}
+
+pub fn sfx_wav_output_base_name(
+    script_path: Option<&Path>,
+    sound_label: &str,
+    is_inline: bool,
+) -> String {
+    if is_inline {
+        return "sfx_inline".to_string();
+    }
+    let stem = script_path
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+        .unwrap_or("game");
+    format!("{}_{}", stem, sanitize_filename_part(sound_label))
+}
+
+fn render_stacked_waveforms_png(
+    panels: &[(Vec<u8>, usize, usize)],
+) -> Option<(Vec<u8>, usize, usize)> {
+    if panels.is_empty() {
+        return None;
+    }
+    if panels.len() == 1 {
+        return Some(panels[0].clone());
+    }
+    let gap = 8usize;
+    let width = panels.iter().map(|p| p.1).max().unwrap_or(640);
+    let total_h: usize = panels.iter().map(|p| p.2).sum::<usize>() + gap * (panels.len() - 1);
+    let mut out = vec![0u8; width * total_h * 4];
+    fill_rect_rgba(
+        &mut out,
+        width,
+        total_h,
+        0,
+        0,
+        width as i32,
+        total_h as i32,
+        [18, 20, 26, 255],
+    );
+    let mut cur_y = 0usize;
+    for (rgba, pw, ph) in panels {
+        for py in 0..*ph {
+            let src_row = py * *pw * 4;
+            let dst_row = (cur_y + py) * width * 4;
+            let copy_len = (*pw).min(width) * 4;
+            out[dst_row..dst_row + copy_len].copy_from_slice(&rgba[src_row..src_row + copy_len]);
+        }
+        cur_y += *ph + gap;
+    }
+    Some((out, width, total_h))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_sfx_once(
     script_path: Option<&Path>,
     target: Option<&str>,
-    output_path: Option<&Path>,
+    png_output: Option<&crate::cli::OutputTarget>,
+    wav_output: Option<&crate::cli::OutputTarget>,
     should_play: bool,
     check_only: bool,
     quiet: bool,
-) -> Result<(), String> {
+) -> Result<Vec<PathBuf>, String> {
+    let mut written_paths = Vec::new();
+    let effective_script_for_stem = if script_path.is_some() {
+        script_path
+    } else if target.is_some() && Path::new("game.rb").is_file() {
+        Some(Path::new("game.rb"))
+    } else {
+        None
+    };
+
     let (sfx_map, music_map) = if let Some(path) = script_path {
         let tail = load_tail_data_from_path(path)?;
         parse_tail_sounds(&tail)
@@ -1185,6 +1360,7 @@ fn run_sfx_once(
                 pcm,
                 wav_bytes,
             } => {
+                let is_inline = kind == "inline";
                 let stats = analyze_pcm(&pcm);
                 if !quiet {
                     print_audio_stats(&label, kind, &stats);
@@ -1192,12 +1368,31 @@ fn run_sfx_once(
                 if check_only {
                     collect_audio_issues(&label, &stats, &mut issues);
                 } else {
-                    if let Some(out) = output_path {
+                    if let Some(png_tgt) = png_output {
+                        let base = sfx_png_output_base_name(
+                            effective_script_for_stem,
+                            Some(&label),
+                            is_inline,
+                        );
+                        let out =
+                            resolve_output_target(png_tgt, Path::new("screenshots"), &base, "png");
                         let (rgba, w, h) = render_waveform_png(&label, kind, &pcm, &stats, None);
-                        write_rgba_png(out, &rgba, w, h)?;
+                        write_rgba_png(&out, &rgba, w, h)?;
                         if !quiet {
                             println!("  Waveform : {} ({}x{})", out.display(), w, h);
                         }
+                        written_paths.push(out);
+                    }
+                    if let Some(wav_tgt) = wav_output {
+                        let base =
+                            sfx_wav_output_base_name(effective_script_for_stem, &label, is_inline);
+                        let out =
+                            resolve_output_target(wav_tgt, Path::new("screenshots"), &base, "wav");
+                        write_wav_file(&out, &wav_bytes)?;
+                        if !quiet {
+                            println!("  WAV      : {} ({} bytes)", out.display(), wav_bytes.len());
+                        }
+                        written_paths.push(out);
                     }
                     if should_play && let Err(e) = play_wav_bytes_blocking(&wav_bytes) {
                         eprintln!("  [warn] Audio playback skipped: {}", e);
@@ -1213,7 +1408,14 @@ fn run_sfx_once(
                 if check_only {
                     collect_audio_issues(&label, &stats, &mut issues);
                 } else {
-                    if let Some(out) = output_path {
+                    if let Some(png_tgt) = png_output {
+                        let base = sfx_png_output_base_name(
+                            effective_script_for_stem,
+                            Some(&label),
+                            false,
+                        );
+                        let out =
+                            resolve_output_target(png_tgt, Path::new("screenshots"), &base, "png");
                         let (rgba, w, h) = render_waveform_png(
                             &label,
                             "@MUSIC",
@@ -1221,10 +1423,26 @@ fn run_sfx_once(
                             &stats,
                             Some(&data.spec),
                         );
-                        write_rgba_png(out, &rgba, w, h)?;
+                        write_rgba_png(&out, &rgba, w, h)?;
                         if !quiet {
                             println!("  PianoRoll: {} ({}x{})", out.display(), w, h);
                         }
+                        written_paths.push(out);
+                    }
+                    if let Some(wav_tgt) = wav_output {
+                        let base =
+                            sfx_wav_output_base_name(effective_script_for_stem, &label, false);
+                        let out =
+                            resolve_output_target(wav_tgt, Path::new("screenshots"), &base, "wav");
+                        write_wav_file(&out, &data.wav_bytes)?;
+                        if !quiet {
+                            println!(
+                                "  WAV      : {} ({} bytes)",
+                                out.display(),
+                                data.wav_bytes.len()
+                            );
+                        }
+                        written_paths.push(out);
                     }
                     if should_play && let Err(e) = play_wav_bytes_blocking(&data.wav_bytes) {
                         eprintln!("  [warn] Audio playback skipped: {}", e);
@@ -1235,7 +1453,7 @@ fn run_sfx_once(
         if !issues.is_empty() {
             return Err(format!("Audio check failed: {}", issues.join("; ")));
         }
-        return Ok(());
+        return Ok(written_paths);
     }
 
     // target 未指定: 定義済み @SFX / @MUSIC の一覧サマリ出力
@@ -1260,7 +1478,7 @@ fn run_sfx_once(
                     source_label
                 );
             }
-            return Ok(());
+            return Ok(written_paths);
         }
         return Err(format!(
             "No @SFX or @MUSIC definitions found in `{}`",
@@ -1301,41 +1519,126 @@ fn run_sfx_once(
                 music_sorted.len()
             );
         }
-        return Ok(());
+        return Ok(written_paths);
     }
 
-    if let Some(out) = output_path {
-        if let Some((label, sfx)) = sfx_sorted.iter().next() {
+    if let Some(png_tgt) = png_output {
+        let mut panels = Vec::new();
+        for (label, sfx) in &sfx_sorted {
             let stats = analyze_pcm(&sfx.pcm);
-            let (rgba, w, h) = render_waveform_png(label, "@SFX", &sfx.pcm, &stats, None);
-            write_rgba_png(out, &rgba, w, h)?;
+            panels.push(render_waveform_png(label, "@SFX", &sfx.pcm, &stats, None));
+        }
+        for (label, music) in &music_sorted {
+            let stats = analyze_pcm(&music.pcm);
+            panels.push(render_waveform_png(
+                label,
+                "@MUSIC",
+                &music.pcm,
+                &stats,
+                Some(&music.spec),
+            ));
+        }
+        if let Some((rgba, w, h)) = render_stacked_waveforms_png(&panels) {
+            let base = sfx_png_output_base_name(script_path, None, false);
+            let out = resolve_output_target(png_tgt, Path::new("screenshots"), &base, "png");
+            write_rgba_png(&out, &rgba, w, h)?;
             if !quiet {
                 println!(
-                    "[uk sfx] Saved waveform PNG for {} -> {} ({}x{})",
-                    label,
+                    "[uk sfx] Saved waveform overview PNG ({} sound(s)) -> {} ({}x{})",
+                    panels.len(),
                     out.display(),
                     w,
                     h
                 );
             }
-        } else if let Some((label, music)) = music_sorted.iter().next() {
-            let stats = analyze_pcm(&music.pcm);
-            let (rgba, w, h) =
-                render_waveform_png(label, "@MUSIC", &music.pcm, &stats, Some(&music.spec));
-            write_rgba_png(out, &rgba, w, h)?;
-            if !quiet {
-                println!(
-                    "[uk sfx] Saved piano-roll PNG for {} -> {} ({}x{})",
-                    label,
-                    out.display(),
-                    w,
-                    h
-                );
+            written_paths.push(out);
+        }
+    }
+
+    if let Some(wav_tgt) = wav_output {
+        let mut all_wavs: Vec<(&str, &[u8])> = Vec::new();
+        for (label, sfx) in &sfx_sorted {
+            all_wavs.push((label.as_str(), sfx.wav_bytes.as_slice()));
+        }
+        for (label, music) in &music_sorted {
+            all_wavs.push((label.as_str(), music.wav_bytes.as_slice()));
+        }
+
+        match wav_tgt {
+            crate::cli::OutputTarget::Auto => {
+                for (label, wav_bytes) in all_wavs {
+                    let base = sfx_wav_output_base_name(script_path, label, false);
+                    let out = next_numbered_output_path(Path::new("screenshots"), &base, "wav");
+                    write_wav_file(&out, wav_bytes)?;
+                    if !quiet {
+                        println!(
+                            "[uk sfx] Saved WAV for {} -> {} ({} bytes)",
+                            label,
+                            out.display(),
+                            wav_bytes.len()
+                        );
+                    }
+                    written_paths.push(out);
+                }
+            }
+            crate::cli::OutputTarget::Path(p) if is_directory_output_path(p) => {
+                for (label, wav_bytes) in all_wavs {
+                    let base = sfx_wav_output_base_name(script_path, label, false);
+                    let out = next_numbered_output_path(p, &base, "wav");
+                    write_wav_file(&out, wav_bytes)?;
+                    if !quiet {
+                        println!(
+                            "[uk sfx] Saved WAV for {} -> {} ({} bytes)",
+                            label,
+                            out.display(),
+                            wav_bytes.len()
+                        );
+                    }
+                    written_paths.push(out);
+                }
+            }
+            crate::cli::OutputTarget::Path(p) => {
+                if all_wavs.len() == 1 {
+                    let (label, wav_bytes) = all_wavs[0];
+                    write_wav_file(p, wav_bytes)?;
+                    if !quiet {
+                        println!(
+                            "[uk sfx] Saved WAV for {} -> {} ({} bytes)",
+                            label,
+                            p.display(),
+                            wav_bytes.len()
+                        );
+                    }
+                    written_paths.push(p.clone());
+                } else {
+                    let parent = p.parent().unwrap_or_else(|| Path::new("screenshots"));
+                    let stem = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("sfx");
+                    for (label, wav_bytes) in all_wavs {
+                        let out = parent.join(format!(
+                            "{}_{}.wav",
+                            stem,
+                            sanitize_filename_part(label)
+                        ));
+                        write_wav_file(&out, wav_bytes)?;
+                        if !quiet {
+                            println!(
+                                "[uk sfx] Saved WAV for {} -> {} ({} bytes)",
+                                label,
+                                out.display(),
+                                wav_bytes.len()
+                            );
+                        }
+                        written_paths.push(out);
+                    }
+                }
             }
         }
     }
 
-    Ok(())
+    Ok(written_paths)
 }
 
 fn collect_sound_watch_mtimes(script_path: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
@@ -1350,21 +1653,31 @@ fn collect_sound_watch_mtimes(script_path: &Path) -> Vec<(PathBuf, Option<System
         .collect()
 }
 
-pub fn cmd_preview_sfx(
+#[allow(clippy::too_many_arguments)]
+pub fn cmd_preview_sfx_full(
     script_path: Option<&Path>,
     target: Option<&str>,
-    output_path: Option<&Path>,
+    png_output: Option<&crate::cli::OutputTarget>,
+    wav_output: Option<&crate::cli::OutputTarget>,
     play: Option<bool>,
     watch: bool,
     check_only: bool,
     quiet: bool,
-) -> Result<(), String> {
+) -> Result<Vec<PathBuf>, String> {
     let should_play = if check_only {
         false
     } else {
-        play.unwrap_or(output_path.is_none())
+        play.unwrap_or(png_output.is_none() && wav_output.is_none())
     };
-    run_sfx_once(script_path, target, output_path, should_play, check_only, quiet)?;
+    let written = run_sfx_once(
+        script_path,
+        target,
+        png_output,
+        wav_output,
+        should_play,
+        check_only,
+        quiet,
+    )?;
 
     if watch {
         let watch_path = script_path.unwrap_or_else(|| Path::new("game.rb"));
@@ -1389,16 +1702,45 @@ pub fn cmd_preview_sfx(
                 if !quiet {
                     println!("--- Reloaded ---");
                 }
-                if let Err(e) =
-                    run_sfx_once(Some(watch_path), target, output_path, should_play, check_only, quiet)
-                {
+                if let Err(e) = run_sfx_once(
+                    Some(watch_path),
+                    target,
+                    png_output,
+                    wav_output,
+                    should_play,
+                    check_only,
+                    quiet,
+                ) {
                     eprintln!("[uk sfx] Error: {}", e);
                 }
             }
         }
     }
 
-    Ok(())
+    Ok(written)
+}
+
+pub fn cmd_preview_sfx(
+    script_path: Option<&Path>,
+    target: Option<&str>,
+    output_path: Option<&Path>,
+    play: Option<bool>,
+    watch: bool,
+    check_only: bool,
+    quiet: bool,
+) -> Result<(), String> {
+    let png_opt = output_path.map(|p| crate::cli::OutputTarget::Path(p.to_path_buf()));
+    cmd_preview_sfx_full(
+        script_path,
+        target,
+        png_opt.as_ref(),
+        None,
+        play,
+        watch,
+        check_only,
+        quiet,
+    )
+    .map(|_| ())
 }
 
 // ==========================================
@@ -1423,19 +1765,15 @@ pub struct MapPreviewItem {
     pub unresolved_cells: HashMap<(i32, i32), String>,
 }
 
-fn default_map_output_path(script_path: &Path, target: Option<&str>) -> PathBuf {
+pub fn map_output_base_name(script_path: &Path, target: Option<&str>) -> String {
     let stem = script_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("map");
     if let Some(t) = target {
-        PathBuf::from(format!(
-            "screenshots/{}_{}.png",
-            stem,
-            sanitize_filename_part(t)
-        ))
+        format!("{}_{}", stem, sanitize_filename_part(t))
     } else {
-        PathBuf::from(format!("screenshots/{}_map.png", stem))
+        format!("{}_map", stem)
     }
 }
 
@@ -1640,6 +1978,18 @@ pub fn render_maps_overview_rgba(
     banks: &HashMap<i32, BankData>,
     header_title: &str,
     scale: usize,
+) -> (Vec<u8>, usize, usize) {
+    render_maps_overview_rgba_with_opts(items, sprites, banks, header_title, scale, true, true)
+}
+
+pub fn render_maps_overview_rgba_with_opts(
+    items: &[MapPreviewItem],
+    sprites: &HashMap<i32, SpriteData>,
+    banks: &HashMap<i32, BankData>,
+    header_title: &str,
+    scale: usize,
+    show_grid: bool,
+    show_objects: bool,
 ) -> (Vec<u8>, usize, usize) {
     let scale = scale.clamp(1, 16);
     let pad = 16usize;
@@ -1941,26 +2291,28 @@ pub fn render_maps_overview_rgba(
                     );
                 } else if tile_id < 0 {
                     // 空セル境界線（上・左のみ薄く描画して格子を可視化）
-                    fill_rect_rgba(
-                        &mut buf,
-                        canvas_w,
-                        canvas_h,
-                        dst_x as i32,
-                        dst_y as i32,
-                        cell_w_px as i32,
-                        1,
-                        grid_line_col,
-                    );
-                    fill_rect_rgba(
-                        &mut buf,
-                        canvas_w,
-                        canvas_h,
-                        dst_x as i32,
-                        dst_y as i32,
-                        1,
-                        cell_h_px as i32,
-                        grid_line_col,
-                    );
+                    if show_grid {
+                        fill_rect_rgba(
+                            &mut buf,
+                            canvas_w,
+                            canvas_h,
+                            dst_x as i32,
+                            dst_y as i32,
+                            cell_w_px as i32,
+                            1,
+                            grid_line_col,
+                        );
+                        fill_rect_rgba(
+                            &mut buf,
+                            canvas_w,
+                            canvas_h,
+                            dst_x as i32,
+                            dst_y as i32,
+                            1,
+                            cell_h_px as i32,
+                            grid_line_col,
+                        );
+                    }
                 } else if let Some(sp) = sprites.get(&tile_id) {
                     let sw = (sp.width as usize).min(item.tile_w);
                     let sh = (sp.height as usize).min(item.tile_h);
@@ -2071,63 +2423,65 @@ pub fn render_maps_overview_rgba(
         );
 
         // @OBJECTS オーバーレイ
-        for obj in &item.objects {
-            let ox = origin_x as i32 + obj.x * scale as i32;
-            let oy = origin_y as i32 + obj.y * scale as i32;
-            let marker_sz = (8 * scale as i32).clamp(6, 16);
+        if show_objects {
+            for obj in &item.objects {
+                let ox = origin_x as i32 + obj.x * scale as i32;
+                let oy = origin_y as i32 + obj.y * scale as i32;
+                let marker_sz = (8 * scale as i32).clamp(6, 16);
 
-            // 黒縁 + 黄色/シアン枠マーカー
-            draw_rect_outline_rgba(
-                &mut buf,
-                canvas_w,
-                canvas_h,
-                ox - 1,
-                oy - 1,
-                marker_sz + 2,
-                marker_sz + 2,
-                [14, 16, 22, 255],
-            );
-            draw_rect_outline_rgba(
-                &mut buf,
-                canvas_w,
-                canvas_h,
-                ox,
-                oy,
-                marker_sz,
-                marker_sz,
-                [255, 220, 64, 255],
-            );
-
-            // type ラベル
-            let label = &obj.obj_type;
-            if !label.is_empty() {
-                let lw = (label.chars().count() * 6 + 3) as i32;
-                let lx = ox;
-                let ly = if oy >= origin_y as i32 + 10 {
-                    oy - 9
-                } else {
-                    oy + marker_sz + 2
-                };
-                fill_rect_rgba(
+                // 黒縁 + 黄色/シアン枠マーカー
+                draw_rect_outline_rgba(
                     &mut buf,
                     canvas_w,
                     canvas_h,
-                    lx,
-                    ly,
-                    lw,
-                    9,
-                    [16, 20, 30, 235],
+                    ox - 1,
+                    oy - 1,
+                    marker_sz + 2,
+                    marker_sz + 2,
+                    [14, 16, 22, 255],
                 );
-                draw_text_rgba(
+                draw_rect_outline_rgba(
                     &mut buf,
                     canvas_w,
                     canvas_h,
-                    lx + 2,
-                    ly + 1,
-                    label,
-                    [255, 235, 110, 255],
-                    1,
+                    ox,
+                    oy,
+                    marker_sz,
+                    marker_sz,
+                    [255, 220, 64, 255],
                 );
+
+                // type ラベル
+                let label = &obj.obj_type;
+                if !label.is_empty() {
+                    let lw = (label.chars().count() * 6 + 3) as i32;
+                    let lx = ox;
+                    let ly = if oy >= origin_y as i32 + 10 {
+                        oy - 9
+                    } else {
+                        oy + marker_sz + 2
+                    };
+                    fill_rect_rgba(
+                        &mut buf,
+                        canvas_w,
+                        canvas_h,
+                        lx,
+                        ly,
+                        lw,
+                        9,
+                        [16, 20, 30, 235],
+                    );
+                    draw_text_rgba(
+                        &mut buf,
+                        canvas_w,
+                        canvas_h,
+                        lx + 2,
+                        ly + 1,
+                        label,
+                        [255, 235, 110, 255],
+                        1,
+                    );
+                }
             }
         }
     }
@@ -2257,9 +2611,8 @@ pub fn cmd_preview_map(
 
     let (rgba, out_w, out_h) =
         render_maps_overview_rgba(&items, &sprites, &banks, &header_title, scale);
-    let out_path = output_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_map_output_path(script_path, target));
+    let base = map_output_base_name(script_path, target);
+    let out_path = resolve_output_path(output_path, Path::new("screenshots"), &base, "png");
 
     write_rgba_png(&out_path, &rgba, out_w, out_h)?;
 
@@ -2277,4 +2630,2676 @@ pub fn cmd_preview_map(
     }
 
     Ok(())
+}
+
+
+// ==========================================
+// ホットリロード付きライブプレビューウィンドウ (`uk preview <spr|sfx|map>`)
+// ==========================================
+
+#[derive(Debug, Clone)]
+pub struct SoundPreviewEntry {
+    pub id_key: String,
+    pub label: String,
+    pub kind: String,
+    pub is_music: bool,
+    pub is_inline: bool,
+    pub spec: String,
+    pub pcm: Vec<i16>,
+    pub wav_bytes: Vec<u8>,
+    pub stats: AudioStats,
+    pub channels: [Option<crate::sound::MusicChannelInfo>; 4],
+    pub pattern_steps: usize,
+    pub mismatch_warning: Option<String>,
+}
+
+/// ホットリロード前後のサウンドエントリ一覧を比較し、
+/// `(変更・新規追加された id_key 集合, 自動再生すべき next 内のインデックス)` を返す。
+/// 変更が複数ある場合は `@MUSIC` を優先し、なければ先頭の変更 `@SFX` を返す。
+pub fn detect_changed_sound_entries(
+    prev: &[SoundPreviewEntry],
+    next: &[SoundPreviewEntry],
+) -> (HashSet<String>, Option<usize>) {
+    let mut prev_by_key: HashMap<&str, &SoundPreviewEntry> = HashMap::with_capacity(prev.len());
+    for entry in prev {
+        prev_by_key.insert(entry.id_key.as_str(), entry);
+    }
+
+    let mut changed_keys = HashSet::new();
+    let mut first_music_idx: Option<usize> = None;
+    let mut first_any_idx: Option<usize> = None;
+
+    for (idx, entry) in next.iter().enumerate() {
+        let is_changed = match prev_by_key.get(entry.id_key.as_str()) {
+            None => true,
+            Some(old) => old.spec != entry.spec || old.pcm != entry.pcm,
+        };
+        if is_changed {
+            changed_keys.insert(entry.id_key.clone());
+            if first_any_idx.is_none() {
+                first_any_idx = Some(idx);
+            }
+            if entry.is_music && first_music_idx.is_none() {
+                first_music_idx = Some(idx);
+            }
+        }
+    }
+
+    let auto_idx = first_music_idx.or(first_any_idx);
+    (changed_keys, auto_idx)
+}
+
+pub fn resolve_sound_preview_entries(
+    script_path: Option<&Path>,
+    target: Option<&str>,
+) -> Result<(Vec<SoundPreviewEntry>, Option<String>), String> {
+    let mut syntax_warn = None;
+    let (sfx_map, music_map) = if let Some(path) = script_path {
+        let (tail, warn) = load_tail_data_and_syntax_warning(path)?;
+        syntax_warn = warn;
+        parse_tail_sounds(&tail)
+    } else if target.is_some() && Path::new("game.rb").is_file() {
+        let (tail, warn) = load_tail_data_and_syntax_warning(Path::new("game.rb"))?;
+        syntax_warn = warn;
+        parse_tail_sounds(&tail)
+    } else {
+        (HashMap::new(), HashMap::new())
+    };
+
+    if let Some(t) = target {
+        let resolved = resolve_single_sound(&sfx_map, &music_map, t)?;
+        match resolved {
+            ResolvedSound::Sfx {
+                label,
+                kind,
+                pcm,
+                wav_bytes,
+            } => {
+                let spec = SoundKey::from_tail_token(t.trim())
+                    .and_then(|k| sfx_map.get(&k))
+                    .map(|s| s.spec.clone())
+                    .unwrap_or_else(|| t.trim().to_string());
+                let stats = analyze_pcm(&pcm);
+                return Ok((
+                    vec![SoundPreviewEntry {
+                        id_key: format!("sfx::{}", label),
+                        label,
+                        is_music: false,
+                        is_inline: kind == "inline",
+                        kind: kind.to_string(),
+                        spec,
+                        pcm,
+                        wav_bytes,
+                        stats,
+                        channels: [None, None, None, None],
+                        pattern_steps: 0,
+                        mismatch_warning: None,
+                    }],
+                    syntax_warn,
+                ));
+            }
+            ResolvedSound::Music { label, data } => {
+                let stats = analyze_pcm(&data.pcm);
+                let mismatch_warning = data.channel_length_mismatch_warning();
+                return Ok((
+                    vec![SoundPreviewEntry {
+                        id_key: format!("music::{}", label),
+                        label,
+                        kind: "@MUSIC".to_string(),
+                        is_music: true,
+                        is_inline: false,
+                        spec: data.spec,
+                        pcm: data.pcm,
+                        wav_bytes: data.wav_bytes,
+                        stats,
+                        channels: data.channels,
+                        pattern_steps: data.pattern_steps,
+                        mismatch_warning,
+                    }],
+                    syntax_warn,
+                ));
+            }
+        }
+    }
+
+    let mut sfx_sorted: BTreeMap<String, &SfxData> = BTreeMap::new();
+    for (k, v) in &sfx_map {
+        sfx_sorted.insert(k.to_string(), v);
+    }
+    let mut music_sorted: BTreeMap<String, &MusicData> = BTreeMap::new();
+    for (k, v) in &music_map {
+        music_sorted.insert(k.to_string(), v);
+    }
+
+    let source_label = script_path
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "game.rb".to_string());
+
+    if sfx_sorted.is_empty() && music_sorted.is_empty() {
+        return Err(format!(
+            "No @SFX or @MUSIC definitions found in `{}`",
+            source_label
+        ));
+    }
+
+    let mut entries = Vec::with_capacity(sfx_sorted.len() + music_sorted.len());
+    for (label, data) in music_sorted {
+        let stats = analyze_pcm(&data.pcm);
+        let mismatch_warning = data.channel_length_mismatch_warning();
+        entries.push(SoundPreviewEntry {
+            id_key: format!("music::{}", label),
+            label,
+            kind: "@MUSIC".to_string(),
+            is_music: true,
+            is_inline: false,
+            spec: data.spec.clone(),
+            pcm: data.pcm.clone(),
+            wav_bytes: data.wav_bytes.clone(),
+            stats,
+            channels: data.channels.clone(),
+            pattern_steps: data.pattern_steps,
+            mismatch_warning,
+        });
+    }
+    for (label, sfx) in sfx_sorted {
+        let stats = analyze_pcm(&sfx.pcm);
+        entries.push(SoundPreviewEntry {
+            id_key: format!("sfx::{}", label),
+            label,
+            kind: "@SFX".to_string(),
+            is_music: false,
+            is_inline: false,
+            spec: sfx.spec.clone(),
+            pcm: sfx.pcm.clone(),
+            wav_bytes: sfx.wav_bytes.clone(),
+            stats,
+            channels: [None, None, None, None],
+            pattern_steps: 0,
+            mismatch_warning: None,
+        });
+    }
+
+    Ok((entries, syntax_warn))
+}
+
+fn load_tail_data_and_syntax_warning(path: &Path) -> Result<(String, Option<String>), String> {
+    let content = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read `{}`: {}", path.display(), e))?;
+    let is_rb = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("rb"))
+        .unwrap_or(false);
+    if is_rb {
+        let syntax_warn = crate::cli::compile_ruby_script_str_with_filename(
+            &content,
+            Some(&path.to_string_lossy()),
+        )
+        .err()
+        .map(|e| {
+            let first = e.lines().next().unwrap_or(&e).trim();
+            format!("Ruby Syntax Warning: {}", first)
+        });
+        let (_, embedded_tail) = split_ruby_source_and_tail(&content);
+        let (merged_tail, _) = load_merged_tail_data(path, embedded_tail);
+        Ok((merged_tail, syntax_warn))
+    } else {
+        Ok((content, None))
+    }
+}
+
+fn collect_live_watch_snapshot(primary_path: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
+    let mut paths = vec![primary_path.to_path_buf()];
+    paths.extend(crate::bundle::find_associated_resource_paths(primary_path));
+    if let (Some(parent), Some(stem)) = (
+        primary_path.parent(),
+        primary_path.file_stem().and_then(|s| s.to_str()),
+    ) {
+        let rb_sibling = parent.join(format!("{}.rb", stem));
+        if rb_sibling != primary_path && rb_sibling.exists() && !paths.contains(&rb_sibling) {
+            paths.push(rb_sibling);
+        }
+    }
+    paths
+        .into_iter()
+        .map(|p| {
+            let mtime = fs::metadata(&p).and_then(|m| m.modified()).ok();
+            (p, mtime)
+        })
+        .collect()
+}
+
+mod live_ui {
+    use std::cell::RefCell;
+    use std::collections::{HashMap, HashSet};
+    use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
+
+    use macroquad::audio::{
+        PlaySoundParams, Sound, load_sound_from_bytes, play_sound, stop_sound,
+    };
+    use macroquad::color::Color;
+    use macroquad::input::{
+        KeyCode, MouseButton, is_key_down, is_key_pressed, is_mouse_button_down,
+        is_mouse_button_pressed, mouse_position, mouse_wheel,
+    };
+    use macroquad::math::vec2;
+    use macroquad::shapes::{draw_line, draw_rectangle, draw_rectangle_lines};
+    use macroquad::texture::{
+        DrawTextureParams, FilterMode, Image as MqImage, Texture2D, draw_texture_ex,
+    };
+    use macroquad::time::{get_frame_time, get_time};
+    use macroquad::window::{clear_background, next_frame, screen_height, screen_width};
+
+    use crate::emoji::EmojiAtlas;
+    use crate::font::BitmapFont;
+    use crate::{BankData, SpriteData, parse_tail_resources_full};
+
+    use super::{
+        MapPreviewItem, SoundPreviewEntry, SpritePreviewItem, bank_tile_has_pixels,
+        build_map_preview_items, choose_map_auto_scale, collect_live_watch_snapshot,
+        detect_changed_sound_entries, load_tail_data_and_syntax_warning, map_output_base_name,
+        next_numbered_output_path, render_maps_overview_rgba_with_opts,
+        render_sprites_overview_rgba, render_waveform_png, resolve_sound_preview_entries,
+        resolve_sprite_items, sfx_png_output_base_name, sfx_wav_output_base_name,
+        spr_output_base_name, write_rgba_png, write_wav_file,
+    };
+
+    const COL_BG: Color = Color::new(0.086, 0.098, 0.129, 1.0);
+    const COL_HEADER: Color = Color::new(0.125, 0.145, 0.192, 1.0);
+    const COL_FOOTER: Color = Color::new(0.110, 0.125, 0.165, 1.0);
+    const COL_PANEL: Color = Color::new(0.118, 0.133, 0.176, 1.0);
+    const COL_BORDER: Color = Color::new(0.255, 0.290, 0.376, 1.0);
+    const COL_TEXT: Color = Color::new(0.920, 0.945, 0.985, 1.0);
+    const COL_SUBTEXT: Color = Color::new(0.620, 0.675, 0.775, 1.0);
+    const COL_ACCENT: Color = Color::new(0.161, 0.678, 1.000, 1.0);
+    const COL_YELLOW: Color = Color::new(1.000, 0.925, 0.220, 1.0);
+    const COL_GREEN: Color = Color::new(0.000, 0.894, 0.340, 1.0);
+    const COL_ERR_BG: Color = Color::new(0.420, 0.090, 0.160, 0.96);
+    const COL_ERR_BORDER: Color = Color::new(1.000, 0.300, 0.450, 1.0);
+    const COL_WARN_BG: Color = Color::new(0.380, 0.250, 0.060, 0.96);
+    const COL_WARN_BORDER: Color = Color::new(1.000, 0.750, 0.200, 1.0);
+
+    pub struct UiCtx {
+        pub font: BitmapFont,
+        pub emoji: RefCell<EmojiAtlas>,
+        pub toast: Option<(String, Color, u32)>,
+    }
+
+    impl UiCtx {
+        pub fn new() -> Self {
+            macroquad::miniquad::window::set_ime_enabled(false);
+            Self {
+                font: BitmapFont::new(true),
+                emoji: RefCell::new(EmojiAtlas::new()),
+                toast: None,
+            }
+        }
+
+        pub fn text(&self, s: &str, x: f32, y: f32, size: u32, col: Color) {
+            self.font
+                .draw_text_crisp_ex(s, x.floor(), y.floor(), col, &self.emoji, size);
+        }
+
+        pub fn text_w(&self, s: &str, size: u32) -> f32 {
+            self.font.measure_text_width(s, size) as f32
+        }
+
+        pub fn show_toast(&mut self, msg: String, col: Color, frames: u32) {
+            self.toast = Some((msg, col, frames));
+        }
+
+        pub fn tick_and_draw_chrome(
+            &mut self,
+            badge: &str,
+            title_info: &str,
+            error_banner: Option<&str>,
+            is_hard_error: bool,
+            footer_help: &str,
+        ) -> (f32, f32) {
+            let sw = screen_width();
+            let sh = screen_height();
+            let header_h = 30.0f32;
+            let footer_h = 24.0f32;
+
+            // Top Header
+            draw_rectangle(0.0, 0.0, sw, header_h, COL_HEADER);
+            draw_line(0.0, header_h, sw, header_h, 1.0, COL_BORDER);
+
+            let badge_w = self.text_w(badge, 8) + 12.0;
+            draw_rectangle(8.0, 6.0, badge_w, 18.0, COL_ACCENT);
+            self.text(
+                badge,
+                14.0,
+                11.0,
+                8,
+                Color::new(0.05, 0.07, 0.10, 1.0),
+            );
+            self.text(title_info, 16.0 + badge_w, 11.0, 8, COL_TEXT);
+
+            let live_tag = "LIVE HOT-RELOAD";
+            let lw = self.text_w(live_tag, 8);
+            self.text(live_tag, (sw - lw - 12.0).max(200.0), 11.0, 8, COL_GREEN);
+
+            let mut content_top = header_h + 1.0;
+
+            // Error / Syntax Warning Banner (keeps previous valid state underneath)
+            if let Some(msg) = error_banner {
+                let banner_h = 26.0;
+                let (bg, border) = if is_hard_error {
+                    (COL_ERR_BG, COL_ERR_BORDER)
+                } else {
+                    (COL_WARN_BG, COL_WARN_BORDER)
+                };
+                draw_rectangle(0.0, content_top, sw, banner_h, bg);
+                draw_line(
+                    0.0,
+                    content_top + banner_h,
+                    sw,
+                    content_top + banner_h,
+                    1.0,
+                    border,
+                );
+                let max_chars = ((sw - 24.0) / 6.0).max(20.0) as usize;
+                let clipped = truncate_chars(msg, max_chars);
+                self.text(&clipped, 10.0, content_top + 9.0, 8, COL_TEXT);
+                content_top += banner_h + 1.0;
+            }
+
+            // Bottom Footer
+            let footer_y = sh - footer_h;
+            draw_rectangle(0.0, footer_y, sw, footer_h, COL_FOOTER);
+            draw_line(0.0, footer_y, sw, footer_y, 1.0, COL_BORDER);
+            let max_footer_chars = ((sw - 20.0) / 6.0).max(20.0) as usize;
+            let clipped_help = truncate_chars(footer_help, max_footer_chars);
+            self.text(&clipped_help, 10.0, footer_y + 8.0, 8, COL_SUBTEXT);
+
+            // Toast notification (top-right)
+            if let Some((msg, col, rem)) = self.toast.clone() {
+                let tw = self.text_w(&msg, 8) + 20.0;
+                let tx = (sw - tw - 12.0).max(12.0);
+                let ty = content_top + 8.0;
+                draw_rectangle(tx, ty, tw, 22.0, Color::new(0.08, 0.10, 0.14, 0.95));
+                draw_rectangle_lines(tx, ty, tw, 22.0, 1.0, col);
+                self.text(&msg, tx + 10.0, ty + 7.0, 8, col);
+                if rem <= 1 {
+                    self.toast = None;
+                } else if let Some(ref mut t) = self.toast {
+                    t.2 -= 1;
+                }
+            }
+
+            (content_top, footer_y)
+        }
+    }
+
+    fn truncate_chars(s: &str, max_chars: usize) -> String {
+        let count = s.chars().count();
+        if count <= max_chars {
+            s.to_string()
+        } else if max_chars > 3 {
+            let head: String = s.chars().take(max_chars - 3).collect();
+            format!("{}...", head)
+        } else {
+            s.chars().take(max_chars).collect()
+        }
+    }
+
+    fn rgba_to_nearest_texture(rgba: &[u8], w: u16, h: u16) -> Texture2D {
+        let img = MqImage {
+            bytes: rgba.to_vec(),
+            width: w,
+            height: h,
+        };
+        let tex = Texture2D::from_image(&img);
+        tex.set_filter(FilterMode::Nearest);
+        tex
+    }
+
+    fn is_manual_reload_pressed() -> bool {
+        let ctrl = is_key_down(KeyCode::LeftControl)
+            || is_key_down(KeyCode::RightControl)
+            || is_key_down(KeyCode::LeftSuper)
+            || is_key_down(KeyCode::RightSuper);
+        is_key_pressed(KeyCode::F5) || (ctrl && is_key_pressed(KeyCode::R))
+    }
+
+    fn is_save_png_pressed() -> bool {
+        let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+        is_key_pressed(KeyCode::F12) || (!ctrl && is_key_pressed(KeyCode::S))
+    }
+
+    fn draw_sprite_bg_rect(x: f32, y: f32, w: f32, h: f32, bg_mode: u8, cell_px: f32) {
+        match bg_mode {
+            1 => {
+                draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 1.0));
+            }
+            2 => {
+                draw_rectangle(x, y, w, h, Color::new(1.0, 1.0, 1.0, 1.0));
+            }
+            _ => {
+                let step = cell_px.clamp(6.0, 24.0);
+                let col_a = Color::new(0.227, 0.247, 0.294, 1.0);
+                let col_b = Color::new(0.173, 0.188, 0.227, 1.0);
+                draw_rectangle(x, y, w, h, col_a);
+                let cols = (w / step).ceil() as i32;
+                let rows = (h / step).ceil() as i32;
+                for ry in 0..rows {
+                    for rx in 0..cols {
+                        if (rx + ry) % 2 != 0 {
+                            let cx = x + rx as f32 * step;
+                            let cy = y + ry as f32 * step;
+                            let cw = (x + w - cx).min(step);
+                            let ch = (y + h - cy).min(step);
+                            if cw > 0.0 && ch > 0.0 {
+                                draw_rectangle(cx, cy, cw, ch, col_b);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ==========================================
+    // ① `uk preview spr` ライブウィンドウ
+    // ==========================================
+
+    struct GpuSpriteItem {
+        raw: SpritePreviewItem,
+        frame_textures: Vec<Texture2D>,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum SprViewMode {
+        Grid,
+        Focus,
+    }
+
+    pub async fn run_live_spr(
+        script_path: PathBuf,
+        cli_target: Option<String>,
+        initial_scale: Option<usize>,
+    ) {
+        let mut ui = UiCtx::new();
+        let mut items: Vec<GpuSpriteItem> = Vec::new();
+        let mut custom_pal_count: usize = 0;
+        let mut error_banner: Option<String> = None;
+        let mut is_hard_error = false;
+
+        let mut view_mode = if cli_target.is_some() {
+            SprViewMode::Focus
+        } else {
+            SprViewMode::Grid
+        };
+        let mut selected_idx: usize = 0;
+        let mut selected_label: Option<String> = None;
+        let mut frame_idx: usize = 0;
+        let mut playing: bool = true;
+        let mut anim_fps: u32 = 8;
+        let mut anim_accum: f32 = 0.0;
+        let mut bg_mode: u8 = 0; // 0: Checker, 1: Black, 2: White
+        let mut show_pixel_grid: bool = false;
+        let mut zoom_scale: usize = initial_scale.unwrap_or(10).clamp(1, 32);
+        let mut zoom_user_adjusted: bool = initial_scale.is_some();
+        let mut grid_scroll_y: f32 = 0.0;
+
+        let reload_sprites = |items_out: &mut Vec<GpuSpriteItem>,
+                                  pal_cnt_out: &mut usize,
+                                  err_out: &mut Option<String>,
+                                  hard_out: &mut bool,
+                                  sel_idx: &mut usize,
+                                  sel_label: &mut Option<String>,
+                                  f_idx: &mut usize,
+                                  z_scale: &mut usize,
+                                  z_adjusted: bool|
+         -> bool {
+            match load_tail_data_and_syntax_warning(&script_path) {
+                Ok((tail, syntax_warn)) => {
+                    let base_dir = script_path.parent();
+                    let (sprites, _banks, palettes, name_table) =
+                        parse_tail_resources_full(&tail, base_dir);
+                    match resolve_sprite_items(
+                        &sprites,
+                        &name_table,
+                        cli_target.as_deref(),
+                        &script_path,
+                    ) {
+                        Ok(resolved) => {
+                            let mut gpu_items = Vec::with_capacity(resolved.len());
+                            for item in resolved {
+                                let mut texs = Vec::with_capacity(item.frames.len());
+                                for (_, sp) in &item.frames {
+                                    texs.push(rgba_to_nearest_texture(
+                                        &sp.rgba,
+                                        sp.width.max(1),
+                                        sp.height.max(1),
+                                    ));
+                                }
+                                gpu_items.push(GpuSpriteItem {
+                                    raw: item,
+                                    frame_textures: texs,
+                                });
+                            }
+
+                            if let Some(prev_lbl) = sel_label.as_deref()
+                                && let Some(pos) =
+                                    gpu_items.iter().position(|it| it.raw.label == prev_lbl)
+                            {
+                                *sel_idx = pos;
+                            } else if *sel_idx >= gpu_items.len() {
+                                *sel_idx = gpu_items.len().saturating_sub(1);
+                            }
+                            if let Some(cur) = gpu_items.get(*sel_idx) {
+                                *sel_label = Some(cur.raw.label.clone());
+                                if *f_idx >= cur.frame_textures.len() {
+                                    *f_idx = 0;
+                                }
+                                if !z_adjusted
+                                    && cli_target.is_some()
+                                    && let Some((_, sp)) = cur.raw.frames.first()
+                                {
+                                    let max_dim = sp.width.max(sp.height).max(1) as usize;
+                                    *z_scale = (256 / max_dim).clamp(4, 16);
+                                }
+                            }
+
+                            *pal_cnt_out = palettes.keys().filter(|&&id| id > 0).count();
+                            *items_out = gpu_items;
+                            *err_out = syntax_warn;
+                            *hard_out = false;
+                            true
+                        }
+                        Err(e) => {
+                            *err_out = Some(format!(
+                                "{} (showing last valid sprites)",
+                                e
+                            ));
+                            *hard_out = true;
+                            false
+                        }
+                    }
+                }
+                Err(e) => {
+                    *err_out = Some(format!("{} (showing last valid sprites)", e));
+                    *hard_out = true;
+                    false
+                }
+            }
+        };
+
+        reload_sprites(
+            &mut items,
+            &mut custom_pal_count,
+            &mut error_banner,
+            &mut is_hard_error,
+            &mut selected_idx,
+            &mut selected_label,
+            &mut frame_idx,
+            &mut zoom_scale,
+            zoom_user_adjusted,
+        );
+
+        let mut last_snapshot: Vec<(PathBuf, Option<SystemTime>)> =
+            collect_live_watch_snapshot(&script_path);
+        let mut last_poll_time = get_time();
+
+        loop {
+            let now = get_time();
+            let dt = get_frame_time().min(0.1);
+
+            if is_manual_reload_pressed() || (now - last_poll_time) >= 0.2 {
+                last_poll_time = now;
+                let snap = collect_live_watch_snapshot(&script_path);
+                if snap != last_snapshot || is_manual_reload_pressed() {
+                    last_snapshot = snap;
+                    let ok = reload_sprites(
+                        &mut items,
+                        &mut custom_pal_count,
+                        &mut error_banner,
+                        &mut is_hard_error,
+                        &mut selected_idx,
+                        &mut selected_label,
+                        &mut frame_idx,
+                        &mut zoom_scale,
+                        zoom_user_adjusted,
+                    );
+                    if ok {
+                        ui.show_toast("HOT RELOADED".to_string(), COL_GREEN, 90);
+                    }
+                }
+            }
+
+            // Common keys
+            if is_key_pressed(KeyCode::B) {
+                bg_mode = (bg_mode + 1) % 3;
+            }
+            if is_key_pressed(KeyCode::G) {
+                show_pixel_grid = !show_pixel_grid;
+            }
+            if is_key_pressed(KeyCode::Space) {
+                playing = !playing;
+            }
+
+            // Animation tick
+            if playing && anim_fps > 0 {
+                anim_accum += dt * anim_fps as f32;
+                if anim_accum >= 1.0 {
+                    let steps = anim_accum.floor() as usize;
+                    anim_accum -= steps as f32;
+                    if let Some(cur) = items.get(selected_idx)
+                        && !cur.frame_textures.is_empty()
+                    {
+                        frame_idx = (frame_idx + steps) % cur.frame_textures.len();
+                    }
+                }
+            }
+
+            // Save PNG (F12 / S)
+            if is_save_png_pressed() && !items.is_empty() {
+                let (export_items, tgt_opt, scale_used): (Vec<SpritePreviewItem>, Option<String>, usize) =
+                    match view_mode {
+                        SprViewMode::Focus => {
+                            if let Some(cur) = items.get(selected_idx) {
+                                let clean_lbl = cur
+                                    .raw
+                                    .label
+                                    .split_whitespace()
+                                    .next()
+                                    .unwrap_or(&cur.raw.label)
+                                    .to_string();
+                                (
+                                    vec![SpritePreviewItem {
+                                        label: cur.raw.label.clone(),
+                                        meta: cur.raw.meta.clone(),
+                                        sort_id: cur.raw.sort_id,
+                                        frames: cur.raw.frames.clone(),
+                                    }],
+                                    Some(clean_lbl),
+                                    zoom_scale.clamp(4, 16),
+                                )
+                            } else {
+                                (Vec::new(), None, 8)
+                            }
+                        }
+                        SprViewMode::Grid => (
+                            items
+                                .iter()
+                                .map(|g| SpritePreviewItem {
+                                    label: g.raw.label.clone(),
+                                    meta: g.raw.meta.clone(),
+                                    sort_id: g.raw.sort_id,
+                                    frames: g.raw.frames.clone(),
+                                })
+                                .collect(),
+                            None,
+                            4,
+                        ),
+                    };
+
+                if !export_items.is_empty() {
+                    let total_f: usize = export_items.iter().map(|i| i.frames.len()).sum();
+                    let header_title = format!(
+                        "{} | {} sprite(s), {} frame(s), {} custom pal | {}x",
+                        script_path.display(),
+                        export_items.len(),
+                        total_f,
+                        custom_pal_count,
+                        scale_used
+                    );
+                    let (rgba, w, h) =
+                        render_sprites_overview_rgba(&export_items, &header_title, scale_used);
+                    let base = spr_output_base_name(&script_path, tgt_opt.as_deref());
+                    let out_path = next_numbered_output_path(Path::new("screenshots"), &base, "png");
+                    match write_rgba_png(&out_path, &rgba, w, h) {
+                        Ok(()) => {
+                            println!("[uk spr] Saved {}", out_path.display());
+                            ui.show_toast(
+                                format!("SAVED PNG: {}", out_path.display()),
+                                COL_YELLOW,
+                                150,
+                            );
+                        }
+                        Err(e) => {
+                            ui.show_toast(format!("SAVE ERROR: {}", e), COL_ERR_BORDER, 180);
+                        }
+                    }
+                }
+            }
+
+            clear_background(COL_BG);
+
+            let bg_name = match bg_mode {
+                1 => "Black",
+                2 => "White",
+                _ => "Checker",
+            };
+            let title_info = format!(
+                "{}  |  {} sprite(s)  |  FPS:{} ({})  |  BG:{}",
+                script_path.display(),
+                items.len(),
+                anim_fps,
+                if playing { "PLAY" } else { "PAUSE" },
+                bg_name
+            );
+            let footer_help = match view_mode {
+                SprViewMode::Focus => {
+                    if cli_target.is_none() {
+                        "Space:Play/Pause  Left/Right:Step  Up/Down:FPS  Wheel:Zoom  B:BG  G:Grid  S/F12:Save PNG  Esc:All Sprites"
+                    } else {
+                        "Space:Play/Pause  Left/Right:Step  Up/Down:FPS  Wheel:Zoom  B:BG  G:Grid  S/F12:Save PNG  F5:Reload"
+                    }
+                }
+                SprViewMode::Grid => {
+                    "Click/Enter:Focus  Arrows:Select  Wheel:Scroll  Space:Play/Pause  [/]:FPS  B:BG  S/F12:Save PNG"
+                }
+            };
+
+            let (content_top, content_bottom) = ui.tick_and_draw_chrome(
+                "SPR PREVIEW",
+                &title_info,
+                error_banner.as_deref(),
+                is_hard_error,
+                footer_help,
+            );
+            let sw = screen_width();
+            let area_h = (content_bottom - content_top).max(40.0);
+
+            if items.is_empty() {
+                ui.text(
+                    "Waiting for valid @SPRITE definitions...",
+                    24.0,
+                    content_top + 28.0,
+                    16,
+                    COL_SUBTEXT,
+                );
+                next_frame().await;
+                continue;
+            }
+
+            match view_mode {
+                SprViewMode::Focus => {
+                    if cli_target.is_none() && is_key_pressed(KeyCode::Escape) {
+                        view_mode = SprViewMode::Grid;
+                        next_frame().await;
+                        continue;
+                    }
+                    if is_key_pressed(KeyCode::Up) {
+                        anim_fps = (anim_fps + 2).min(30);
+                    }
+                    if is_key_pressed(KeyCode::Down) {
+                        anim_fps = anim_fps.saturating_sub(2).max(2);
+                    }
+
+                    let (_, wheel_y) = mouse_wheel();
+                    if wheel_y > 0.0 || is_key_pressed(KeyCode::Equal) {
+                        zoom_scale = (zoom_scale + 1).min(32);
+                        zoom_user_adjusted = true;
+                    } else if wheel_y < 0.0 || is_key_pressed(KeyCode::Minus) {
+                        zoom_scale = zoom_scale.saturating_sub(1).max(1);
+                        zoom_user_adjusted = true;
+                    }
+
+                    if let Some(cur) = items.get(selected_idx) {
+                        let n_frames = cur.frame_textures.len().max(1);
+                        if is_key_pressed(KeyCode::Left) {
+                            playing = false;
+                            frame_idx = (frame_idx + n_frames - 1) % n_frames;
+                        }
+                        if is_key_pressed(KeyCode::Right) {
+                            playing = false;
+                            frame_idx = (frame_idx + 1) % n_frames;
+                        }
+                        let f_idx = frame_idx.min(n_frames - 1);
+                        let (frame_id, ref sp) = cur.raw.frames[f_idx];
+                        let tex = &cur.frame_textures[f_idx];
+
+                        let strip_h = 96.0f32;
+                        let main_h = (area_h - strip_h).max(80.0);
+
+                        // Metadata bar inside Focus view
+                        let info_line = format!(
+                            "{}   [{}]   frame {}/{} (#{})   zoom:{}x   grid:{}",
+                            cur.raw.label,
+                            cur.raw.meta,
+                            f_idx + 1,
+                            n_frames,
+                            frame_id,
+                            zoom_scale,
+                            if show_pixel_grid { "ON" } else { "OFF" }
+                        );
+                        ui.text(&info_line, 16.0, content_top + 10.0, 8, COL_YELLOW);
+
+                        let draw_w = sp.width as f32 * zoom_scale as f32;
+                        let draw_h = sp.height as f32 * zoom_scale as f32;
+                        let cx = ((sw - draw_w) * 0.5).floor();
+                        let cy = (content_top + 26.0 + (main_h - 26.0 - draw_h) * 0.5)
+                            .max(content_top + 26.0)
+                            .floor();
+
+                        draw_sprite_bg_rect(
+                            cx,
+                            cy,
+                            draw_w,
+                            draw_h,
+                            bg_mode,
+                            (zoom_scale as f32).max(8.0),
+                        );
+                        draw_texture_ex(
+                            tex,
+                            cx,
+                            cy,
+                            Color::new(1.0, 1.0, 1.0, 1.0),
+                            DrawTextureParams {
+                                dest_size: Some(vec2(draw_w, draw_h)),
+                                ..Default::default()
+                            },
+                        );
+
+                        if show_pixel_grid && zoom_scale >= 4 {
+                            let grid_col = if bg_mode == 2 {
+                                Color::new(0.0, 0.0, 0.0, 0.28)
+                            } else {
+                                Color::new(1.0, 1.0, 1.0, 0.22)
+                            };
+                            for gx in 1..sp.width as usize {
+                                let lx = cx + (gx * zoom_scale) as f32;
+                                draw_line(lx, cy, lx, cy + draw_h, 1.0, grid_col);
+                            }
+                            for gy in 1..sp.height as usize {
+                                let ly = cy + (gy * zoom_scale) as f32;
+                                draw_line(cx, ly, cx + draw_w, ly, 1.0, grid_col);
+                            }
+                        }
+                        draw_rectangle_lines(
+                            cx - 1.0,
+                            cy - 1.0,
+                            draw_w + 2.0,
+                            draw_h + 2.0,
+                            1.0,
+                            COL_ACCENT,
+                        );
+
+                        // Bottom frame strip
+                        let strip_y = content_bottom - strip_h;
+                        draw_rectangle(0.0, strip_y, sw, strip_h, COL_PANEL);
+                        draw_line(0.0, strip_y, sw, strip_y, 1.0, COL_BORDER);
+                        ui.text(
+                            &format!("FRAMES ({}):", n_frames),
+                            14.0,
+                            strip_y + 8.0,
+                            8,
+                            COL_SUBTEXT,
+                        );
+
+                        let thumb_max_h = 48.0f32;
+                        let gap = 14.0f32;
+                        let mut total_strip_w = 0.0f32;
+                        let mut thumb_scales = Vec::with_capacity(n_frames);
+                        for (_, fsp) in &cur.raw.frames {
+                            let sc = ((thumb_max_h / fsp.height.max(1) as f32).floor() as usize)
+                                .clamp(1, 6);
+                            let tw = (fsp.width as usize * sc).max(24) as f32 + 12.0;
+                            thumb_scales.push((sc, tw));
+                            total_strip_w += tw + gap;
+                        }
+                        total_strip_w = (total_strip_w - gap).max(0.0);
+
+                        let (mx, my) = mouse_position();
+                        let clicked = is_mouse_button_pressed(MouseButton::Left);
+                        let mut tx = ((sw - total_strip_w) * 0.5).max(16.0).floor();
+                        let ty = strip_y + 22.0;
+
+                        for (idx, ((fid, fsp), ftex)) in
+                            cur.raw.frames.iter().zip(cur.frame_textures.iter()).enumerate()
+                        {
+                            let (sc, box_w) = thumb_scales[idx];
+                            let box_h = thumb_max_h + 20.0;
+                            let fw = (fsp.width as usize * sc) as f32;
+                            let fh = (fsp.height as usize * sc) as f32;
+
+                            let hovered =
+                                mx >= tx && mx <= tx + box_w && my >= ty && my <= ty + box_h;
+                            if hovered && clicked {
+                                playing = false;
+                                frame_idx = idx;
+                            }
+
+                            draw_rectangle(
+                                tx,
+                                ty,
+                                box_w,
+                                box_h,
+                                Color::new(0.09, 0.10, 0.14, 1.0),
+                            );
+                            let sx = (tx + (box_w - fw) * 0.5).floor();
+                            let sy = (ty + 4.0 + (thumb_max_h - fh) * 0.5).floor();
+                            draw_sprite_bg_rect(sx, sy, fw, fh, bg_mode, 6.0);
+                            draw_texture_ex(
+                                ftex,
+                                sx,
+                                sy,
+                                Color::new(1.0, 1.0, 1.0, 1.0),
+                                DrawTextureParams {
+                                    dest_size: Some(vec2(fw, fh)),
+                                    ..Default::default()
+                                },
+                            );
+
+                            let lbl = format!("f{} #{}", idx, fid);
+                            let lw = ui.text_w(&lbl, 8);
+                            ui.text(
+                                &lbl,
+                                tx + ((box_w - lw) * 0.5).max(2.0),
+                                ty + box_h - 11.0,
+                                8,
+                                if idx == f_idx { COL_YELLOW } else { COL_SUBTEXT },
+                            );
+
+                            if idx == f_idx {
+                                draw_rectangle_lines(tx, ty, box_w, box_h, 2.0, COL_YELLOW);
+                            } else {
+                                draw_rectangle_lines(
+                                    tx,
+                                    ty,
+                                    box_w,
+                                    box_h,
+                                    1.0,
+                                    if hovered { COL_ACCENT } else { COL_BORDER },
+                                );
+                            }
+
+                            tx += box_w + gap;
+                        }
+                    }
+                }
+                SprViewMode::Grid => {
+                    if is_key_pressed(KeyCode::LeftBracket) {
+                        anim_fps = anim_fps.saturating_sub(2).max(2);
+                    }
+                    if is_key_pressed(KeyCode::RightBracket) {
+                        anim_fps = (anim_fps + 2).min(30);
+                    }
+
+                    let pad = 14.0f32;
+                    let card_w = 136.0f32;
+                    let card_h = 116.0f32;
+                    let cols = (((sw - pad) / (card_w + pad)).floor() as usize).max(1);
+                    let rows = (items.len() + cols - 1) / cols;
+                    let total_grid_h = pad + rows as f32 * (card_h + pad);
+                    let max_scroll = (total_grid_h - area_h).max(0.0);
+
+                    let (_, wheel_y) = mouse_wheel();
+                    if wheel_y != 0.0 {
+                        grid_scroll_y = (grid_scroll_y - wheel_y * 42.0).clamp(0.0, max_scroll);
+                    }
+
+                    let mut nav_changed = false;
+                    if is_key_pressed(KeyCode::Right) && selected_idx + 1 < items.len() {
+                        selected_idx += 1;
+                        nav_changed = true;
+                    }
+                    if is_key_pressed(KeyCode::Left) && selected_idx > 0 {
+                        selected_idx -= 1;
+                        nav_changed = true;
+                    }
+                    if is_key_pressed(KeyCode::Down) && selected_idx + cols < items.len() {
+                        selected_idx += cols;
+                        nav_changed = true;
+                    }
+                    if is_key_pressed(KeyCode::Up) && selected_idx >= cols {
+                        selected_idx -= cols;
+                        nav_changed = true;
+                    }
+                    if nav_changed {
+                        selected_label = items.get(selected_idx).map(|i| i.raw.label.clone());
+                        let sel_row = selected_idx / cols;
+                        let row_top = pad + sel_row as f32 * (card_h + pad);
+                        let row_bot = row_top + card_h + pad;
+                        if row_top < grid_scroll_y {
+                            grid_scroll_y = row_top;
+                        } else if row_bot > grid_scroll_y + area_h {
+                            grid_scroll_y = (row_bot - area_h).clamp(0.0, max_scroll);
+                        }
+                    }
+
+                    if is_key_pressed(KeyCode::Enter) {
+                        frame_idx = 0;
+                        if !zoom_user_adjusted
+                            && let Some(cur) = items.get(selected_idx)
+                            && let Some((_, sp)) = cur.raw.frames.first()
+                        {
+                            let max_dim = sp.width.max(sp.height).max(1) as usize;
+                            zoom_scale = (256 / max_dim).clamp(4, 16);
+                        }
+                        view_mode = SprViewMode::Focus;
+                        next_frame().await;
+                        continue;
+                    }
+
+                    let global_anim_step = if playing && anim_fps > 0 {
+                        (now * anim_fps as f64).floor() as usize
+                    } else {
+                        0
+                    };
+
+                    let (mx, my) = mouse_position();
+                    let clicked = is_mouse_button_pressed(MouseButton::Left);
+
+                    for (idx, item) in items.iter().enumerate() {
+                        let col = idx % cols;
+                        let row = idx / cols;
+                        let cx = pad + col as f32 * (card_w + pad);
+                        let cy = content_top + pad + row as f32 * (card_h + pad) - grid_scroll_y;
+                        if cy + card_h < content_top || cy > content_bottom {
+                            continue;
+                        }
+
+                        let in_bounds = mx >= cx
+                            && mx <= cx + card_w
+                            && my >= cy.max(content_top)
+                            && my <= (cy + card_h).min(content_bottom);
+
+                        if in_bounds && clicked {
+                            selected_idx = idx;
+                            selected_label = Some(item.raw.label.clone());
+                            frame_idx = 0;
+                            if !zoom_user_adjusted
+                                && let Some((_, sp)) = item.raw.frames.first()
+                            {
+                                let max_dim = sp.width.max(sp.height).max(1) as usize;
+                                zoom_scale = (256 / max_dim).clamp(4, 16);
+                            }
+                            view_mode = SprViewMode::Focus;
+                            break;
+                        }
+
+                        draw_rectangle(cx, cy, card_w, card_h, COL_PANEL);
+                        let is_sel = idx == selected_idx;
+                        draw_rectangle_lines(
+                            cx,
+                            cy,
+                            card_w,
+                            card_h,
+                            if is_sel { 2.0 } else { 1.0 },
+                            if is_sel {
+                                COL_YELLOW
+                            } else if in_bounds {
+                                COL_ACCENT
+                            } else {
+                                COL_BORDER
+                            },
+                        );
+
+                        let lbl = truncate_chars(&item.raw.label, 20);
+                        ui.text(&lbl, cx + 6.0, cy + 6.0, 8, COL_YELLOW);
+                        ui.text(&item.raw.meta, cx + 6.0, cy + 16.0, 8, COL_SUBTEXT);
+
+                        if !item.frame_textures.is_empty() {
+                            let fi = global_anim_step % item.frame_textures.len();
+                            let (_, ref sp) = item.raw.frames[fi];
+                            let tex = &item.frame_textures[fi];
+                            let preview_box_h = 76.0f32;
+                            let preview_box_w = card_w - 16.0;
+                            let sc = (preview_box_w / sp.width.max(1) as f32)
+                                .min(preview_box_h / sp.height.max(1) as f32)
+                                .floor()
+                                .clamp(1.0, 6.0);
+                            let dw = sp.width as f32 * sc;
+                            let dh = sp.height as f32 * sc;
+                            let sx = (cx + (card_w - dw) * 0.5).floor();
+                            let sy = (cy + 28.0 + (preview_box_h - dh) * 0.5).floor();
+
+                            draw_sprite_bg_rect(sx, sy, dw, dh, bg_mode, 6.0);
+                            draw_texture_ex(
+                                tex,
+                                sx,
+                                sy,
+                                Color::new(1.0, 1.0, 1.0, 1.0),
+                                DrawTextureParams {
+                                    dest_size: Some(vec2(dw, dh)),
+                                    ..Default::default()
+                                },
+                            );
+                            draw_rectangle_lines(
+                                sx - 1.0,
+                                sy - 1.0,
+                                dw + 2.0,
+                                dh + 2.0,
+                                1.0,
+                                COL_BORDER,
+                            );
+                        }
+                    }
+                }
+            }
+
+            next_frame().await;
+        }
+    }
+
+    // ==========================================
+    // ② `uk preview sfx` ライブウィンドウ
+    // ==========================================
+
+    struct GpuSoundItem {
+        entry: SoundPreviewEntry,
+        wave_tex: Texture2D,
+        wave_w: usize,
+        wave_h: usize,
+    }
+
+    fn build_gpu_sound_items(entries: Vec<SoundPreviewEntry>) -> Vec<GpuSoundItem> {
+        entries
+            .into_iter()
+            .map(|entry| {
+                let (rgba, w, h) = render_waveform_png(
+                    &entry.label,
+                    &entry.kind,
+                    &entry.pcm,
+                    &entry.stats,
+                    if entry.is_music {
+                        Some(entry.spec.as_str())
+                    } else {
+                        None
+                    },
+                );
+                let wave_tex = rgba_to_nearest_texture(&rgba, w as u16, h as u16);
+                GpuSoundItem {
+                    entry,
+                    wave_tex,
+                    wave_w: w,
+                    wave_h: h,
+                }
+            })
+            .collect()
+    }
+
+    pub async fn run_live_sfx(script_path: Option<PathBuf>, cli_target: Option<String>) {
+        let mut ui = UiCtx::new();
+        let watch_path: Option<PathBuf> = script_path.clone().or_else(|| {
+            let default_rb = PathBuf::from("game.rb");
+            if default_rb.exists() {
+                Some(default_rb)
+            } else {
+                None
+            }
+        });
+
+        let mut items: Vec<GpuSoundItem> = Vec::new();
+        let mut changed_badges: HashSet<String> = HashSet::new();
+        let mut error_banner: Option<String>;
+        let mut is_hard_error: bool;
+
+        let mut selected_idx: usize = 0;
+        let mut selected_key: Option<String> = None;
+        let mut list_scroll_y: f32 = 0.0;
+
+        let mut active_sound: Option<Sound> = None;
+        let mut active_id_key: Option<String> = None;
+        let mut active_started_at: f64 = 0.0;
+        let mut active_duration: f32 = 0.0;
+        let mut active_looped: bool = false;
+        let mut is_playing_flag: bool = false;
+        let mut sfx_loop_enabled: bool = false;
+
+        async fn start_entry_playback(
+            entry: &SoundPreviewEntry,
+            looped: bool,
+            active_sound: &mut Option<Sound>,
+            active_id_key: &mut Option<String>,
+            active_started_at: &mut f64,
+            active_duration: &mut f32,
+            active_looped: &mut bool,
+            is_playing_flag: &mut bool,
+        ) {
+            if let Some(prev) = active_sound.take() {
+                stop_sound(&prev);
+            }
+            if entry.wav_bytes.is_empty() {
+                *is_playing_flag = false;
+                return;
+            }
+            if let Ok(snd) = load_sound_from_bytes(&entry.wav_bytes).await {
+                play_sound(
+                    &snd,
+                    PlaySoundParams {
+                        looped,
+                        volume: 1.0,
+                    },
+                );
+                *active_sound = Some(snd);
+                *active_id_key = Some(entry.id_key.clone());
+                *active_started_at = get_time();
+                *active_duration = entry.stats.duration_sec.max(0.01);
+                *active_looped = looped;
+                *is_playing_flag = true;
+            }
+        }
+
+        // Initial load
+        match resolve_sound_preview_entries(script_path.as_deref(), cli_target.as_deref()) {
+            Ok((entries, warn)) => {
+                items = build_gpu_sound_items(entries);
+                error_banner = warn;
+                is_hard_error = false;
+                if let Some(first) = items.first() {
+                    selected_key = Some(first.entry.id_key.clone());
+                    // Target specified -> auto-play immediately (@MUSIC looped, @SFX once)
+                    if cli_target.is_some() {
+                        let looped = first.entry.is_music || sfx_loop_enabled;
+                        start_entry_playback(
+                            &first.entry,
+                            looped,
+                            &mut active_sound,
+                            &mut active_id_key,
+                            &mut active_started_at,
+                            &mut active_duration,
+                            &mut active_looped,
+                            &mut is_playing_flag,
+                        )
+                        .await;
+                    }
+                }
+            }
+            Err(e) => {
+                error_banner = Some(e);
+                is_hard_error = true;
+            }
+        }
+
+        let mut last_snapshot = watch_path
+            .as_deref()
+            .map(collect_live_watch_snapshot)
+            .unwrap_or_default();
+        let mut last_poll_time = get_time();
+
+        loop {
+            let now = get_time();
+
+            // Non-looping playback auto-finish check
+            if is_playing_flag && !active_looped && (now - active_started_at) as f32 > active_duration
+            {
+                is_playing_flag = false;
+            }
+
+            // Hot-reload polling
+            if let Some(ref wp) = watch_path
+                && (is_manual_reload_pressed() || (now - last_poll_time) >= 0.2)
+            {
+                last_poll_time = now;
+                let snap = collect_live_watch_snapshot(wp);
+                if snap != last_snapshot || is_manual_reload_pressed() {
+                    last_snapshot = snap;
+                    let prev_entries: Vec<SoundPreviewEntry> =
+                        items.iter().map(|i| i.entry.clone()).collect();
+
+                    match resolve_sound_preview_entries(
+                        script_path.as_deref(),
+                        cli_target.as_deref(),
+                    ) {
+                        Ok((new_entries, warn)) => {
+                            let (changed_set, auto_play_idx) =
+                                detect_changed_sound_entries(&prev_entries, &new_entries);
+                            items = build_gpu_sound_items(new_entries);
+                            error_banner = warn;
+                            is_hard_error = false;
+                            changed_badges = changed_set;
+
+                            if cli_target.is_some() {
+                                selected_idx = 0;
+                                if let Some(cur) = items.first() {
+                                    selected_key = Some(cur.entry.id_key.clone());
+                                    if prev_entries.is_empty() || auto_play_idx.is_some() {
+                                        let looped = cur.entry.is_music || sfx_loop_enabled;
+                                        start_entry_playback(
+                                            &cur.entry,
+                                            looped,
+                                            &mut active_sound,
+                                            &mut active_id_key,
+                                            &mut active_started_at,
+                                            &mut active_duration,
+                                            &mut active_looped,
+                                            &mut is_playing_flag,
+                                        )
+                                        .await;
+                                        ui.show_toast(
+                                            format!("RELOADED & PLAYING {}", cur.entry.label),
+                                            COL_GREEN,
+                                            110,
+                                        );
+                                    } else {
+                                        ui.show_toast("HOT RELOADED".to_string(), COL_GREEN, 80);
+                                    }
+                                }
+                            } else if let Some(idx) = auto_play_idx {
+                                // Target omitted: auto-select & auto-play modified/added sound!
+                                selected_idx = idx.min(items.len().saturating_sub(1));
+                                if let Some(cur) = items.get(selected_idx) {
+                                    selected_key = Some(cur.entry.id_key.clone());
+                                    let looped = cur.entry.is_music || sfx_loop_enabled;
+                                    start_entry_playback(
+                                        &cur.entry,
+                                        looped,
+                                        &mut active_sound,
+                                        &mut active_id_key,
+                                        &mut active_started_at,
+                                        &mut active_duration,
+                                        &mut active_looped,
+                                        &mut is_playing_flag,
+                                    )
+                                    .await;
+                                    ui.show_toast(
+                                        format!("AUTO-PLAY CHANGED: {}", cur.entry.label),
+                                        COL_GREEN,
+                                        120,
+                                    );
+                                }
+                            } else {
+                                if let Some(ref k) = selected_key
+                                    && let Some(pos) =
+                                        items.iter().position(|i| &i.entry.id_key == k)
+                                {
+                                    selected_idx = pos;
+                                } else if selected_idx >= items.len() {
+                                    selected_idx = items.len().saturating_sub(1);
+                                }
+                                ui.show_toast("HOT RELOADED".to_string(), COL_GREEN, 80);
+                            }
+                        }
+                        Err(e) => {
+                            error_banner = Some(format!(
+                                "{} (keeping last valid sound definitions)",
+                                e
+                            ));
+                            is_hard_error = true;
+                        }
+                    }
+                }
+            }
+
+            // Toggle loop (`L`)
+            if is_key_pressed(KeyCode::L) {
+                sfx_loop_enabled = !sfx_loop_enabled;
+                if let Some(cur) = items.get(selected_idx) {
+                    let looped = if cur.entry.is_music {
+                        !active_looped
+                    } else {
+                        sfx_loop_enabled
+                    };
+                    if is_playing_flag {
+                        start_entry_playback(
+                            &cur.entry,
+                            looped,
+                            &mut active_sound,
+                            &mut active_id_key,
+                            &mut active_started_at,
+                            &mut active_duration,
+                            &mut active_looped,
+                            &mut is_playing_flag,
+                        )
+                        .await;
+                    }
+                }
+            }
+
+            // Space: Play / Replay / Stop loop
+            if is_key_pressed(KeyCode::Space)
+                && let Some(cur) = items.get(selected_idx)
+            {
+                if is_playing_flag
+                    && active_looped
+                    && active_id_key.as_deref() == Some(cur.entry.id_key.as_str())
+                {
+                    if let Some(prev) = active_sound.take() {
+                        stop_sound(&prev);
+                    }
+                    is_playing_flag = false;
+                } else {
+                    let looped = cur.entry.is_music || sfx_loop_enabled;
+                    start_entry_playback(
+                        &cur.entry,
+                        looped,
+                        &mut active_sound,
+                        &mut active_id_key,
+                        &mut active_started_at,
+                        &mut active_duration,
+                        &mut active_looped,
+                        &mut is_playing_flag,
+                    )
+                    .await;
+                }
+            }
+
+            // Save PNG (`F12` or `S`)
+            if is_save_png_pressed()
+                && let Some(cur) = items.get(selected_idx)
+            {
+                let e = &cur.entry;
+                let (rgba, w, h) = render_waveform_png(
+                    &e.label,
+                    &e.kind,
+                    &e.pcm,
+                    &e.stats,
+                    if e.is_music {
+                        Some(e.spec.as_str())
+                    } else {
+                        None
+                    },
+                );
+                let eff_path = script_path.as_deref().or(watch_path.as_deref());
+                let base = sfx_png_output_base_name(eff_path, Some(&e.label), e.is_inline);
+                let out_path = next_numbered_output_path(Path::new("screenshots"), &base, "png");
+                match write_rgba_png(&out_path, &rgba, w, h) {
+                    Ok(()) => {
+                        println!("[uk sfx] Saved PNG {}", out_path.display());
+                        ui.show_toast(
+                            format!("SAVED PNG: {}", out_path.display()),
+                            COL_YELLOW,
+                            150,
+                        );
+                    }
+                    Err(err) => {
+                        ui.show_toast(format!("PNG ERROR: {}", err), COL_ERR_BORDER, 180);
+                    }
+                }
+            }
+
+            // Save WAV (`W`)
+            if is_key_pressed(KeyCode::W)
+                && let Some(cur) = items.get(selected_idx)
+            {
+                let e = &cur.entry;
+                let eff_path = script_path.as_deref().or(watch_path.as_deref());
+                let base = sfx_wav_output_base_name(eff_path, &e.label, e.is_inline);
+                let out_path = next_numbered_output_path(Path::new("screenshots"), &base, "wav");
+                match write_wav_file(&out_path, &e.wav_bytes) {
+                    Ok(()) => {
+                        println!("[uk sfx] Saved WAV {}", out_path.display());
+                        ui.show_toast(
+                            format!("SAVED WAV: {}", out_path.display()),
+                            COL_YELLOW,
+                            150,
+                        );
+                    }
+                    Err(err) => {
+                        ui.show_toast(format!("WAV ERROR: {}", err), COL_ERR_BORDER, 180);
+                    }
+                }
+            }
+
+            clear_background(COL_BG);
+
+            let src_disp = script_path
+                .as_deref()
+                .or(watch_path.as_deref())
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "(inline/preset)".to_string());
+            let title_info = format!(
+                "{}  |  {} sound(s)  |  SFX Loop:{}",
+                src_disp,
+                items.len(),
+                if sfx_loop_enabled { "ON" } else { "OFF" }
+            );
+            let footer_help = if cli_target.is_none() {
+                "Up/Down/Click:Select & Play  Space:Play/Stop  L:Loop Toggle  W:Save WAV  S/F12:Save PNG"
+            } else {
+                "Space/Click:Play/Stop  L:Loop Toggle  W:Save WAV  S/F12:Save PNG  F5:Reload"
+            };
+
+            let (content_top, content_bottom) = ui.tick_and_draw_chrome(
+                "SFX PREVIEW",
+                &title_info,
+                error_banner.as_deref(),
+                is_hard_error,
+                footer_help,
+            );
+            let sw = screen_width();
+            let area_h = (content_bottom - content_top).max(60.0);
+
+            if items.is_empty() {
+                ui.text(
+                    "Waiting for valid @SFX / @MUSIC definitions...",
+                    24.0,
+                    content_top + 28.0,
+                    16,
+                    COL_SUBTEXT,
+                );
+                next_frame().await;
+                continue;
+            }
+
+            let (mx, my) = mouse_position();
+            let clicked = is_mouse_button_pressed(MouseButton::Left);
+
+            // Sidebar list when target is omitted
+            let detail_x = if cli_target.is_none() {
+                let sidebar_w = 236.0f32.min(sw * 0.34);
+                draw_rectangle(0.0, content_top, sidebar_w, area_h, COL_PANEL);
+                draw_line(
+                    sidebar_w,
+                    content_top,
+                    sidebar_w,
+                    content_bottom,
+                    1.0,
+                    COL_BORDER,
+                );
+
+                let row_h = 28.0f32;
+                let total_list_h = items.len() as f32 * row_h + 8.0;
+                let max_scroll = (total_list_h - area_h).max(0.0);
+
+                if mx <= sidebar_w {
+                    let (_, wy) = mouse_wheel();
+                    if wy != 0.0 {
+                        list_scroll_y = (list_scroll_y - wy * 28.0).clamp(0.0, max_scroll);
+                    }
+                }
+
+                if is_key_pressed(KeyCode::Up) && selected_idx > 0 {
+                    selected_idx -= 1;
+                    selected_key = items.get(selected_idx).map(|i| i.entry.id_key.clone());
+                    let top_y = selected_idx as f32 * row_h;
+                    if top_y < list_scroll_y {
+                        list_scroll_y = top_y;
+                    }
+                }
+                if is_key_pressed(KeyCode::Down) && selected_idx + 1 < items.len() {
+                    selected_idx += 1;
+                    selected_key = items.get(selected_idx).map(|i| i.entry.id_key.clone());
+                    let bot_y = (selected_idx + 1) as f32 * row_h;
+                    if bot_y > list_scroll_y + area_h {
+                        list_scroll_y = (bot_y - area_h).clamp(0.0, max_scroll);
+                    }
+                }
+
+                let mut clicked_play_idx: Option<usize> = None;
+                for (idx, item) in items.iter().enumerate() {
+                    let ry = content_top + 4.0 + idx as f32 * row_h - list_scroll_y;
+                    if ry + row_h < content_top || ry > content_bottom {
+                        continue;
+                    }
+                    let hovered = mx >= 0.0
+                        && mx < sidebar_w
+                        && my >= ry.max(content_top)
+                        && my <= (ry + row_h).min(content_bottom);
+                    if hovered && clicked {
+                        selected_idx = idx;
+                        selected_key = Some(item.entry.id_key.clone());
+                        clicked_play_idx = Some(idx);
+                    }
+
+                    let is_sel = idx == selected_idx;
+                    let is_playing_this = is_playing_flag
+                        && active_id_key.as_deref() == Some(item.entry.id_key.as_str());
+                    if is_sel {
+                        draw_rectangle(
+                            4.0,
+                            ry,
+                            sidebar_w - 8.0,
+                            row_h - 2.0,
+                            Color::new(0.18, 0.24, 0.34, 1.0),
+                        );
+                        draw_rectangle_lines(
+                            4.0,
+                            ry,
+                            sidebar_w - 8.0,
+                            row_h - 2.0,
+                            1.0,
+                            COL_ACCENT,
+                        );
+                    } else if hovered {
+                        draw_rectangle(
+                            4.0,
+                            ry,
+                            sidebar_w - 8.0,
+                            row_h - 2.0,
+                            Color::new(0.14, 0.17, 0.23, 1.0),
+                        );
+                    }
+
+                    let tag = if item.entry.is_music { "BGM" } else { "SFX" };
+                    let tag_col = if item.entry.is_music {
+                        Color::new(1.0, 0.47, 0.66, 1.0)
+                    } else {
+                        COL_ACCENT
+                    };
+                    ui.text(tag, 10.0, ry + 10.0, 8, tag_col);
+
+                    let name_disp = truncate_chars(
+                        &format!(
+                            "{}{}",
+                            if is_playing_this { "> " } else { "" },
+                            item.entry.label
+                        ),
+                        16,
+                    );
+                    ui.text(
+                        &name_disp,
+                        36.0,
+                        ry + 10.0,
+                        8,
+                        if is_sel { COL_YELLOW } else { COL_TEXT },
+                    );
+
+                    let dur_str = format!("{:.2}s", item.entry.stats.duration_sec);
+                    ui.text(&dur_str, sidebar_w - 44.0, ry + 10.0, 8, COL_SUBTEXT);
+
+                    if changed_badges.contains(&item.entry.id_key) {
+                        draw_rectangle(sidebar_w - 74.0, ry + 7.0, 24.0, 13.0, COL_GREEN);
+                        ui.text(
+                            "MOD",
+                            sidebar_w - 71.0,
+                            ry + 10.0,
+                            8,
+                            Color::new(0.04, 0.08, 0.05, 1.0),
+                        );
+                    } else if item.entry.mismatch_warning.is_some()
+                        || item.entry.stats.clipped_samples > 0
+                        || item.entry.stats.is_silent
+                    {
+                        ui.text("!", sidebar_w - 54.0, ry + 10.0, 8, COL_ERR_BORDER);
+                    }
+                }
+
+                if let Some(pidx) = clicked_play_idx
+                    && let Some(cur) = items.get(pidx)
+                {
+                    let looped = cur.entry.is_music || sfx_loop_enabled;
+                    start_entry_playback(
+                        &cur.entry,
+                        looped,
+                        &mut active_sound,
+                        &mut active_id_key,
+                        &mut active_started_at,
+                        &mut active_duration,
+                        &mut active_looped,
+                        &mut is_playing_flag,
+                    )
+                    .await;
+                }
+
+                sidebar_w + 16.0
+            } else {
+                16.0
+            };
+
+            // Detail / Waveform / Piano-roll panel
+            if let Some(cur) = items.get(selected_idx) {
+                let avail_w = (sw - detail_x - 16.0).max(200.0);
+                let mut cur_y = content_top + 12.0;
+
+                // Action buttons row
+                let is_playing_cur = is_playing_flag
+                    && active_id_key.as_deref() == Some(cur.entry.id_key.as_str());
+                let play_btn_label = if is_playing_cur && active_looped {
+                    "[ STOP (Space) ]"
+                } else {
+                    "[ PLAY (Space) ]"
+                };
+                let btn_w = ui.text_w(play_btn_label, 8) + 16.0;
+                let btn_h = 22.0f32;
+                let btn_hover =
+                    mx >= detail_x && mx <= detail_x + btn_w && my >= cur_y && my <= cur_y + btn_h;
+                draw_rectangle(
+                    detail_x,
+                    cur_y,
+                    btn_w,
+                    btn_h,
+                    if btn_hover {
+                        COL_ACCENT
+                    } else {
+                        Color::new(0.16, 0.22, 0.32, 1.0)
+                    },
+                );
+                draw_rectangle_lines(detail_x, cur_y, btn_w, btn_h, 1.0, COL_ACCENT);
+                ui.text(
+                    play_btn_label,
+                    detail_x + 8.0,
+                    cur_y + 7.0,
+                    8,
+                    if btn_hover {
+                        Color::new(0.05, 0.07, 0.10, 1.0)
+                    } else {
+                        COL_TEXT
+                    },
+                );
+
+                if btn_hover && clicked {
+                    if is_playing_cur && active_looped {
+                        if let Some(prev) = active_sound.take() {
+                            stop_sound(&prev);
+                        }
+                        is_playing_flag = false;
+                    } else {
+                        let looped = cur.entry.is_music || sfx_loop_enabled;
+                        start_entry_playback(
+                            &cur.entry,
+                            looped,
+                            &mut active_sound,
+                            &mut active_id_key,
+                            &mut active_started_at,
+                            &mut active_duration,
+                            &mut active_looped,
+                            &mut is_playing_flag,
+                        )
+                        .await;
+                    }
+                }
+
+                let rms_db = if cur.entry.stats.rms_norm > 1e-6 {
+                    format!("{:.1} dBFS", 20.0 * cur.entry.stats.rms_norm.log10())
+                } else {
+                    "-inf dBFS".to_string()
+                };
+                let stats_text = format!(
+                    "{} ({})  |  {:.3}s  |  Peak:{:.3}  |  RMS:{}",
+                    cur.entry.label,
+                    cur.entry.kind,
+                    cur.entry.stats.duration_sec,
+                    cur.entry.stats.peak_norm,
+                    rms_db
+                );
+                ui.text(
+                    &stats_text,
+                    detail_x + btn_w + 14.0,
+                    cur_y + 7.0,
+                    8,
+                    COL_YELLOW,
+                );
+                cur_y += btn_h + 10.0;
+
+                // Waveform / Piano-roll texture + Live Playhead
+                let scale_x = (avail_w / cur.wave_w as f32).clamp(0.5, 2.0);
+                let draw_w = (cur.wave_w as f32 * scale_x).floor();
+                let draw_h = (cur.wave_h as f32 * scale_x).floor();
+
+                let wave_hover = mx >= detail_x
+                    && mx <= detail_x + draw_w
+                    && my >= cur_y
+                    && my <= cur_y + draw_h;
+                if wave_hover && clicked {
+                    let looped = cur.entry.is_music || sfx_loop_enabled;
+                    start_entry_playback(
+                        &cur.entry,
+                        looped,
+                        &mut active_sound,
+                        &mut active_id_key,
+                        &mut active_started_at,
+                        &mut active_duration,
+                        &mut active_looped,
+                        &mut is_playing_flag,
+                    )
+                    .await;
+                }
+
+                draw_texture_ex(
+                    &cur.wave_tex,
+                    detail_x,
+                    cur_y,
+                    Color::new(1.0, 1.0, 1.0, 1.0),
+                    DrawTextureParams {
+                        dest_size: Some(vec2(draw_w, draw_h)),
+                        ..Default::default()
+                    },
+                );
+                draw_rectangle_lines(detail_x, cur_y, draw_w, draw_h, 1.0, COL_BORDER);
+
+                if is_playing_cur && active_duration > 0.0 {
+                    let elapsed = (now - active_started_at).max(0.0) as f32;
+                    let progress = if active_looped {
+                        (elapsed % active_duration) / active_duration
+                    } else {
+                        (elapsed / active_duration).clamp(0.0, 1.0)
+                    };
+                    let plot_left = detail_x + 16.0 * scale_x;
+                    let plot_w = (cur.wave_w.saturating_sub(32)) as f32 * scale_x;
+                    let head_x = plot_left + progress * plot_w;
+                    draw_line(
+                        head_x,
+                        cur_y + 26.0 * scale_x,
+                        head_x,
+                        cur_y + draw_h - 18.0 * scale_x,
+                        2.0,
+                        COL_YELLOW,
+                    );
+                }
+
+                cur_y += draw_h + 10.0;
+
+                // @MUSIC channel summary & mismatch [WARNING]
+                if cur.entry.is_music {
+                    if let Some(ref warn) = cur.entry.mismatch_warning {
+                        let wb_h = 22.0;
+                        draw_rectangle(detail_x, cur_y, avail_w, wb_h, COL_WARN_BG);
+                        draw_rectangle_lines(
+                            detail_x,
+                            cur_y,
+                            avail_w,
+                            wb_h,
+                            1.0,
+                            COL_WARN_BORDER,
+                        );
+                        let max_c = ((avail_w - 16.0) / 6.0).max(20.0) as usize;
+                        ui.text(
+                            &truncate_chars(warn, max_c),
+                            detail_x + 8.0,
+                            cur_y + 7.0,
+                            8,
+                            COL_YELLOW,
+                        );
+                        cur_y += wb_h + 8.0;
+                    }
+
+                    for (ch_i, ch_opt) in cur.entry.channels.iter().enumerate() {
+                        if let Some(ch) = ch_opt
+                            && cur_y + 12.0 < content_bottom
+                        {
+                            let ch_line = match (ch.beats, ch.tempo_bpm) {
+                                (Some(beats), Some(bpm)) => format!(
+                                    "ch{} : {:.2} beats | {:.3}s ({} samples, T{})",
+                                    ch_i,
+                                    beats,
+                                    ch.duration_sec,
+                                    ch.sample_count,
+                                    bpm.round() as u32
+                                ),
+                                _ => format!(
+                                    "ch{} : {:.3}s ({} samples)",
+                                    ch_i, ch.duration_sec, ch.sample_count
+                                ),
+                            };
+                            ui.text(&ch_line, detail_x + 4.0, cur_y, 8, COL_SUBTEXT);
+                            cur_y += 12.0;
+                        }
+                    }
+                } else if cur_y + 14.0 < content_bottom {
+                    let spec_one_line = cur.entry.spec.lines().collect::<Vec<_>>().join("  ");
+                    let max_c = ((avail_w - 12.0) / 6.0).max(20.0) as usize;
+                    ui.text(
+                        &format!("Spec: {}", truncate_chars(&spec_one_line, max_c)),
+                        detail_x + 4.0,
+                        cur_y,
+                        8,
+                        COL_SUBTEXT,
+                    );
+                }
+            }
+
+            next_frame().await;
+        }
+    }
+
+    // ==========================================
+    // ③ `uk preview map` ライブウィンドウ
+    // ==========================================
+
+    struct GpuMapItem {
+        raw: MapPreviewItem,
+        tile_tex: Texture2D,
+        px_w: usize,
+        px_h: usize,
+        signature: u64,
+    }
+
+    #[derive(Clone, Copy)]
+    struct MapCameraState {
+        zoom: f32,
+        pan_x: f32,
+        pan_y: f32,
+    }
+
+    fn compute_map_signature(item: &MapPreviewItem) -> u64 {
+        let mut h: u64 = 1469598103934665603;
+        let mut mix = |v: u64| {
+            h ^= v;
+            h = h.wrapping_mul(1099511628211);
+        };
+        mix(item.width as u64);
+        mix(item.height as u64);
+        let mut cells: Vec<((i32, i32), i32)> =
+            item.tilemap.cells.iter().map(|(&k, &v)| (k, v)).collect();
+        cells.sort_by_key(|&(c, _)| (c.1, c.0));
+        for ((cx, cy), tid) in cells {
+            mix(cx as u64);
+            mix(cy as u64);
+            mix(tid as u64);
+        }
+        for obj in &item.objects {
+            for b in obj.obj_type.bytes() {
+                mix(b as u64);
+            }
+            mix(obj.x as u64);
+            mix(obj.y as u64);
+        }
+        h
+    }
+
+    fn build_gpu_map_item(
+        item: MapPreviewItem,
+        sprites: &HashMap<i32, SpriteData>,
+        banks: &HashMap<i32, BankData>,
+    ) -> GpuMapItem {
+        let px_w = (item.width * item.tile_w).max(1);
+        let px_h = (item.height * item.tile_h).max(1);
+        let mut rgba = vec![0u8; px_w * px_h * 4];
+        let checker_a = [24u8, 27, 36, 255];
+        let checker_b = [30u8, 34, 44, 255];
+        let checker_sz = 4usize;
+        let bank0 = banks.get(&0);
+
+        for cy in 0..item.height {
+            for cx in 0..item.width {
+                let dst_x = cx * item.tile_w;
+                let dst_y = cy * item.tile_h;
+                for py in 0..item.tile_h {
+                    for px in 0..item.tile_w {
+                        let is_a = ((px / checker_sz) + (py / checker_sz)) % 2 == 0;
+                        let bg = if is_a { checker_a } else { checker_b };
+                        let off = ((dst_y + py) * px_w + (dst_x + px)) * 4;
+                        rgba[off..off + 4].copy_from_slice(&bg);
+                    }
+                }
+
+                let tile_id = item.tilemap.get(cx as i32, cy as i32);
+                if item.unresolved_cells.contains_key(&(cx as i32, cy as i32)) {
+                    super::fill_rect_rgba(
+                        &mut rgba,
+                        px_w,
+                        px_h,
+                        dst_x as i32,
+                        dst_y as i32,
+                        item.tile_w as i32,
+                        item.tile_h as i32,
+                        [95, 20, 58, 255],
+                    );
+                } else if tile_id >= 0 {
+                    if let Some(sp) = sprites.get(&tile_id) {
+                        let sw = (sp.width as usize).min(item.tile_w);
+                        let sh = (sp.height as usize).min(item.tile_h);
+                        for sy in 0..sh {
+                            for sx in 0..sw {
+                                let src_off = (sy * sp.width as usize + sx) * 4;
+                                let src_px = [
+                                    sp.rgba[src_off],
+                                    sp.rgba[src_off + 1],
+                                    sp.rgba[src_off + 2],
+                                    sp.rgba[src_off + 3],
+                                ];
+                                if src_px[3] > 0 {
+                                    let dst_off = ((dst_y + sy) * px_w + (dst_x + sx)) * 4;
+                                    super::blend_pixel(&mut rgba[dst_off..dst_off + 4], src_px);
+                                }
+                            }
+                        }
+                    } else if bank_tile_has_pixels(bank0, tile_id)
+                        && let Some(bank) = bank0
+                    {
+                        let cols = (bank.sheet_width / 16).max(1) as i32;
+                        let ux = ((tile_id % cols) * 16) as usize;
+                        let vy = ((tile_id / cols) * 16) as usize;
+                        let bw = bank.width as usize;
+                        for sy in 0..16usize.min(item.tile_h) {
+                            for sx in 0..16usize.min(item.tile_w) {
+                                let src_off = ((vy + sy) * bw + (ux + sx)) * 4;
+                                let src_px = [
+                                    bank.rgba[src_off],
+                                    bank.rgba[src_off + 1],
+                                    bank.rgba[src_off + 2],
+                                    bank.rgba[src_off + 3],
+                                ];
+                                if src_px[3] > 0 {
+                                    let dst_off = ((dst_y + sy) * px_w + (dst_x + sx)) * 4;
+                                    super::blend_pixel(&mut rgba[dst_off..dst_off + 4], src_px);
+                                }
+                            }
+                        }
+                    } else {
+                        super::fill_rect_rgba(
+                            &mut rgba,
+                            px_w,
+                            px_h,
+                            dst_x as i32,
+                            dst_y as i32,
+                            item.tile_w as i32,
+                            item.tile_h as i32,
+                            [95, 20, 58, 255],
+                        );
+                    }
+                }
+            }
+        }
+
+        let signature = compute_map_signature(&item);
+        let tile_tex = rgba_to_nearest_texture(&rgba, px_w as u16, px_h as u16);
+        GpuMapItem {
+            raw: item,
+            tile_tex,
+            px_w,
+            px_h,
+            signature,
+        }
+    }
+
+    pub async fn run_live_map(
+        script_path: PathBuf,
+        cli_target: Option<String>,
+        initial_scale: Option<usize>,
+    ) {
+        let mut ui = UiCtx::new();
+        let mut maps: Vec<GpuMapItem> = Vec::new();
+        let mut cached_sprites: HashMap<i32, SpriteData> = HashMap::new();
+        let mut cached_banks: HashMap<i32, BankData> = HashMap::new();
+        let mut error_banner: Option<String> = None;
+        let mut is_hard_error: bool = false;
+
+        let mut active_idx: usize = 0;
+        let mut active_map_name: Option<String> = None;
+        let mut modified_tabs: HashSet<String> = HashSet::new();
+        let mut cameras: HashMap<String, MapCameraState> = HashMap::new();
+
+        let mut show_grid: bool = true;
+        let mut show_objects: bool = true;
+        let mut drag_prev_mouse: Option<(f32, f32)> = None;
+
+        let default_cam_for = |m: &GpuMapItem, vw: f32, vh: f32| -> MapCameraState {
+            let z = if let Some(sc) = initial_scale {
+                sc as f32
+            } else {
+                let zx = ((vw - 80.0) / m.px_w as f32).max(0.5);
+                let zy = ((vh - 80.0) / m.px_h as f32).max(0.5);
+                zx.min(zy).clamp(1.0, 6.0).floor().max(1.0)
+            };
+            let px = ((vw - m.px_w as f32 * z) * 0.5).max(40.0);
+            let py = ((vh - m.px_h as f32 * z) * 0.5).max(32.0);
+            MapCameraState {
+                zoom: z,
+                pan_x: px,
+                pan_y: py,
+            }
+        };
+
+        let reload_maps = |maps_out: &mut Vec<GpuMapItem>,
+                               spr_out: &mut HashMap<i32, SpriteData>,
+                               bnk_out: &mut HashMap<i32, BankData>,
+                               err_out: &mut Option<String>,
+                               hard_out: &mut bool,
+                               act_idx: &mut usize,
+                               act_name: &mut Option<String>,
+                               mod_tabs: &mut HashSet<String>,
+                               is_hot: bool|
+         -> bool {
+            match load_tail_data_and_syntax_warning(&script_path) {
+                Ok((tail, syntax_warn)) => {
+                    let base_dir = script_path.parent();
+                    let (sprites, banks, _palettes, name_table) =
+                        parse_tail_resources_full(&tail, base_dir);
+                    match build_map_preview_items(
+                        &tail,
+                        &sprites,
+                        &banks,
+                        &name_table,
+                        cli_target.as_deref(),
+                        &script_path,
+                    ) {
+                        Ok((built, is_empty)) => {
+                            if is_empty {
+                                *err_out = Some(format!(
+                                    "No @MAP definitions found in `{}` (showing last valid map)",
+                                    script_path.display()
+                                ));
+                                *hard_out = true;
+                                return false;
+                            }
+                            let mut prev_sigs = HashMap::new();
+                            for m in maps_out.iter() {
+                                prev_sigs.insert(m.raw.name.clone(), m.signature);
+                            }
+
+                            let new_gpu: Vec<GpuMapItem> = built
+                                .into_iter()
+                                .map(|it| build_gpu_map_item(it, &sprites, &banks))
+                                .collect();
+
+                            let mut changed_names = HashSet::new();
+                            let mut first_changed_idx = None;
+                            if is_hot {
+                                for (i, m) in new_gpu.iter().enumerate() {
+                                    if prev_sigs.get(&m.raw.name) != Some(&m.signature) {
+                                        changed_names.insert(m.raw.name.clone());
+                                        if first_changed_idx.is_none() {
+                                            first_changed_idx = Some(i);
+                                        }
+                                    }
+                                }
+                            }
+
+                            if let Some(ref cur_n) = *act_name
+                                && let Some(pos) = new_gpu.iter().position(|m| &m.raw.name == cur_n)
+                            {
+                                if is_hot
+                                    && cli_target.is_none()
+                                    && !changed_names.contains(cur_n)
+                                    && let Some(cidx) = first_changed_idx
+                                {
+                                    *act_idx = cidx;
+                                } else {
+                                    *act_idx = pos;
+                                }
+                            } else if *act_idx >= new_gpu.len() {
+                                *act_idx = new_gpu.len().saturating_sub(1);
+                            }
+
+                            *act_name = new_gpu.get(*act_idx).map(|m| m.raw.name.clone());
+                            *mod_tabs = changed_names;
+                            *spr_out = sprites;
+                            *bnk_out = banks;
+                            *maps_out = new_gpu;
+                            *err_out = syntax_warn;
+                            *hard_out = false;
+                            true
+                        }
+                        Err(e) => {
+                            *err_out = Some(format!("{} (showing last valid map)", e));
+                            *hard_out = true;
+                            false
+                        }
+                    }
+                }
+                Err(e) => {
+                    *err_out = Some(format!("{} (showing last valid map)", e));
+                    *hard_out = true;
+                    false
+                }
+            }
+        };
+
+        reload_maps(
+            &mut maps,
+            &mut cached_sprites,
+            &mut cached_banks,
+            &mut error_banner,
+            &mut is_hard_error,
+            &mut active_idx,
+            &mut active_map_name,
+            &mut modified_tabs,
+            false,
+        );
+
+        let mut last_snapshot = collect_live_watch_snapshot(&script_path);
+        let mut last_poll_time = get_time();
+
+        loop {
+            let now = get_time();
+            let dt = get_frame_time().min(0.1);
+
+            if is_manual_reload_pressed() || (now - last_poll_time) >= 0.2 {
+                last_poll_time = now;
+                let snap = collect_live_watch_snapshot(&script_path);
+                if snap != last_snapshot || is_manual_reload_pressed() {
+                    last_snapshot = snap;
+                    let ok = reload_maps(
+                        &mut maps,
+                        &mut cached_sprites,
+                        &mut cached_banks,
+                        &mut error_banner,
+                        &mut is_hard_error,
+                        &mut active_idx,
+                        &mut active_map_name,
+                        &mut modified_tabs,
+                        true,
+                    );
+                    if ok {
+                        ui.show_toast("HOT RELOADED".to_string(), COL_GREEN, 90);
+                    }
+                }
+            }
+
+            if is_key_pressed(KeyCode::G) {
+                show_grid = !show_grid;
+            }
+            if is_key_pressed(KeyCode::O) {
+                show_objects = !show_objects;
+            }
+
+            // Tab & number keys for switching maps when target is omitted
+            if cli_target.is_none() && maps.len() > 1 {
+                if is_key_pressed(KeyCode::Tab) {
+                    let shift =
+                        is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+                    active_idx = if shift {
+                        (active_idx + maps.len() - 1) % maps.len()
+                    } else {
+                        (active_idx + 1) % maps.len()
+                    };
+                    active_map_name = maps.get(active_idx).map(|m| m.raw.name.clone());
+                }
+                let num_keys = [
+                    KeyCode::Key1,
+                    KeyCode::Key2,
+                    KeyCode::Key3,
+                    KeyCode::Key4,
+                    KeyCode::Key5,
+                    KeyCode::Key6,
+                    KeyCode::Key7,
+                    KeyCode::Key8,
+                    KeyCode::Key9,
+                ];
+                for (ni, &kc) in num_keys.iter().enumerate() {
+                    if is_key_pressed(kc) && ni < maps.len() {
+                        active_idx = ni;
+                        active_map_name = maps.get(active_idx).map(|m| m.raw.name.clone());
+                    }
+                }
+            }
+
+            // Save PNG (`F12` or `S`)
+            if is_save_png_pressed()
+                && let Some(cur) = maps.get(active_idx)
+            {
+                let single_slice = std::slice::from_ref(&cur.raw);
+                let scale_used = initial_scale
+                    .unwrap_or_else(|| choose_map_auto_scale(single_slice))
+                    .clamp(1, 16);
+                let header_title = format!(
+                    "{} | {} | {}x{} ({} placed, {} obj) | {}x",
+                    script_path.display(),
+                    cur.raw.display_name,
+                    cur.raw.width,
+                    cur.raw.height,
+                    cur.raw.placed_cells,
+                    cur.raw.objects.len(),
+                    scale_used
+                );
+                let (rgba, w, h) = render_maps_overview_rgba_with_opts(
+                    single_slice,
+                    &cached_sprites,
+                    &cached_banks,
+                    &header_title,
+                    scale_used,
+                    show_grid,
+                    show_objects,
+                );
+                let tgt_for_name = if cli_target.is_some() || maps.len() > 1 {
+                    Some(cur.raw.display_name.as_str())
+                } else {
+                    None
+                };
+                let base = map_output_base_name(&script_path, tgt_for_name);
+                let out_path = next_numbered_output_path(Path::new("screenshots"), &base, "png");
+                match write_rgba_png(&out_path, &rgba, w, h) {
+                    Ok(()) => {
+                        println!("[uk map] Saved {}", out_path.display());
+                        ui.show_toast(
+                            format!("SAVED PNG: {}", out_path.display()),
+                            COL_YELLOW,
+                            150,
+                        );
+                    }
+                    Err(err) => {
+                        ui.show_toast(format!("SAVE ERROR: {}", err), COL_ERR_BORDER, 180);
+                    }
+                }
+            }
+
+            clear_background(COL_BG);
+
+            let title_info = if let Some(cur) = maps.get(active_idx) {
+                format!(
+                    "{}  |  {} ({}x{} cells, obj:{})  |  Grid:{}  Obj:{}",
+                    script_path.display(),
+                    cur.raw.display_name,
+                    cur.raw.width,
+                    cur.raw.height,
+                    cur.raw.objects.len(),
+                    if show_grid { "ON" } else { "OFF" },
+                    if show_objects { "ON" } else { "OFF" }
+                )
+            } else {
+                format!("{}  |  0 map(s)", script_path.display())
+            };
+
+            let footer_help = if cli_target.is_none() && maps.len() > 1 {
+                "Wheel:Zoom  Drag/Arrows:Pan  G:Grid  O:Objects  Tab/1-9:Switch Map  0:Reset View  S/F12:Save PNG"
+            } else {
+                "Wheel:Zoom  Drag/Arrows:Pan  G:Grid  O:Objects  0:Reset View  S/F12:Save PNG  F5:Reload"
+            };
+
+            let (mut content_top, content_bottom) = ui.tick_and_draw_chrome(
+                "MAP PREVIEW",
+                &title_info,
+                error_banner.as_deref(),
+                is_hard_error,
+                footer_help,
+            );
+            let sw = screen_width();
+
+            if maps.is_empty() {
+                ui.text(
+                    "Waiting for valid @MAP definitions...",
+                    24.0,
+                    content_top + 28.0,
+                    16,
+                    COL_SUBTEXT,
+                );
+                next_frame().await;
+                continue;
+            }
+
+            let (mx, my) = mouse_position();
+            let clicked = is_mouse_button_pressed(MouseButton::Left);
+
+            // Multi-map tab bar
+            if cli_target.is_none() && maps.len() > 1 {
+                let tab_h = 24.0f32;
+                draw_rectangle(0.0, content_top, sw, tab_h, COL_PANEL);
+                draw_line(0.0, content_top + tab_h, sw, content_top + tab_h, 1.0, COL_BORDER);
+
+                let mut tx = 10.0f32;
+                for (i, m) in maps.iter().enumerate() {
+                    let is_mod = modified_tabs.contains(&m.raw.name);
+                    let lbl = format!(
+                        "{}: {}{}",
+                        i + 1,
+                        m.raw.display_name,
+                        if is_mod { " *" } else { "" }
+                    );
+                    let tw = ui.text_w(&lbl, 8) + 16.0;
+                    let hovered =
+                        mx >= tx && mx <= tx + tw && my >= content_top && my <= content_top + tab_h;
+                    if hovered && clicked {
+                        active_idx = i;
+                        active_map_name = Some(m.raw.name.clone());
+                    }
+                    let is_act = i == active_idx;
+                    draw_rectangle(
+                        tx,
+                        content_top + 3.0,
+                        tw,
+                        tab_h - 3.0,
+                        if is_act {
+                            COL_BG
+                        } else if hovered {
+                            Color::new(0.16, 0.19, 0.25, 1.0)
+                        } else {
+                            COL_PANEL
+                        },
+                    );
+                    draw_rectangle_lines(
+                        tx,
+                        content_top + 3.0,
+                        tw,
+                        tab_h - 3.0,
+                        1.0,
+                        if is_act { COL_ACCENT } else { COL_BORDER },
+                    );
+                    ui.text(
+                        &lbl,
+                        tx + 8.0,
+                        content_top + 9.0,
+                        8,
+                        if is_act {
+                            COL_YELLOW
+                        } else if is_mod {
+                            COL_GREEN
+                        } else {
+                            COL_SUBTEXT
+                        },
+                    );
+                    tx += tw + 6.0;
+                }
+                content_top += tab_h + 1.0;
+            }
+
+            if let Some(cur) = maps.get(active_idx) {
+                let warn_count = cur.raw.missing_cells.len() + cur.raw.unresolved_tokens.len();
+                if warn_count > 0 {
+                    let wh = 20.0;
+                    draw_rectangle(0.0, content_top, sw, wh, COL_WARN_BG);
+                    draw_line(0.0, content_top + wh, sw, content_top + wh, 1.0, COL_WARN_BORDER);
+                    ui.text(
+                        &format!(
+                            "[WARNING] {} undefined/unresolved tile cell(s) highlighted in magenta",
+                            warn_count
+                        ),
+                        10.0,
+                        content_top + 6.0,
+                        8,
+                        COL_YELLOW,
+                    );
+                    content_top += wh + 1.0;
+                }
+
+                let view_h = (content_bottom - content_top).max(40.0);
+                let cam = cameras
+                    .entry(cur.raw.name.clone())
+                    .or_insert_with(|| default_cam_for(cur, sw, view_h));
+
+                if is_key_pressed(KeyCode::Key0) || is_key_pressed(KeyCode::Home) {
+                    *cam = default_cam_for(cur, sw, view_h);
+                }
+
+                // Pan via arrow keys
+                let pan_speed = 320.0 * dt;
+                if is_key_down(KeyCode::Left) {
+                    cam.pan_x += pan_speed;
+                }
+                if is_key_down(KeyCode::Right) {
+                    cam.pan_x -= pan_speed;
+                }
+                if is_key_down(KeyCode::Up) {
+                    cam.pan_y += pan_speed;
+                }
+                if is_key_down(KeyCode::Down) {
+                    cam.pan_y -= pan_speed;
+                }
+
+                // Pan via mouse drag inside map viewport
+                let in_viewport = my >= content_top && my <= content_bottom;
+                let dragging = is_mouse_button_down(MouseButton::Left)
+                    || is_mouse_button_down(MouseButton::Middle)
+                    || is_mouse_button_down(MouseButton::Right);
+                if dragging && (in_viewport || drag_prev_mouse.is_some()) {
+                    if let Some((px, py)) = drag_prev_mouse {
+                        cam.pan_x += mx - px;
+                        cam.pan_y += my - py;
+                    }
+                    drag_prev_mouse = Some((mx, my));
+                } else {
+                    drag_prev_mouse = None;
+                }
+
+                // Zoom via mouse wheel or +/-
+                let (_, wheel_y) = mouse_wheel();
+                let zoom_factor = if (in_viewport && wheel_y > 0.0)
+                    || is_key_pressed(KeyCode::Equal)
+                {
+                    Some(1.25f32)
+                } else if (in_viewport && wheel_y < 0.0) || is_key_pressed(KeyCode::Minus) {
+                    Some(0.8f32)
+                } else {
+                    None
+                };
+                if let Some(factor) = zoom_factor {
+                    let old_z = cam.zoom;
+                    let new_z = (old_z * factor).clamp(0.5, 16.0);
+                    let anchor_x = if in_viewport { mx } else { sw * 0.5 };
+                    let anchor_y = if in_viewport {
+                        my - content_top
+                    } else {
+                        view_h * 0.5
+                    };
+                    let world_x = (anchor_x - cam.pan_x) / old_z;
+                    let world_y = (anchor_y - cam.pan_y) / old_z;
+                    cam.zoom = new_z;
+                    cam.pan_x = anchor_x - world_x * new_z;
+                    cam.pan_y = anchor_y - world_y * new_z;
+                }
+
+                let ox = cam.pan_x.floor();
+                let oy = (content_top + cam.pan_y).floor();
+                let dw = cur.px_w as f32 * cam.zoom;
+                let dh = cur.px_h as f32 * cam.zoom;
+
+                draw_texture_ex(
+                    &cur.tile_tex,
+                    ox,
+                    oy,
+                    Color::new(1.0, 1.0, 1.0, 1.0),
+                    DrawTextureParams {
+                        dest_size: Some(vec2(dw, dh)),
+                        ..Default::default()
+                    },
+                );
+
+                let cell_w_scr = cur.raw.tile_w as f32 * cam.zoom;
+                let cell_h_scr = cur.raw.tile_h as f32 * cam.zoom;
+
+                // Grid lines (`G`)
+                if show_grid && cell_w_scr >= 4.0 && cell_h_scr >= 4.0 {
+                    let gcol = Color::new(0.65, 0.72, 0.90, 0.20);
+                    for cx in 1..cur.raw.width {
+                        let lx = ox + cx as f32 * cell_w_scr;
+                        if lx >= 0.0 && lx <= sw {
+                            draw_line(
+                                lx,
+                                oy.max(content_top),
+                                lx,
+                                (oy + dh).min(content_bottom),
+                                1.0,
+                                gcol,
+                            );
+                        }
+                    }
+                    for cy in 1..cur.raw.height {
+                        let ly = oy + cy as f32 * cell_h_scr;
+                        if ly >= content_top && ly <= content_bottom {
+                            draw_line(
+                                ox.max(0.0),
+                                ly,
+                                (ox + dw).min(sw),
+                                ly,
+                                1.0,
+                                gcol,
+                            );
+                        }
+                    }
+                }
+
+                // Missing / Unresolved cell warning borders
+                let warn_col = Color::new(1.0, 0.25, 0.63, 1.0);
+                for (&(cx, cy), &tid) in &cur.raw.missing_cells {
+                    let rx = ox + cx as f32 * cell_w_scr;
+                    let ry = oy + cy as f32 * cell_h_scr;
+                    draw_rectangle_lines(rx, ry, cell_w_scr, cell_h_scr, 1.0, warn_col);
+                    if cell_w_scr >= 14.0 && cell_h_scr >= 10.0 {
+                        ui.text(&tid.to_string(), rx + 2.0, ry + 2.0, 8, COL_TEXT);
+                    }
+                }
+                for &(cx, cy) in cur.raw.unresolved_cells.keys() {
+                    let rx = ox + cx as f32 * cell_w_scr;
+                    let ry = oy + cy as f32 * cell_h_scr;
+                    draw_rectangle_lines(rx, ry, cell_w_scr, cell_h_scr, 1.0, warn_col);
+                    if cell_w_scr >= 10.0 && cell_h_scr >= 10.0 {
+                        ui.text("?", rx + 3.0, ry + 2.0, 8, COL_TEXT);
+                    }
+                }
+
+                // Coordinate rulers (top & left)
+                let x_step = if cell_w_scr < 12.0 { 10 } else { 5 };
+                let y_step = if cell_h_scr < 12.0 { 10 } else { 5 };
+                if oy - 12.0 >= content_top {
+                    for cx in (0..cur.raw.width).step_by(x_step) {
+                        let rx = ox + cx as f32 * cell_w_scr;
+                        if rx >= 0.0 && rx <= sw - 12.0 {
+                            ui.text(&cx.to_string(), rx + 1.0, oy - 10.0, 8, COL_SUBTEXT);
+                        }
+                    }
+                }
+                for cy in (0..cur.raw.height).step_by(y_step) {
+                    let ry = oy + cy as f32 * cell_h_scr;
+                    if ry >= content_top && ry <= content_bottom - 10.0 {
+                        let lbl = cy.to_string();
+                        let lx = (ox - ui.text_w(&lbl, 8) - 4.0).max(2.0);
+                        ui.text(&lbl, lx, ry + 1.0, 8, COL_SUBTEXT);
+                    }
+                }
+
+                // Map outer border
+                draw_rectangle_lines(ox - 1.0, oy - 1.0, dw + 2.0, dh + 2.0, 1.0, COL_ACCENT);
+
+                // @OBJECTS overlay (`O`)
+                if show_objects {
+                    for obj in &cur.raw.objects {
+                        let px = ox + obj.x as f32 * cam.zoom;
+                        let py = oy + obj.y as f32 * cam.zoom;
+                        let msz = (8.0 * cam.zoom).clamp(6.0, 20.0);
+                        draw_rectangle_lines(
+                            px - 1.0,
+                            py - 1.0,
+                            msz + 2.0,
+                            msz + 2.0,
+                            1.0,
+                            Color::new(0.05, 0.06, 0.09, 1.0),
+                        );
+                        draw_rectangle_lines(px, py, msz, msz, 2.0, COL_YELLOW);
+                        if !obj.obj_type.is_empty() {
+                            let lw = ui.text_w(&obj.obj_type, 8) + 6.0;
+                            let ly = (py - 11.0).max(content_top + 2.0);
+                            draw_rectangle(
+                                px,
+                                ly,
+                                lw,
+                                10.0,
+                                Color::new(0.06, 0.08, 0.12, 0.92),
+                            );
+                            ui.text(&obj.obj_type, px + 3.0, ly + 1.0, 8, COL_YELLOW);
+                        }
+                    }
+                }
+
+                // Hover cell inspector badge (bottom-right above footer)
+                if in_viewport && mx >= ox && mx < ox + dw && my >= oy && my < oy + dh {
+                    let cx = ((mx - ox) / cell_w_scr).floor() as i32;
+                    let cy = ((my - oy) / cell_h_scr).floor() as i32;
+                    let tid = cur.raw.tilemap.get(cx, cy);
+                    let cell_desc = if let Some(tok) = cur.raw.unresolved_cells.get(&(cx, cy)) {
+                        format!("({}, {})  unresolved `{}`", cx, cy, tok)
+                    } else if tid < 0 {
+                        format!("({}, {})  empty  |  zoom:{:.2}x", cx, cy, cam.zoom)
+                    } else {
+                        format!("({}, {})  tile #{}  |  zoom:{:.2}x", cx, cy, tid, cam.zoom)
+                    };
+                    let bw = ui.text_w(&cell_desc, 8) + 14.0;
+                    let bx = (sw - bw - 10.0).max(10.0);
+                    let by = content_bottom - 22.0;
+                    draw_rectangle(bx, by, bw, 18.0, Color::new(0.07, 0.09, 0.13, 0.92));
+                    draw_rectangle_lines(bx, by, bw, 18.0, 1.0, COL_BORDER);
+                    ui.text(&cell_desc, bx + 7.0, by + 5.0, 8, COL_TEXT);
+                }
+            }
+
+            next_frame().await;
+        }
+    }
+}
+
+pub async fn run_live_preview_spr(
+    script_path: PathBuf,
+    target: Option<String>,
+    scale: Option<usize>,
+) {
+    live_ui::run_live_spr(script_path, target, scale).await;
+}
+
+pub async fn run_live_preview_sfx(script_path: Option<PathBuf>, target: Option<String>) {
+    live_ui::run_live_sfx(script_path, target).await;
+}
+
+pub async fn run_live_preview_map(
+    script_path: PathBuf,
+    target: Option<String>,
+    scale: Option<usize>,
+) {
+    live_ui::run_live_map(script_path, target, scale).await;
 }

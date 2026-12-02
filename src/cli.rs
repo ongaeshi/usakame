@@ -13,7 +13,6 @@ const WEB_MQ_JS_BUNDLE: &str = include_str!("../web/mq_js_bundle.js");
 
 pub const EMBEDDED_SPRITE_EDITOR: &str = include_str!("../examples/sprite_editor.rb");
 pub const EMBEDDED_TILEMAP_EDITOR: &str = include_str!("../examples/tilemap_editor.rb");
-pub const EMBEDDED_VIEWER: &str = include_str!("../examples/viewer.rb");
 pub const EMBEDDED_API_MD: &str = include_str!("../docs/api.md");
 pub const EMBEDDED_MRUBYEDGE_API_MD: &str = include_str!("../docs/mrubyedge_api.md");
 /// `.agents/skills/PROJECT_SKILLS` に記載されたスキルのみを同梱したアーカイブ
@@ -47,6 +46,23 @@ pub struct NewProjectOptions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputTarget {
+    /// ファイル名省略による自動連番保存（`screenshots/<base>_001.<ext>`）
+    Auto,
+    /// 明示指定されたファイルパスまたは出力先ディレクトリパス
+    Path(PathBuf),
+}
+
+impl OutputTarget {
+    pub fn as_explicit_path(&self) -> Option<&Path> {
+        match self {
+            Self::Auto => None,
+            Self::Path(p) => Some(p.as_path()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
     /// `uk new <dir> [--minimal] [--split] [--with-refs] [-t <template>] [-p <prompt>]` (新規プロジェクト作成)
     New(NewProjectOptions),
@@ -66,16 +82,12 @@ pub enum CliAction {
         kind: EditorKind,
         target_path: PathBuf,
     },
-    /// `uk viewer [script.rb] [options]` (内蔵リソース＆実機プレイビューワー起動)
-    Viewer {
-        target_path: PathBuf,
-        script_args: Vec<String>,
-    },
     /// `uk run <script.rb> [args...]` (ホットリロード付きネイティブ実行)
     Run {
         script_path: PathBuf,
         script_args: Vec<String>,
-        screenshot_path: Option<PathBuf>,
+        screenshot_output: Option<OutputTarget>,
+        screenshot_gif: bool,
         screenshot_frames: u32,
         start_frame: u32,
         gacha: bool,
@@ -129,30 +141,31 @@ pub enum CliAction {
         frames: u32,
         gacha: bool,
     },
-    /// `uk preview spr [script.rb] [target] [-s out.png] [--scale N] [--check-only] [-q|--quiet]` / `uk spr ...`
+    /// `uk preview spr [script.rb] [target] [-s [out.png]] [--scale N] [--check-only] [-q|--quiet]` / `uk spr ...`
     PreviewSpr {
         script_path: PathBuf,
         target: Option<String>,
-        output_path: Option<PathBuf>,
+        output: Option<OutputTarget>,
         scale: Option<usize>,
         check_only: bool,
         quiet: bool,
     },
-    /// `uk preview sfx [script.rb] [target] [-s out.png] [--no-play] [--watch] [--check-only] [-q|--quiet]` / `uk sfx ...`
+    /// `uk preview sfx [script.rb] [target] [-s [out.png]] [--wav [out.wav]] [--no-play] [--watch] [--check-only] [-q|--quiet]` / `uk sfx ...`
     PreviewSfx {
         script_path: Option<PathBuf>,
         target: Option<String>,
-        output_path: Option<PathBuf>,
+        output: Option<OutputTarget>,
+        wav_output: Option<OutputTarget>,
         play: Option<bool>,
         watch: bool,
         check_only: bool,
         quiet: bool,
     },
-    /// `uk preview map [script.rb] [target] [-s out.png] [--scale N] [--check-only] [-q|--quiet]` / `uk map ...`
+    /// `uk preview map [script.rb] [target] [-s [out.png]] [--scale N] [--check-only] [-q|--quiet]` / `uk map ...`
     PreviewMap {
         script_path: PathBuf,
         target: Option<String>,
-        output_path: Option<PathBuf>,
+        output: Option<OutputTarget>,
         scale: Option<usize>,
         check_only: bool,
         quiet: bool,
@@ -161,6 +174,35 @@ pub enum CliAction {
     Help,
     /// バージョン表示
     Version,
+}
+
+impl CliAction {
+    /// `uk preview <spr|sfx|map>` / `uk <spr|sfx|map>` がホットリロード付きライブウィンドウモードで起動すべきかを判定する。
+    pub fn is_live_preview(&self) -> bool {
+        match self {
+            Self::PreviewSpr {
+                output, check_only, ..
+            } => output.is_none() && !*check_only,
+            Self::PreviewMap {
+                output, check_only, ..
+            } => output.is_none() && !*check_only,
+            Self::PreviewSfx {
+                output,
+                wav_output,
+                play,
+                watch,
+                check_only,
+                ..
+            } => {
+                output.is_none()
+                    && wav_output.is_none()
+                    && !*check_only
+                    && *play != Some(false)
+                    && !*watch
+            }
+            _ => false,
+        }
+    }
 }
 
 pub fn print_help() {
@@ -181,32 +223,31 @@ USAGE:
     uk generate <prompt> [-o <file>]    Generate or overwrite script from prompt via LLM API
     uk run [script.rb] [options]        Run script natively with live hot-reload (default: game.rb)
         -e, --edit[=spr|map|all]        Launch editor(s) alongside the running game
-        -s, --screenshot <out.png|.gif> Auto-save screenshot (PNG) or video (GIF) and exit
-        --gif <out.gif>                 Auto-save GIF animation and exit (default: 180 frames = 3s)
+        -s, --screenshot [out.png|.gif] Auto-save screenshot (PNG) or GIF and exit (auto-numbered if omitted)
+        --gif [out.gif]                 Auto-save GIF animation and exit (default: 180 frames = 3s)
         -f, --frames <N>                Frame count for auto-capture (default: 10 for PNG, 180 for GIF)
         --start-frame <N>               Frame number to start GIF recording from (default: 1)
         -g, --gacha, --mash             Enable random button mashing during auto-capture
     uk run-with-edit [script.rb]        Run game and editors simultaneously with live sync
     uk edit [spr|map|all] [script.rb]   Launch built-in Sprite / Tilemap Editor (default: spr)
-    uk viewer [script.rb] [options]     Launch integrated Resource & Live Play Viewer (default: game.rb)
-        -t, --tab <1..4>                Initial tab: 1:PLAY, 2:SPRITE, 3:MAP, 4:SOUND (default: 2)
-    uk preview <kind> [script] [opts]   Non-interactive asset preview & dump (spr, sfx, map)
-    uk spr [script.rb] [target] [opts]  Render sprites/animations to labeled PNG (alias: preview spr)
-        -s, -o, --output <out.png>      Output PNG path (default: screenshots/<stem>_sprites.png)
+    uk preview <kind> [script] [opts]   Live hot-reload asset viewer or headless dump (spr, sfx, map)
+    uk spr [script.rb] [target] [opts]  Live sprite/anim viewer, or PNG dump with -s (alias: preview spr)
+        -s, -o, --output [out.png]      Save labeled PNG and exit (default: screenshots/<stem>_sprites_001.png)
         --scale <N>                     Integer pixel scale (default: 4 overview, 8 single)
-        --check-only, --check           Validate sprites without writing PNG (exit 0 if none)
+        --check-only, --check           Validate sprites without opening window or writing PNG
         -q, --quiet                     Suppress normal summary output (errors/warnings only)
-    uk sfx [script.rb] [target] [opts]  Preview/play SFX or MUSIC with numeric summary & waveform PNG
-        -s, -o, --output <out.png>      Save waveform/envelope or piano-roll PNG (implies --no-play)
-        --no-play                       Skip audio playback (headless/CI mode)
-        --play                          Force audio playback even with -s
-        -w, --watch                     Watch file for changes and re-preview automatically
-        --check-only, --check           Validate audio (fail on clip/silent, exit 0 if none)
+    uk sfx [script.rb] [target] [opts]  Live SFX/MUSIC audition viewer, or PNG/WAV dump (alias: preview sfx)
+        -s, -o, --output [out.png]      Save waveform / piano-roll PNG and exit (auto-numbered if omitted)
+        --wav [out.wav]                 Export synthesized WAV file(s) and exit (auto-numbered if omitted)
+        --no-play                       Headless summary mode without opening window or playing audio
+        --play                          Force CLI audio playback even with -s / --wav
+        -w, --watch                     Watch file in CLI mode and re-run on changes
+        --check-only, --check           Validate audio headlessly (fail on clip/silent, exit 0 if none)
         -q, --quiet                     Suppress normal summary output (errors/warnings only)
-    uk map [script.rb] [target] [opts]  Render tilemaps & @OBJECTS to labeled PNG (alias: preview map)
-        -s, -o, --output <out.png>      Output PNG path (default: screenshots/<stem>_map.png)
+    uk map [script.rb] [target] [opts]  Live tilemap/@OBJECTS viewer, or PNG dump with -s (alias: preview map)
+        -s, -o, --output [out.png]      Save labeled map PNG and exit (default: screenshots/<stem>_map_001.png)
         --scale <N>                     Integer pixel scale 1..16 (default: auto)
-        --check-only, --check           Validate maps without writing PNG (exit 0 if none)
+        --check-only, --check           Validate maps without opening window or writing PNG
         -q, --quiet                     Suppress normal summary output (errors/warnings only)
     uk examples [dest_dir]              Extract bundled example scripts (default: ./examples)
     uk update-docs [dir]                Update AGENTS.md and docs/ in current or specified directory
@@ -280,7 +321,8 @@ where
             return Ok(CliAction::Run {
                 script_path: default_script,
                 script_args: Vec::new(),
-                screenshot_path: None,
+                screenshot_output: None,
+                screenshot_gif: false,
                 screenshot_frames: 10,
                 start_frame: 1,
                 gacha: false,
@@ -312,7 +354,6 @@ where
         }
         "save-init" | "save_init" => parse_save_init_args(&rest[1..]),
         "edit" => parse_edit_args(&rest[1..], EditorKind::Sprite),
-        "viewer" | "view" => parse_viewer_args(&rest[1..]),
         "preview" => parse_preview_args(&rest[1..]),
         "spr" => parse_preview_spr_args(&rest[1..]),
         "sfx" => parse_preview_sfx_args(&rest[1..]),
@@ -703,59 +744,6 @@ fn parse_edit_args(args: &[String], default_kind: EditorKind) -> Result<CliActio
     })
 }
 
-fn parse_viewer_args(args: &[String]) -> Result<CliAction, String> {
-    let mut target_path: Option<PathBuf> = None;
-    let mut script_args = Vec::new();
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--tab" | "-t" => {
-                i += 1;
-                let t = args
-                    .get(i)
-                    .ok_or_else(|| "Missing argument for --tab / -t".to_string())?;
-                script_args.push(format!("--tab={}", t));
-            }
-            arg if arg.starts_with("--tab=") => {
-                script_args.push(arg.to_string());
-            }
-            "--" => {
-                i += 1;
-                while i < args.len() {
-                    script_args.push(args[i].clone());
-                    i += 1;
-                }
-                break;
-            }
-            arg if arg.starts_with('-') => {
-                return Err(format!("Unknown option for `uk viewer`: {}", arg));
-            }
-            arg => {
-                if target_path.is_none() {
-                    target_path = Some(PathBuf::from(arg));
-                } else {
-                    script_args.push(arg.to_string());
-                }
-            }
-        }
-        i += 1;
-    }
-
-    let target_path = target_path.unwrap_or_else(|| {
-        if Path::new("game.rb").exists() {
-            PathBuf::from("game.rb")
-        } else {
-            PathBuf::from("examples/viewer.rb")
-        }
-    });
-
-    Ok(CliAction::Viewer {
-        target_path,
-        script_args,
-    })
-}
-
 fn parse_run_with_edit_args(args: &[String]) -> Result<CliAction, String> {
     let mut script_path: Option<PathBuf> = None;
     let mut script_args = Vec::new();
@@ -812,10 +800,77 @@ fn parse_run_with_edit_args(args: &[String]) -> Result<CliAction, String> {
     })
 }
 
+fn has_source_or_resource_extension(tok: &str) -> bool {
+    let lower = tok.trim().to_ascii_lowercase();
+    lower.ends_with(".rb")
+        || lower.ends_with(".mrb")
+        || lower.ends_with(".spr")
+        || lower.ends_with(".map")
+        || lower.ends_with(".sfx")
+        || lower.ends_with(".res")
+        || lower.ends_with(".txt")
+}
+
+/// `-s` / `-o` / `--output` / `--wav` / `--gif` の直後トークンが
+/// 出力ファイルパスではなくオプション・シンボル・ソースファイル・ターゲット指定であるか判定する。
+fn should_treat_output_arg_as_omitted(
+    tok: &str,
+    is_preview_target_context: bool,
+    is_sfx_context: bool,
+) -> bool {
+    let trimmed = tok.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.starts_with('-') {
+        return true;
+    }
+    if trimmed.starts_with(':') {
+        return true;
+    }
+    if has_source_or_resource_extension(trimmed) {
+        return true;
+    }
+    if is_preview_target_context {
+        if trimmed.starts_with('#') || trimmed.parse::<i32>().is_ok() {
+            return true;
+        }
+        if !trimmed.is_ascii()
+            && !trimmed.contains('/')
+            && !trimmed.contains('\\')
+            && !trimmed.contains('.')
+        {
+            return true;
+        }
+    }
+    if is_sfx_context {
+        let lower = trimmed.to_ascii_lowercase();
+        let is_explicit_media_or_dir = lower.ends_with(".png")
+            || lower.ends_with(".wav")
+            || trimmed.ends_with('/')
+            || trimmed.ends_with('\\')
+            || Path::new(trimmed).is_dir();
+        if !is_explicit_media_or_dir
+            && (lower.contains("wave:")
+                || lower.contains("wave=")
+                || lower.contains("freq:")
+                || lower.contains("dur:")
+                || lower.starts_with("ch0")
+                || crate::sound::is_builtin_preset(&crate::sound::SoundKey::normalize_name(
+                    trimmed,
+                )))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
     let mut script_path: Option<PathBuf> = None;
     let mut script_args = Vec::new();
-    let mut screenshot_path: Option<PathBuf> = None;
+    let mut screenshot_output: Option<OutputTarget> = None;
+    let mut screenshot_gif: bool = false;
     let mut frames_opt: Option<u32> = None;
     let mut start_frame: u32 = 1;
     let mut gacha: bool = false;
@@ -835,22 +890,40 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
                 with_edit = Some(kind);
             }
             "--screenshot" | "-s" => {
-                i += 1;
-                let s = args
-                    .get(i)
-                    .ok_or_else(|| "Missing argument for --screenshot".to_string())?;
-                screenshot_path = Some(PathBuf::from(s));
+                if let Some(next) = args.get(i + 1)
+                    && !should_treat_output_arg_as_omitted(next, false, false)
+                {
+                    i += 1;
+                    let p = PathBuf::from(next);
+                    let is_gif_ext = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("gif"))
+                        .unwrap_or(false);
+                    screenshot_output = Some(OutputTarget::Path(p));
+                    screenshot_gif = is_gif_ext;
+                } else {
+                    screenshot_output = Some(OutputTarget::Auto);
+                    screenshot_gif = false;
+                }
             }
             "--gif" => {
-                i += 1;
-                let s = args
-                    .get(i)
-                    .ok_or_else(|| "Missing argument for --gif".to_string())?;
-                let mut p = PathBuf::from(s);
-                if p.extension().is_none() {
-                    p.set_extension("gif");
+                if let Some(next) = args.get(i + 1)
+                    && !should_treat_output_arg_as_omitted(next, false, false)
+                {
+                    i += 1;
+                    let mut p = PathBuf::from(next);
+                    let is_dir_like =
+                        next.ends_with('/') || next.ends_with('\\') || p.is_dir();
+                    if !is_dir_like && p.extension().is_none() {
+                        p.set_extension("gif");
+                    }
+                    screenshot_output = Some(OutputTarget::Path(p));
+                    screenshot_gif = true;
+                } else {
+                    screenshot_output = Some(OutputTarget::Auto);
+                    screenshot_gif = true;
                 }
-                screenshot_path = Some(p);
             }
             "-f" | "--frames" | "--screenshot-frames" | "--gif-frames" => {
                 i += 1;
@@ -906,18 +979,13 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
         });
     }
 
-    let is_gif = screenshot_path
-        .as_ref()
-        .and_then(|p| p.extension())
-        .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case("gif"))
-        .unwrap_or(false);
-    let screenshot_frames = frames_opt.unwrap_or(if is_gif { 180 } else { 10 });
+    let screenshot_frames = frames_opt.unwrap_or(if screenshot_gif { 180 } else { 10 });
 
     Ok(CliAction::Run {
         script_path,
         script_args,
-        screenshot_path,
+        screenshot_output,
+        screenshot_gif,
         screenshot_frames,
         start_frame,
         gacha,
@@ -983,7 +1051,7 @@ fn parse_preview_args(args: &[String]) -> Result<CliAction, String> {
 fn parse_preview_map_args(args: &[String]) -> Result<CliAction, String> {
     let mut script_path: Option<PathBuf> = None;
     let mut target: Option<String> = None;
-    let mut output_path: Option<PathBuf> = None;
+    let mut output: Option<OutputTarget> = None;
     let mut scale: Option<usize> = None;
     let mut check_only: bool = false;
     let mut quiet: bool = false;
@@ -992,11 +1060,14 @@ fn parse_preview_map_args(args: &[String]) -> Result<CliAction, String> {
     while i < args.len() {
         match args[i].as_str() {
             "-s" | "--screenshot" | "-o" | "--output" => {
-                i += 1;
-                let s = args
-                    .get(i)
-                    .ok_or_else(|| "Missing argument for -s / -o / --output".to_string())?;
-                output_path = Some(PathBuf::from(s));
+                if let Some(next) = args.get(i + 1)
+                    && !should_treat_output_arg_as_omitted(next, true, false)
+                {
+                    i += 1;
+                    output = Some(OutputTarget::Path(PathBuf::from(next)));
+                } else {
+                    output = Some(OutputTarget::Auto);
+                }
             }
             "--scale" | "-x" => {
                 i += 1;
@@ -1048,7 +1119,7 @@ fn parse_preview_map_args(args: &[String]) -> Result<CliAction, String> {
     Ok(CliAction::PreviewMap {
         script_path: script_path.unwrap_or_else(|| PathBuf::from("game.rb")),
         target,
-        output_path,
+        output,
         scale,
         check_only,
         quiet,
@@ -1058,7 +1129,7 @@ fn parse_preview_map_args(args: &[String]) -> Result<CliAction, String> {
 fn parse_preview_spr_args(args: &[String]) -> Result<CliAction, String> {
     let mut script_path: Option<PathBuf> = None;
     let mut target: Option<String> = None;
-    let mut output_path: Option<PathBuf> = None;
+    let mut output: Option<OutputTarget> = None;
     let mut scale: Option<usize> = None;
     let mut check_only: bool = false;
     let mut quiet: bool = false;
@@ -1067,11 +1138,14 @@ fn parse_preview_spr_args(args: &[String]) -> Result<CliAction, String> {
     while i < args.len() {
         match args[i].as_str() {
             "-s" | "--screenshot" | "-o" | "--output" => {
-                i += 1;
-                let s = args
-                    .get(i)
-                    .ok_or_else(|| "Missing argument for -s / -o / --output".to_string())?;
-                output_path = Some(PathBuf::from(s));
+                if let Some(next) = args.get(i + 1)
+                    && !should_treat_output_arg_as_omitted(next, true, false)
+                {
+                    i += 1;
+                    output = Some(OutputTarget::Path(PathBuf::from(next)));
+                } else {
+                    output = Some(OutputTarget::Auto);
+                }
             }
             "--scale" | "-x" => {
                 i += 1;
@@ -1097,8 +1171,13 @@ fn parse_preview_spr_args(args: &[String]) -> Result<CliAction, String> {
             }
             arg => {
                 if script_path.is_none() {
-                    let looks_like_target =
-                        arg.starts_with(':') || arg.parse::<i32>().is_ok();
+                    let looks_like_target = arg.starts_with(':')
+                        || arg.starts_with('#')
+                        || arg.parse::<i32>().is_ok()
+                        || (!arg.is_ascii()
+                            && !arg.contains('/')
+                            && !arg.contains('\\')
+                            && !arg.contains('.'));
                     if looks_like_target && !Path::new(arg).exists() {
                         script_path = Some(PathBuf::from("game.rb"));
                         target = Some(arg.to_string());
@@ -1118,7 +1197,7 @@ fn parse_preview_spr_args(args: &[String]) -> Result<CliAction, String> {
     Ok(CliAction::PreviewSpr {
         script_path: script_path.unwrap_or_else(|| PathBuf::from("game.rb")),
         target,
-        output_path,
+        output,
         scale,
         check_only,
         quiet,
@@ -1137,7 +1216,8 @@ fn is_sound_source_file_arg(arg: &str) -> bool {
 fn parse_preview_sfx_args(args: &[String]) -> Result<CliAction, String> {
     let mut script_path: Option<PathBuf> = None;
     let mut target: Option<String> = None;
-    let mut output_path: Option<PathBuf> = None;
+    let mut output: Option<OutputTarget> = None;
+    let mut wav_output: Option<OutputTarget> = None;
     let mut play: Option<bool> = None;
     let mut watch: bool = false;
     let mut check_only: bool = false;
@@ -1147,11 +1227,34 @@ fn parse_preview_sfx_args(args: &[String]) -> Result<CliAction, String> {
     while i < args.len() {
         match args[i].as_str() {
             "-s" | "--screenshot" | "-o" | "--output" => {
-                i += 1;
-                let s = args
-                    .get(i)
-                    .ok_or_else(|| "Missing argument for -s / -o / --output".to_string())?;
-                output_path = Some(PathBuf::from(s));
+                if let Some(next) = args.get(i + 1)
+                    && !should_treat_output_arg_as_omitted(next, true, true)
+                {
+                    i += 1;
+                    if next.to_ascii_lowercase().ends_with(".wav") {
+                        wav_output = Some(OutputTarget::Path(PathBuf::from(next)));
+                    } else {
+                        output = Some(OutputTarget::Path(PathBuf::from(next)));
+                    }
+                } else {
+                    output = Some(OutputTarget::Auto);
+                }
+            }
+            "--wav" => {
+                if let Some(next) = args.get(i + 1)
+                    && !should_treat_output_arg_as_omitted(next, true, true)
+                {
+                    i += 1;
+                    let mut p = PathBuf::from(next);
+                    let is_dir_like =
+                        next.ends_with('/') || next.ends_with('\\') || p.is_dir();
+                    if !is_dir_like && p.extension().is_none() {
+                        p.set_extension("wav");
+                    }
+                    wav_output = Some(OutputTarget::Path(p));
+                } else {
+                    wav_output = Some(OutputTarget::Auto);
+                }
             }
             "--no-play" | "--headless" | "--silent" => {
                 play = Some(false);
@@ -1195,7 +1298,8 @@ fn parse_preview_sfx_args(args: &[String]) -> Result<CliAction, String> {
     Ok(CliAction::PreviewSfx {
         script_path,
         target,
-        output_path,
+        output,
+        wav_output,
         play,
         watch,
         check_only,
@@ -2171,12 +2275,22 @@ Usakame のスクリプト実行環境は軽量 Ruby VM **mrubyedge** です。�
   uk edit spr game.rb
   uk edit map game.rb
   ```
-* **🤖 AI エージェントによる自動動作確認 & スクリーンショット検証**:
-  画面の描画結果を画像として自律確認したい場合は、以下を実行すると指定フレーム後に PNG を保存して自動終了します（構文エラーや実行時エラーがあれば標準エラー出力に表示されます）：
+* **🤖 AI エージェントによる自動動作確認 & スクリーンショット / アセット検証**:
+  画面の描画結果を画像として自律確認したい場合は、以下を実行すると指定フレーム後に PNG を保存して自動終了します（`-s` のパスを省略すると `screenshots/screenshot_001.png` へ自動連番保存されます）：
   ```bash
+  uk run game.rb -s --frames 60
+  # 明示パス指定も可能
   uk run game.rb --screenshot screenshots/check.png --frames 60
   ```
-  コードを変更した後はこのコマンドでクラッシュがないか・描画が意図通りかを自律的に確認してください。
+  また、スプライト・サウンド・タイルマップ単体をヘッドレス検証・画像出力する場合は、**必ず `-s`（自動連番またはパス指定）、`--wav`、`--no-play`、または `--check-only` を付与してください**（これらのフラグを省略すると人間向けの対話ライブプレビューウィンドウが起動して待機します）：
+  ```bash
+  uk spr game.rb -s                # screenshots/game_sprites_001.png に連番出力して即終了
+  uk spr game.rb :hero -s          # 単体スプライトを連番 PNG 出力
+  uk map game.rb -s                # screenshots/game_map_001.png に連番出力して即終了
+  uk sfx game.rb --check-only -q   # 全 @SFX / @MUSIC の無音・音割れ・曲長ズレ検証のみ実行
+  uk sfx game.rb :bgm --wav        # screenshots/game_bgm_001.wav に WAV 連番出力
+  ```
+  コードを変更した後はこれらのコマンドでクラッシュがないか・描画やアセットが意図通りかを自律的に確認してください。
 * **リソース分離・結合・配布ビルド**:
   ```bash
   uk unpack game.rb        # __END__ リソースを .spr / .map / .sfx に分離

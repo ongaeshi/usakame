@@ -8071,7 +8071,6 @@ fn register_engine_api(
     register_array_extensions(vm);
     register_rand_extension(vm);
     register_reflection_extensions(vm);
-    register_sub_game_api(vm, headless);
     register_surface_api(
         vm,
         surfaces.clone(),
@@ -13288,7 +13287,7 @@ impl GameRuntime {
 }
 
 // ==========================================
-// Sub-Game Runtime (for Viewer live play)
+// カメラ・クリップボード・LLM ヘルパ
 // ==========================================
 
 pub fn copy_camera(cam: &Camera2D) -> Camera2D {
@@ -13302,32 +13301,7 @@ pub fn copy_camera(cam: &Camera2D) -> Camera2D {
     }
 }
 
-pub struct SubGameRuntime {
-    pub script_path: PathBuf,
-    pub runtime: GameRuntime,
-    pub screen: Option<(RenderTarget, Camera2D)>,
-    pub audio_preloaded: bool,
-}
-
-pub struct SubGameManager {
-    pub active_game: Option<SubGameRuntime>,
-    pub last_error: Option<String>,
-    pub headless: bool,
-}
-
-impl SubGameManager {
-    pub const fn new() -> Self {
-        Self {
-            active_game: None,
-            last_error: None,
-            headless: false,
-        }
-    }
-}
-
 thread_local! {
-    static SUB_GAME_MGR: RefCell<SubGameManager> = RefCell::new(SubGameManager::new());
-    static CURRENT_VIRTUAL_CAMERA: RefCell<Option<Camera2D>> = RefCell::new(None);
     static CLIPBOARD_BUFFER: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
@@ -13355,377 +13329,6 @@ fn make_symbol_hash(pairs: Vec<(&str, Rc<RObject>)>) -> Rc<RObject> {
         }
     }
     Rc::new(RObject::hash(hash))
-}
-
-pub async fn process_sub_game_audio() {
-    let sub_to_preload = SUB_GAME_MGR.with(|mgr_cell| {
-        let mut mgr = mgr_cell.borrow_mut();
-        if let Some(ref mut sub) = mgr.active_game {
-            if !sub.audio_preloaded && !sub.runtime.headless {
-                sub.audio_preloaded = true;
-                return Some(sub.runtime.sound_bank.clone());
-            }
-        }
-        None
-    });
-    if let Some(bank) = sub_to_preload {
-        bank.borrow_mut().preload_all().await;
-    }
-
-    let sub_to_process = SUB_GAME_MGR.with(|mgr_cell| {
-        let mgr = mgr_cell.borrow();
-        mgr.active_game.as_ref().and_then(|sub| {
-            if sub.runtime.headless {
-                None
-            } else {
-                Some(sub.runtime.sound_bank.clone())
-            }
-        })
-    });
-    if let Some(bank) = sub_to_process {
-        bank.borrow_mut().process_audio().await;
-    }
-}
-
-fn format_val_for_inspector(obj: &RObject) -> String {
-    match &obj.value {
-        RValue::Integer(i) => i.to_string(),
-        RValue::Float(f) => {
-            if f.fract() == 0.0 {
-                format!("{:.1}", f)
-            } else {
-                format!("{:.2}", f)
-            }
-        }
-        RValue::Bool(b) => b.to_string(),
-        RValue::Nil => "nil".to_string(),
-        RValue::Symbol(s) => format!(":{}", s.name),
-        RValue::String(s, _) => {
-            let bytes = s.borrow();
-            let str_val = String::from_utf8_lossy(&bytes);
-            if str_val.len() > 16 {
-                format!("\"{}...\"", &str_val[..13])
-            } else {
-                format!("\"{}\"", str_val)
-            }
-        }
-        RValue::Array(arr) => {
-            let len = arr.borrow().len();
-            format!("[{} items]", len)
-        }
-        RValue::Hash(h) => {
-            let len = h.borrow().len();
-            format!("{{{} keys}}", len)
-        }
-        RValue::Instance(inst) => {
-            let class_name = &inst.class.module.sym_id.name;
-            format!("#<{}>", class_name)
-        }
-        _ => "#<Object>".to_string(),
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn sub_game_load_internal(script_path: &Path, _headless: bool) -> Result<bool, mrubyedge::Error> {
-    SUB_GAME_MGR.with(|mgr_cell| {
-        let mut mgr = mgr_cell.borrow_mut();
-        mgr.active_game = None;
-        mgr.last_error = Some(format!(
-            "sub_game_load({}) is not supported in WASM",
-            script_path.display()
-        ));
-    });
-    Ok(false)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn sub_game_load_internal(script_path: &Path, headless: bool) -> Result<bool, mrubyedge::Error> {
-    if !script_path.exists() {
-        SUB_GAME_MGR.with(|mgr_cell| {
-            let mut mgr = mgr_cell.borrow_mut();
-            mgr.active_game = None;
-            mgr.last_error = Some(format!("File not found: {}", script_path.display()));
-        });
-        return Ok(false);
-    }
-
-    match cli::compile_ruby_script_file(script_path) {
-        Ok((source, tail, mrb)) => {
-            let parsed_config = parse_config_from_source(&source);
-            match GameRuntime::new_with_args(&tail, &mrb, headless, &[]) {
-                Ok(rt) => {
-                    if parsed_config != AppConfig::default() {
-                        let mut cfg = rt.config.borrow_mut();
-                        *cfg = parsed_config;
-                        rt.draw_state.borrow_mut().screen_w = cfg.screen_width as i32;
-                        rt.draw_state.borrow_mut().screen_h = cfg.screen_height as i32;
-                    }
-                    let (w, h) = {
-                        let cfg = rt.config.borrow();
-                        (cfg.screen_width, cfg.screen_height)
-                    };
-                    let screen = if headless {
-                        None
-                    } else {
-                        Some(create_virtual_screen(w, h))
-                    };
-                    let sub = SubGameRuntime {
-                        script_path: script_path.to_path_buf(),
-                        runtime: rt,
-                        screen,
-                        audio_preloaded: false,
-                    };
-                    SUB_GAME_MGR.with(|mgr_cell| {
-                        let mut mgr = mgr_cell.borrow_mut();
-                        mgr.active_game = Some(sub);
-                        mgr.last_error = None;
-                    });
-                    Ok(true)
-                }
-                Err(e) => {
-                    SUB_GAME_MGR.with(|mgr_cell| {
-                        let mut mgr = mgr_cell.borrow_mut();
-                        mgr.active_game = None;
-                        mgr.last_error = Some(e.full_message.clone());
-                    });
-                    Ok(false)
-                }
-            }
-        }
-        Err(e) => {
-            SUB_GAME_MGR.with(|mgr_cell| {
-                let mut mgr = mgr_cell.borrow_mut();
-                mgr.active_game = None;
-                mgr.last_error = Some(e.clone());
-            });
-            Ok(false)
-        }
-    }
-}
-
-fn mrb_sub_game_load(_vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, mrubyedge::Error> {
-    let path_str = match args.first() {
-        Some(arg) => match &arg.value {
-            RValue::String(s, _) => String::from_utf8_lossy(&s.borrow()).to_string(),
-            RValue::Symbol(sym) => sym.name.clone(),
-            _ => return Ok(Rc::new(RObject::boolean(false))),
-        },
-        None => return Ok(Rc::new(RObject::boolean(false))),
-    };
-    let headless = SUB_GAME_MGR.with(|mgr_cell| mgr_cell.borrow().headless);
-    let ok = sub_game_load_internal(Path::new(&path_str), headless)?;
-    Ok(Rc::new(RObject::boolean(ok)))
-}
-
-fn mrb_sub_game_running(_vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, mrubyedge::Error> {
-    let running = SUB_GAME_MGR.with(|mgr_cell| {
-        let mgr = mgr_cell.borrow();
-        mgr.active_game.is_some() && mgr.last_error.is_none()
-    });
-    Ok(Rc::new(RObject::boolean(running)))
-}
-
-fn mrb_sub_game_error(_vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, mrubyedge::Error> {
-    let err_opt = SUB_GAME_MGR.with(|mgr_cell| {
-        let mgr = mgr_cell.borrow();
-        mgr.last_error.clone()
-    });
-    if let Some(err) = err_opt {
-        Ok(Rc::new(RObject::string(err)))
-    } else {
-        Ok(Rc::new(RObject::nil()))
-    }
-}
-
-fn mrb_sub_game_update(_vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, mrubyedge::Error> {
-    let ok = SUB_GAME_MGR.with(|mgr_cell| {
-        let mut mgr = mgr_cell.borrow_mut();
-        if mgr.last_error.is_some() {
-            return false;
-        }
-        if let Some(ref mut sub) = mgr.active_game {
-            if sub.runtime.is_restart_requested() {
-                let path = sub.script_path.clone();
-                let headless = mgr.headless;
-                drop(mgr);
-                return sub_game_load_internal(&path, headless).unwrap_or(false);
-            }
-            if let Err(err) = sub.runtime.call_update_result() {
-                mgr.last_error = Some(err.full_message);
-                return false;
-            }
-            true
-        } else {
-            false
-        }
-    });
-    Ok(Rc::new(RObject::boolean(ok)))
-}
-
-fn mrb_sub_game_draw(_vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, mrubyedge::Error> {
-    let x = arg_i32(args, 0, 0);
-    let y = arg_i32(args, 1, 0);
-    let w = arg_i32(args, 2, 256);
-    let h = arg_i32(args, 3, 256);
-    let ok = SUB_GAME_MGR.with(|mgr_cell| {
-        let mut mgr = mgr_cell.borrow_mut();
-        if mgr.last_error.is_some() {
-            return false;
-        }
-        if let Some(ref mut sub) = mgr.active_game {
-            if sub.runtime.headless {
-                return true;
-            }
-            if let Some((ref rt, ref cam)) = sub.screen {
-                set_camera(cam);
-                sub.runtime.set_screen_camera(Some(copy_camera(cam)));
-                if let Err(err) = sub.runtime.call_draw_result() {
-                    mgr.last_error = Some(err.full_message);
-                    if let Some(parent_cam) = CURRENT_VIRTUAL_CAMERA.with(|c| c.borrow().as_ref().map(copy_camera)) {
-                        set_camera(&parent_cam);
-                    }
-                    return false;
-                }
-                if let Some(parent_cam) = CURRENT_VIRTUAL_CAMERA.with(|c| c.borrow().as_ref().map(copy_camera)) {
-                    set_camera(&parent_cam);
-                }
-                draw_texture_ex(
-                    &rt.texture,
-                    x as f32,
-                    y as f32,
-                    WHITE,
-                    DrawTextureParams {
-                        dest_size: Some(vec2(w as f32, h as f32)),
-                        flip_y: true,
-                        ..Default::default()
-                    },
-                );
-            }
-            true
-        } else {
-            false
-        }
-    });
-    Ok(Rc::new(RObject::boolean(ok)))
-}
-
-fn mrb_sub_game_restart(_vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, mrubyedge::Error> {
-    let (path_opt, headless) = SUB_GAME_MGR.with(|mgr_cell| {
-        let mgr = mgr_cell.borrow();
-        (mgr.active_game.as_ref().map(|s| s.script_path.clone()), mgr.headless)
-    });
-    if let Some(path) = path_opt {
-        let ok = sub_game_load_internal(&path, headless)?;
-        Ok(Rc::new(RObject::boolean(ok)))
-    } else {
-        Ok(Rc::new(RObject::boolean(false)))
-    }
-}
-
-fn mrb_sub_game_globals(_vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, mrubyedge::Error> {
-    let entries = SUB_GAME_MGR.with(|mgr_cell| {
-        let mgr = mgr_cell.borrow();
-        if let Some(ref sub) = mgr.active_game {
-            let mut list: Vec<(String, String)> = Vec::new();
-            for (k, v) in sub.runtime.vm.globals.iter() {
-                if k.starts_with('$') && !k.starts_with("$__") && k != "$:" && k != "$\"" && k != "$LOAD_PATH" {
-                    let val_str = format_val_for_inspector(v);
-                    list.push((k.clone(), val_str));
-                }
-            }
-            list.sort_by(|a, b| a.0.cmp(&b.0));
-            list
-        } else {
-            Vec::new()
-        }
-    });
-
-    let arr: Vec<Rc<RObject>> = entries
-        .into_iter()
-        .map(|(k, v)| {
-            Rc::new(RObject::array(vec![
-                Rc::new(RObject::string(k)),
-                Rc::new(RObject::string(v)),
-            ]))
-        })
-        .collect();
-    Ok(Rc::new(RObject::array(arr)))
-}
-
-fn mrb_sub_game_ivars(_vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, mrubyedge::Error> {
-    let entries = SUB_GAME_MGR.with(|mgr_cell| {
-        let mgr = mgr_cell.borrow();
-        if let Some(ref sub) = mgr.active_game {
-            let mut list: Vec<(String, String)> = Vec::new();
-            if let Some(ref scene) = sub.runtime.current_scene {
-                let ivars = scene.ivar.borrow();
-                for k in ivars.keys() {
-                    if let Some(v) = ivars.get(k) {
-                        let name = if k.starts_with('@') {
-                            k.to_string()
-                        } else {
-                            format!("@{}", k)
-                        };
-                        let val_str = format_val_for_inspector(v);
-                        list.push((name, val_str));
-                    }
-                }
-            }
-            list.sort_by(|a, b| a.0.cmp(&b.0));
-            list
-        } else {
-            Vec::new()
-        }
-    });
-
-    let arr: Vec<Rc<RObject>> = entries
-        .into_iter()
-        .map(|(k, v)| {
-            Rc::new(RObject::array(vec![
-                Rc::new(RObject::string(k)),
-                Rc::new(RObject::string(v)),
-            ]))
-        })
-        .collect();
-    Ok(Rc::new(RObject::array(arr)))
-}
-
-fn mrb_sub_game_info(_vm: &mut VM, _args: &[Rc<RObject>]) -> Result<Rc<RObject>, mrubyedge::Error> {
-    let info_opt = SUB_GAME_MGR.with(|mgr_cell| {
-        let mgr = mgr_cell.borrow();
-        mgr.active_game.as_ref().map(|sub| {
-            let cfg = sub.runtime.config.borrow();
-            (cfg.screen_width as i64, cfg.screen_height as i64, cfg.title.clone())
-        })
-    });
-
-    if let Some((w, h, title)) = info_opt {
-        let arr = vec![
-            Rc::new(RObject::integer(w)),
-            Rc::new(RObject::integer(h)),
-            Rc::new(RObject::string(title)),
-        ];
-        Ok(Rc::new(RObject::array(arr)))
-    } else {
-        Ok(Rc::new(RObject::nil()))
-    }
-}
-
-fn register_sub_game_api(vm: &mut VM, headless: bool) {
-    SUB_GAME_MGR.with(|mgr_cell| {
-        mgr_cell.borrow_mut().headless = headless;
-    });
-    let obj_class = vm.object_class.clone();
-    mrb_define_cmethod(vm, obj_class.clone(), "sub_game_load", Box::new(mrb_sub_game_load));
-    mrb_define_cmethod(vm, obj_class.clone(), "sub_game_running", Box::new(mrb_sub_game_running));
-    mrb_define_cmethod(vm, obj_class.clone(), "sub_game_running?", Box::new(mrb_sub_game_running));
-    mrb_define_cmethod(vm, obj_class.clone(), "sub_game_error", Box::new(mrb_sub_game_error));
-    mrb_define_cmethod(vm, obj_class.clone(), "sub_game_update", Box::new(mrb_sub_game_update));
-    mrb_define_cmethod(vm, obj_class.clone(), "sub_game_draw", Box::new(mrb_sub_game_draw));
-    mrb_define_cmethod(vm, obj_class.clone(), "sub_game_restart", Box::new(mrb_sub_game_restart));
-    mrb_define_cmethod(vm, obj_class.clone(), "sub_game_globals", Box::new(mrb_sub_game_globals));
-    mrb_define_cmethod(vm, obj_class.clone(), "sub_game_ivars", Box::new(mrb_sub_game_ivars));
-    mrb_define_cmethod(vm, obj_class, "sub_game_info", Box::new(mrb_sub_game_info));
 }
 
 // ==========================================
@@ -13912,41 +13515,22 @@ pub fn save_screenshot_from_render_target(
     let height = image.height as usize;
     let (png_bytes, out_w, out_h) = encode_screenshot_png(&image.bytes, width, height, scale)?;
 
-    let filepath = if let Some(p) = custom_path {
-        if let Some(parent) = p.parent() {
-            if !parent.as_os_str().is_empty() && !parent.exists() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create screenshot dir: {}", e))?;
-            }
-        }
-        p.to_string_lossy().into_owned()
-    } else {
-        let dir = std::path::Path::new("screenshots");
-        if !dir.exists() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("Failed to create screenshots dir: {}", e))?;
-        }
+    let resolved_path = preview::resolve_output_path(
+        custom_path,
+        std::path::Path::new("screenshots"),
+        "screenshot",
+        "png",
+    );
+    if let Some(parent) = resolved_path.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.exists()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create screenshot dir: {}", e))?;
+    }
+    let filepath = resolved_path.to_string_lossy().into_owned();
 
-        let mut filepath = String::new();
-        for i in 1..=9999 {
-            let candidate = format!("screenshots/screenshot_{:03}.png", i);
-            if !std::path::Path::new(&candidate).exists() {
-                filepath = candidate;
-                break;
-            }
-        }
-        if filepath.is_empty() {
-            filepath = format!(
-                "screenshots/screenshot_{}.png",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis()
-            );
-        }
-        filepath
-    };
-
-    std::fs::write(&filepath, png_bytes)
+    std::fs::write(&resolved_path, png_bytes)
         .map_err(|e| format!("Failed to write screenshot file: {}", e))?;
 
     Ok((filepath, out_w, out_h))
@@ -14331,42 +13915,22 @@ pub fn save_gif_from_recorder(
     let (gif_bytes, out_w, out_h, num_frames) =
         encode_gif_frames(&frame_vec, recorder.width, recorder.height, scale)?;
 
-    let filepath = if let Some(p) = custom_path {
-        if let Some(parent) = p.parent() {
-            if !parent.as_os_str().is_empty() && !parent.exists() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create GIF output dir: {}", e))?;
-            }
-        }
-        p.to_string_lossy().into_owned()
-    } else {
-        let dir = std::path::Path::new("screenshots");
-        if !dir.exists() {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| format!("Failed to create screenshots dir: {}", e))?;
-        }
+    let resolved_path = preview::resolve_output_path(
+        custom_path,
+        std::path::Path::new("screenshots"),
+        "screenshot",
+        "gif",
+    );
+    if let Some(parent) = resolved_path.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.exists()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create GIF output dir: {}", e))?;
+    }
+    let filepath = resolved_path.to_string_lossy().into_owned();
 
-        let mut filepath = String::new();
-        for i in 1..=9999 {
-            let candidate = format!("screenshots/screenshot_{:03}.gif", i);
-            if !std::path::Path::new(&candidate).exists() {
-                filepath = candidate;
-                break;
-            }
-        }
-        if filepath.is_empty() {
-            filepath = format!(
-                "screenshots/screenshot_{}.gif",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis()
-            );
-        }
-        filepath
-    };
-
-    std::fs::write(&filepath, gif_bytes)
+    std::fs::write(&resolved_path, gif_bytes)
         .map_err(|e| format!("Failed to write GIF file: {}", e))?;
 
     recorder.manual_recording = false;
@@ -14377,6 +13941,7 @@ pub fn save_gif_from_recorder(
 // ネイティブ環境エントリポイント (`uk` CLI)
 // ==========================================
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
 async fn run_native_with_hot_reload(
     script_path: std::path::PathBuf,
     script_args: Vec<String>,
@@ -14384,7 +13949,8 @@ async fn run_native_with_hot_reload(
     initial_tail: String,
     initial_mrb: Vec<u8>,
     initial_error: Option<ScriptError>,
-    screenshot_path: Option<std::path::PathBuf>,
+    screenshot_output: Option<cli::OutputTarget>,
+    screenshot_gif: bool,
     screenshot_frames: u32,
     start_frame: u32,
     gacha: bool,
@@ -14422,15 +13988,7 @@ async fn run_native_with_hot_reload(
         rt.preload_audio().await;
     }
 
-    let is_auto_gif = screenshot_path
-        .as_ref()
-        .map(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .map(|s| s.eq_ignore_ascii_case("gif"))
-                .unwrap_or(false)
-        })
-        .unwrap_or(false);
+    let is_auto_gif = screenshot_output.is_some() && screenshot_gif;
     let max_gif_frames = if is_auto_gif {
         ((screenshot_frames as usize) / (GIF_CAPTURE_INTERVAL as usize) + 2)
             .max(DEFAULT_GIF_MAX_FRAMES)
@@ -14679,9 +14237,7 @@ async fn run_native_with_hot_reload(
                 error_overlay_frames = ERROR_OVERLAY_DURATION_FRAMES;
             }
             rt.process_audio().await;
-            process_sub_game_audio().await;
 
-            CURRENT_VIRTUAL_CAMERA.with(|c| *c.borrow_mut() = Some(copy_camera(&virtual_camera)));
             set_camera(&virtual_camera);
             rt.set_screen_camera(Some(copy_camera(&virtual_camera)));
             if let Err(err) = rt.call_draw_result() {
@@ -14716,7 +14272,7 @@ async fn run_native_with_hot_reload(
                 gif_recorder.push_render_target_frame(&render_target);
             }
 
-            if let Some(ref auto_path) = screenshot_path {
+            if let Some(ref auto_target) = screenshot_output {
                 if frame_count >= end_frame_u64 {
                     let scale = rt
                         .config
@@ -14724,11 +14280,12 @@ async fn run_native_with_hot_reload(
                         .window_scale
                         .round()
                         .max(1.0) as usize;
+                    let explicit_path = auto_target.as_explicit_path();
                     if is_auto_gif {
                         if gif_recorder.is_empty() {
                             gif_recorder.push_render_target_frame(&render_target);
                         }
-                        match save_gif_from_recorder(&mut gif_recorder, scale, Some(auto_path)) {
+                        match save_gif_from_recorder(&mut gif_recorder, scale, explicit_path) {
                             Ok((path, out_w, out_h, num_frames, secs)) => {
                                 println!(
                                     "[gif] Auto saved to {} ({}x{}, {}x, {} frames / {:.1}s) at frame {}",
@@ -14745,7 +14302,7 @@ async fn run_native_with_hot_reload(
                         match save_screenshot_from_render_target(
                             &render_target,
                             scale,
-                            Some(auto_path),
+                            explicit_path,
                         ) {
                             Ok((path, out_w, out_h)) => {
                                 println!(
@@ -14886,9 +14443,7 @@ async fn run_embedded_game_with_args(
 
         runtime.call_update();
         runtime.process_audio().await;
-        process_sub_game_audio().await;
 
-        CURRENT_VIRTUAL_CAMERA.with(|c| *c.borrow_mut() = Some(copy_camera(&virtual_camera)));
         set_camera(&virtual_camera);
         runtime.set_screen_camera(Some(copy_camera(&virtual_camera)));
         runtime.call_draw();
@@ -15218,33 +14773,6 @@ fn main() {
                 run_embedded_game_with_args(tail_data, mrb_bytes, args),
             );
         }
-        cli::CliAction::Viewer {
-            target_path,
-            script_args,
-        } => {
-            let disk_viewer_src = std::fs::read_to_string("examples/viewer.rb").ok();
-            let viewer_src = disk_viewer_src.as_deref().unwrap_or(cli::EMBEDDED_VIEWER);
-            let (tail_data, mrb_bytes) =
-                match cli::compile_ruby_script_str_with_filename(viewer_src, Some("viewer.rb")) {
-                    Ok(res) => res,
-                    Err(err) => {
-                        eprintln!("Failed to compile built-in viewer: {}", err);
-                        std::process::exit(1);
-                    }
-                };
-            let parsed_cfg = parse_config_from_source(viewer_src);
-            let title = format!("{} - {}", parsed_cfg.title, target_path.display());
-            let mut args = vec![target_path.to_string_lossy().to_string()];
-            args.extend(script_args);
-            macroquad::Window::from_config(
-                window_conf_with_title_and_size(
-                    &title,
-                    parsed_cfg.window_width(),
-                    parsed_cfg.window_height(),
-                ),
-                run_embedded_game_with_args(tail_data, mrb_bytes, args),
-            );
-        }
         cli::CliAction::Check {
             script_path,
             frames,
@@ -15270,66 +14798,111 @@ fn main() {
                 }
             }
         }
-        cli::CliAction::PreviewSpr {
-            script_path,
-            target,
-            output_path,
-            scale,
-            check_only,
-            quiet,
-        } => {
-            if let Err(err) = preview::cmd_preview_spr(
-                &script_path,
-                target.as_deref(),
-                output_path.as_deref(),
+        act @ cli::CliAction::PreviewSpr { .. } => {
+            let live = act.is_live_preview();
+            if let cli::CliAction::PreviewSpr {
+                script_path,
+                target,
+                output,
                 scale,
                 check_only,
                 quiet,
-            ) {
-                eprintln!("Error: {}", err);
-                std::process::exit(1);
+            } = act
+            {
+                if live {
+                    let title = match &target {
+                        Some(t) => format!("Usakame Sprite Preview - {} ({})", script_path.display(), t),
+                        None => format!("Usakame Sprite Preview - {}", script_path.display()),
+                    };
+                    macroquad::Window::from_config(
+                        window_conf_with_title_and_size(&title, 960, 640),
+                        preview::run_live_preview_spr(script_path, target, scale),
+                    );
+                } else if let Err(err) = preview::cmd_preview_spr(
+                    &script_path,
+                    target.as_deref(),
+                    output.as_ref().and_then(|o| o.as_explicit_path()),
+                    scale,
+                    check_only,
+                    quiet,
+                ) {
+                    eprintln!("Error: {}", err);
+                    std::process::exit(1);
+                }
             }
         }
-        cli::CliAction::PreviewSfx {
-            script_path,
-            target,
-            output_path,
-            play,
-            watch,
-            check_only,
-            quiet,
-        } => {
-            if let Err(err) = preview::cmd_preview_sfx(
-                script_path.as_deref(),
-                target.as_deref(),
-                output_path.as_deref(),
+        act @ cli::CliAction::PreviewSfx { .. } => {
+            let live = act.is_live_preview();
+            if let cli::CliAction::PreviewSfx {
+                script_path,
+                target,
+                output,
+                wav_output,
                 play,
                 watch,
                 check_only,
                 quiet,
-            ) {
-                eprintln!("Error: {}", err);
-                std::process::exit(1);
+            } = act
+            {
+                if live {
+                    let src_label = script_path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "game.rb".to_string());
+                    let title = match &target {
+                        Some(t) => format!("Usakame Sound Preview - {} ({})", src_label, t),
+                        None => format!("Usakame Sound Preview - {}", src_label),
+                    };
+                    macroquad::Window::from_config(
+                        window_conf_with_title_and_size(&title, 960, 640),
+                        preview::run_live_preview_sfx(script_path, target),
+                    );
+                } else if let Err(err) = preview::cmd_preview_sfx_full(
+                    script_path.as_deref(),
+                    target.as_deref(),
+                    output.as_ref(),
+                    wav_output.as_ref(),
+                    play,
+                    watch,
+                    check_only,
+                    quiet,
+                ) {
+                    eprintln!("Error: {}", err);
+                    std::process::exit(1);
+                }
             }
         }
-        cli::CliAction::PreviewMap {
-            script_path,
-            target,
-            output_path,
-            scale,
-            check_only,
-            quiet,
-        } => {
-            if let Err(err) = preview::cmd_preview_map(
-                &script_path,
-                target.as_deref(),
-                output_path.as_deref(),
+        act @ cli::CliAction::PreviewMap { .. } => {
+            let live = act.is_live_preview();
+            if let cli::CliAction::PreviewMap {
+                script_path,
+                target,
+                output,
                 scale,
                 check_only,
                 quiet,
-            ) {
-                eprintln!("Error: {}", err);
-                std::process::exit(1);
+            } = act
+            {
+                if live {
+                    let title = match &target {
+                        Some(t) => format!("Usakame Map Preview - {} ({})", script_path.display(), t),
+                        None => format!("Usakame Map Preview - {}", script_path.display()),
+                    };
+                    macroquad::Window::from_config(
+                        window_conf_with_title_and_size(&title, 960, 640),
+                        preview::run_live_preview_map(script_path, target, scale),
+                    );
+                } else if let Err(err) = preview::cmd_preview_map(
+                    &script_path,
+                    target.as_deref(),
+                    output.as_ref().and_then(|o| o.as_explicit_path()),
+                    scale,
+                    check_only,
+                    quiet,
+                ) {
+                    eprintln!("Error: {}", err);
+                    std::process::exit(1);
+                }
             }
         }
         cli::CliAction::Build {
@@ -15411,6 +14984,7 @@ fn main() {
                     mrb_bytes,
                     initial_error,
                     None,
+                    false,
                     10,
                     1,
                     false,
@@ -15420,7 +14994,8 @@ fn main() {
         cli::CliAction::Run {
             script_path,
             script_args,
-            screenshot_path,
+            screenshot_output,
+            screenshot_gif,
             screenshot_frames,
             start_frame,
             gacha,
@@ -15453,7 +15028,8 @@ fn main() {
                     tail_data,
                     mrb_bytes,
                     initial_error,
-                    screenshot_path,
+                    screenshot_output,
+                    screenshot_gif,
                     screenshot_frames,
                     start_frame,
                     gacha,
@@ -15666,9 +15242,7 @@ async fn main() {
                 error_overlay_frames = ERROR_OVERLAY_DURATION_FRAMES;
             }
             rt.process_audio().await;
-            process_sub_game_audio().await;
 
-            CURRENT_VIRTUAL_CAMERA.with(|c| *c.borrow_mut() = Some(copy_camera(&virtual_camera)));
             set_camera(&virtual_camera);
             rt.set_screen_camera(Some(copy_camera(&virtual_camera)));
             if let Err(err) = rt.call_draw_result() {

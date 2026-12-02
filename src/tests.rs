@@ -513,7 +513,8 @@ fn test_cli_arg_parsing() {
         cli::CliAction::Run {
             script_path: std::path::PathBuf::from("game.rb"),
             script_args: Vec::new(),
-            screenshot_path: None,
+            screenshot_output: None,
+            screenshot_gif: false,
             screenshot_frames: 10,
             start_frame: 1,
             gacha: false,
@@ -526,7 +527,8 @@ fn test_cli_arg_parsing() {
         cli::CliAction::Run {
             script_path: std::path::PathBuf::from("editor.rb"),
             script_args: vec!["target.spr".to_string()],
-            screenshot_path: None,
+            screenshot_output: None,
+            screenshot_gif: false,
             screenshot_frames: 10,
             start_frame: 1,
             gacha: false,
@@ -543,8 +545,40 @@ fn test_cli_arg_parsing() {
         cli::CliAction::Run {
             script_path: std::path::PathBuf::from("editor.rb"),
             script_args: vec!["target.spr".to_string()],
-            screenshot_path: Some(std::path::PathBuf::from("out.png")),
+            screenshot_output: Some(cli::OutputTarget::Path(std::path::PathBuf::from("out.png"))),
+            screenshot_gif: false,
             screenshot_frames: 5,
+            start_frame: 1,
+            gacha: false,
+        }
+    );
+
+    // -s / --gif パス省略（自動連番）およびソース誤上書き防止 (`uk run -s game.rb`)
+    let run_omitted_png =
+        cli::parse_cli_args(["uk", "run", "-s", "game.rb"].map(String::from)).unwrap();
+    assert_eq!(
+        run_omitted_png,
+        cli::CliAction::Run {
+            script_path: std::path::PathBuf::from("game.rb"),
+            script_args: Vec::new(),
+            screenshot_output: Some(cli::OutputTarget::Auto),
+            screenshot_gif: false,
+            screenshot_frames: 10,
+            start_frame: 1,
+            gacha: false,
+        }
+    );
+
+    let run_omitted_gif =
+        cli::parse_cli_args(["uk", "run", "game.rb", "--gif"].map(String::from)).unwrap();
+    assert_eq!(
+        run_omitted_gif,
+        cli::CliAction::Run {
+            script_path: std::path::PathBuf::from("game.rb"),
+            script_args: Vec::new(),
+            screenshot_output: Some(cli::OutputTarget::Auto),
+            screenshot_gif: true,
+            screenshot_frames: 180,
             start_frame: 1,
             gacha: false,
         }
@@ -560,7 +594,8 @@ fn test_cli_arg_parsing() {
         cli::CliAction::Run {
             script_path: std::path::PathBuf::from("game.rb"),
             script_args: Vec::new(),
-            screenshot_path: Some(std::path::PathBuf::from("demo.gif")),
+            screenshot_output: Some(cli::OutputTarget::Path(std::path::PathBuf::from("demo.gif"))),
+            screenshot_gif: true,
             screenshot_frames: 180,
             start_frame: 1,
             gacha: false,
@@ -589,7 +624,8 @@ fn test_cli_arg_parsing() {
         cli::CliAction::Run {
             script_path: std::path::PathBuf::from("game.rb"),
             script_args: Vec::new(),
-            screenshot_path: Some(std::path::PathBuf::from("play.gif")),
+            screenshot_output: Some(cli::OutputTarget::Path(std::path::PathBuf::from("play.gif"))),
+            screenshot_gif: true,
             screenshot_frames: 300,
             start_frame: 60,
             gacha: true,
@@ -4202,23 +4238,11 @@ fn test_cli_parse_new_edit_examples_and_run_with_edit() {
         }
     );
 
-    // 8. uk viewer [script.rb] [--tab=N]
-    let act_viewer_default = cli::parse_cli_args(["uk", "viewer"].map(String::from)).unwrap();
-    assert_eq!(
-        act_viewer_default,
-        cli::CliAction::Viewer {
-            target_path: std::path::PathBuf::from("game.rb"),
-            script_args: Vec::new(),
-        }
-    );
-    let act_viewer_target = cli::parse_cli_args(["uk", "viewer", "custom.rb", "-t", "3"].map(String::from)).unwrap();
-    assert_eq!(
-        act_viewer_target,
-        cli::CliAction::Viewer {
-            target_path: std::path::PathBuf::from("custom.rb"),
-            script_args: vec!["--tab=3".to_string()],
-        }
-    );
+    // 8. uk viewer / uk view は廃止されエラーになること、代わりに uk preview <kind> がライブモードになること
+    assert!(cli::parse_cli_args(["uk", "viewer"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "view", "game.rb"].map(String::from)).is_err());
+    let live_spr = cli::parse_cli_args(["uk", "preview", "spr"].map(String::from)).unwrap();
+    assert!(live_spr.is_live_preview());
 }
 
 #[test]
@@ -5763,84 +5787,6 @@ fn test_cmd_generate_filename_from_prompt_and_non_overwriting() {
 
 
 #[test]
-fn test_sub_game_runtime_execution_and_reflection() {
-    let temp_dir = std::env::temp_dir().join(format!("uk_sub_game_test_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&temp_dir);
-    let target_file = temp_dir.join("mini_game.rb");
-
-    let code = r#"
-$score = 100
-class TargetScene
-  def initialize
-    @player_x = 20
-    @player_y = 30
-  end
-  def update
-    @player_x += 1
-  end
-  def draw
-    cls(0)
-    rect(10, 10, 16, 16, 7)
-  end
-end
-run TargetScene.new
-"#;
-    std::fs::write(&target_file, code).unwrap();
-
-    let host_code = format!(
-        r#"
-path = "{}"
-ok = sub_game_load(path)
-raise "sub_game_load failed" unless ok
-raise "sub_game_running failed" unless sub_game_running?
-raise "sub_game_error not nil" if sub_game_error != nil
-
-g_pairs = sub_game_globals
-$has_score = false
-gi = 0
-while gi < g_pairs.size
-  if g_pairs[gi][0] == "$score" && g_pairs[gi][1] == "100"
-    $has_score = true
-  end
-  gi += 1
-end
-raise "score global missing" unless $has_score
-
-sub_game_update
-i_pairs = sub_game_ivars
-$has_px21 = false
-ii = 0
-while ii < i_pairs.size
-  if i_pairs[ii][0] == "@player_x" && i_pairs[ii][1] == "21"
-    $has_px21 = true
-  end
-  ii += 1
-end
-raise "player_x should be 21 after first update" unless $has_px21
-
-sub_game_update
-i_pairs2 = sub_game_ivars
-$has_px22 = false
-ii = 0
-while ii < i_pairs2.size
-  if i_pairs2[ii][0] == "@player_x" && i_pairs2[ii][1] == "22"
-    $has_px22 = true
-  end
-  ii += 1
-end
-raise "player_x should be 22 after second update" unless $has_px22
-"#,
-        target_file.display().to_string().replace('\\', "/")
-    );
-
-    let (host_tail, host_mrb) = cli::compile_ruby_script_str(&host_code).unwrap();
-    let mut rt = GameRuntime::new_with_args(&host_tail, &host_mrb, true, &[]).unwrap();
-    rt.call_update();
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
-}
-
-#[test]
 fn test_clipboard_set_and_get() {
     let script = r#"
         ok1 = set_clipboard("hello usakame")
@@ -5855,45 +5801,6 @@ fn test_clipboard_set_and_get() {
     "#;
     let (tail, mrb) = cli::compile_ruby_script_str(script).unwrap();
     let mut rt = GameRuntime::new_with_args(&tail, &mrb, true, &[]).unwrap();
-    rt.call_update();
-}
-
-#[test]
-fn test_sprite_tweaker_and_clipboard_export() {
-    let script = r#"
-def update
-  sp = $viewer.current_sprite
-  raise "current_sprite is nil" unless sp
-
-  orig_col = get_bank_pixel(VIEWER_BANK, 0, 0)
-  $viewer.instance_variable_set(:@draw_col, 10)
-  $viewer.backup_sprite_pixels(sp)
-  set_bank_pixel(VIEWER_BANK, 0, 0, 10)
-  sp[:modified] = true
-
-  raise "pixel not updated" unless get_bank_pixel(VIEWER_BANK, 0, 0) == 10
-  raise "modified flag not set" unless sp[:modified]
-
-  # クリップボードコピーをテスト
-  $viewer.copy_sprite_definition_to_clipboard(sp)
-  clip_text = get_clipboard()
-  raise "clipboard should contain @SPRITE" unless clip_text.include?("@SPRITE")
-  raise "clipboard should contain modified color A" unless clip_text.include?("A")
-
-  # Revert をテスト
-  $viewer.revert_sprite_pixels(sp)
-  raise "pixel not reverted" unless get_bank_pixel(VIEWER_BANK, 0, 0) == orig_col
-  raise "modified flag should be false after revert" if sp[:modified]
-  $test_passed = true
-end
-"#;
-
-    let viewer_rb = std::fs::read_to_string("examples/viewer.rb").unwrap();
-    let (code, tail) = bundle::split_ruby_source_and_tail(&viewer_rb);
-    let full_script = format!("{}\n{}\n__END__\n{}", code, script, tail);
-
-    let (tail_parsed, mrb) = cli::compile_ruby_script_str(&full_script).unwrap();
-    let mut rt = GameRuntime::new_with_args(&tail_parsed, &mrb, true, &[]).unwrap();
     rt.call_update();
 }
 
@@ -7136,12 +7043,13 @@ fn test_cli_preview_spr_and_sfx_parsing() {
         ["uk", "preview", "spr", "game.rb", "-s", "out.png", "--scale", "6"].map(String::from),
     )
     .unwrap();
+    assert!(!act1.is_live_preview());
     assert_eq!(
         act1,
         cli::CliAction::PreviewSpr {
             script_path: std::path::PathBuf::from("game.rb"),
             target: None,
-            output_path: Some(std::path::PathBuf::from("out.png")),
+            output: Some(cli::OutputTarget::Path(std::path::PathBuf::from("out.png"))),
             scale: Some(6),
             check_only: false,
             quiet: false,
@@ -7152,42 +7060,56 @@ fn test_cli_preview_spr_and_sfx_parsing() {
         ["uk", "spr", "examples/demo.rb", ":golem", "-s", "tmp/golem.png"].map(String::from),
     )
     .unwrap();
+    assert!(!act2.is_live_preview());
     assert_eq!(
         act2,
         cli::CliAction::PreviewSpr {
             script_path: std::path::PathBuf::from("examples/demo.rb"),
             target: Some(":golem".to_string()),
-            output_path: Some(std::path::PathBuf::from("tmp/golem.png")),
+            output: Some(cli::OutputTarget::Path(std::path::PathBuf::from(
+                "tmp/golem.png"
+            ))),
             scale: None,
             check_only: false,
             quiet: false,
         }
     );
 
-    let act3 = cli::parse_cli_args(["uk", "spr", ":hero", "--check-only", "-q"].map(String::from)).unwrap();
+    let act3 =
+        cli::parse_cli_args(["uk", "spr", ":hero", "--check-only", "-q"].map(String::from))
+            .unwrap();
+    assert!(!act3.is_live_preview());
     assert_eq!(
         act3,
         cli::CliAction::PreviewSpr {
             script_path: std::path::PathBuf::from("game.rb"),
             target: Some(":hero".to_string()),
-            output_path: None,
+            output: None,
             scale: None,
             check_only: true,
             quiet: true,
         }
     );
 
+    let act_live_spr =
+        cli::parse_cli_args(["uk", "spr", ":hero"].map(String::from)).unwrap();
+    assert!(act_live_spr.is_live_preview());
+
     // 2. uk preview sfx / uk sfx
     let sfx1 = cli::parse_cli_args(
         ["uk", "preview", "sfx", "game.rb", ":explode", "-s", "tmp/sfx.png"].map(String::from),
     )
     .unwrap();
+    assert!(!sfx1.is_live_preview());
     assert_eq!(
         sfx1,
         cli::CliAction::PreviewSfx {
             script_path: Some(std::path::PathBuf::from("game.rb")),
             target: Some(":explode".to_string()),
-            output_path: Some(std::path::PathBuf::from("tmp/sfx.png")),
+            output: Some(cli::OutputTarget::Path(std::path::PathBuf::from(
+                "tmp/sfx.png"
+            ))),
+            wav_output: None,
             play: None,
             watch: false,
             check_only: false,
@@ -7199,12 +7121,14 @@ fn test_cli_preview_spr_and_sfx_parsing() {
         ["uk", "sfx", "wave:square freq:440->110 dur:0.2", "--no-play"].map(String::from),
     )
     .unwrap();
+    assert!(!sfx2.is_live_preview());
     assert_eq!(
         sfx2,
         cli::CliAction::PreviewSfx {
             script_path: None,
             target: Some("wave:square freq:440->110 dur:0.2".to_string()),
-            output_path: None,
+            output: None,
+            wav_output: None,
             play: Some(false),
             watch: false,
             check_only: false,
@@ -7213,12 +7137,14 @@ fn test_cli_preview_spr_and_sfx_parsing() {
     );
 
     let sfx3 = cli::parse_cli_args(["uk", "sfx", "game.rb", "--watch"].map(String::from)).unwrap();
+    assert!(!sfx3.is_live_preview());
     assert_eq!(
         sfx3,
         cli::CliAction::PreviewSfx {
             script_path: Some(std::path::PathBuf::from("game.rb")),
             target: None,
-            output_path: None,
+            output: None,
+            wav_output: None,
             play: None,
             watch: true,
             check_only: false,
@@ -7230,12 +7156,14 @@ fn test_cli_preview_spr_and_sfx_parsing() {
         ["uk", "sfx", "game.rb", "--check-only", "--quiet"].map(String::from),
     )
     .unwrap();
+    assert!(!sfx4.is_live_preview());
     assert_eq!(
         sfx4,
         cli::CliAction::PreviewSfx {
             script_path: Some(std::path::PathBuf::from("game.rb")),
             target: None,
-            output_path: None,
+            output: None,
+            wav_output: None,
             play: None,
             watch: false,
             check_only: true,
@@ -7243,16 +7171,15 @@ fn test_cli_preview_spr_and_sfx_parsing() {
         }
     );
 
-    let sfx5 = cli::parse_cli_args(
-        ["uk", "sfx", "game.rb", "--check", "-q"].map(String::from),
-    )
-    .unwrap();
+    let sfx5 =
+        cli::parse_cli_args(["uk", "sfx", "game.rb", "--check", "-q"].map(String::from)).unwrap();
     assert_eq!(
         sfx5,
         cli::CliAction::PreviewSfx {
             script_path: Some(std::path::PathBuf::from("game.rb")),
             target: None,
-            output_path: None,
+            output: None,
+            wav_output: None,
             play: None,
             watch: false,
             check_only: true,
@@ -7260,13 +7187,18 @@ fn test_cli_preview_spr_and_sfx_parsing() {
         }
     );
 
-    // 3. uk preview map / uk map, while uk edit / uk viewer stay intact
+    let sfx_live = cli::parse_cli_args(["uk", "preview", "sfx"].map(String::from)).unwrap();
+    assert!(sfx_live.is_live_preview());
+
+    // 3. uk preview map / uk map, while uk edit stays intact
+    let map_live = cli::parse_cli_args(["uk", "preview", "map"].map(String::from)).unwrap();
+    assert!(map_live.is_live_preview());
     assert_eq!(
-        cli::parse_cli_args(["uk", "preview", "map"].map(String::from)).unwrap(),
+        map_live,
         cli::CliAction::PreviewMap {
             script_path: std::path::PathBuf::from("game.rb"),
             target: None,
-            output_path: None,
+            output: None,
             scale: None,
             check_only: false,
             quiet: false,
@@ -7281,7 +7213,9 @@ fn test_cli_preview_spr_and_sfx_parsing() {
         cli::CliAction::PreviewMap {
             script_path: std::path::PathBuf::from("game.rb"),
             target: Some(":stage1".to_string()),
-            output_path: Some(std::path::PathBuf::from("tmp/s1.png")),
+            output: Some(cli::OutputTarget::Path(std::path::PathBuf::from(
+                "tmp/s1.png"
+            ))),
             scale: Some(3),
             check_only: true,
             quiet: true,
@@ -7296,7 +7230,7 @@ fn test_cli_preview_spr_and_sfx_parsing() {
         cli::CliAction::PreviewMap {
             script_path: std::path::PathBuf::from("examples/demo.rb"),
             target: Some(":stage2".to_string()),
-            output_path: None,
+            output: None,
             scale: None,
             check_only: true,
             quiet: false,
@@ -8283,4 +8217,368 @@ __END__
     let (tail, mrb) = cli::compile_ruby_script_str(script).unwrap();
     let mut rt = GameRuntime::new(&tail, &mrb, true).unwrap();
     rt.call_draw_result().unwrap();
+}
+
+
+#[test]
+fn test_next_numbered_output_path_and_directory_resolution() {
+    let tmp_dir = std::env::temp_dir().join(format!("uk_test_numbered_out_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    // 1. _001 -> _002 -> _003 衝突回避
+    let p1 = preview::next_numbered_output_path(&tmp_dir, "game_sprites", "png");
+    assert_eq!(p1, tmp_dir.join("game_sprites_001.png"));
+    std::fs::write(&p1, b"dummy1").unwrap();
+
+    let p2 = preview::next_numbered_output_path(&tmp_dir, "game_sprites", ".png");
+    assert_eq!(p2, tmp_dir.join("game_sprites_002.png"));
+    std::fs::write(&p2, b"dummy2").unwrap();
+
+    let p3 = preview::next_numbered_output_path(&tmp_dir, "game_sprites", "png");
+    assert_eq!(p3, tmp_dir.join("game_sprites_003.png"));
+
+    // 2. ディレクトリ指定（既存ディレクトリ & 末尾スラッシュ）と明示ファイルパスの切り替え
+    let from_existing_dir =
+        preview::resolve_output_path(Some(&tmp_dir), std::path::Path::new("screenshots"), "game_sprites", "png");
+    assert_eq!(from_existing_dir, tmp_dir.join("game_sprites_003.png"));
+
+    let sub_slash = format!("{}/sub_out/", tmp_dir.display());
+    let from_slash_dir = preview::resolve_output_path(
+        Some(std::path::Path::new(&sub_slash)),
+        std::path::Path::new("screenshots"),
+        "game_map",
+        "png",
+    );
+    assert!(
+        from_slash_dir
+            .to_string_lossy()
+            .replace('\\', "/")
+            .ends_with("/sub_out/game_map_001.png")
+    );
+
+    let explicit_file = tmp_dir.join("explicit_check.png");
+    let resolved_explicit = preview::resolve_output_path(
+        Some(&explicit_file),
+        std::path::Path::new("screenshots"),
+        "game_map",
+        "png",
+    );
+    assert_eq!(resolved_explicit, explicit_file);
+
+    // 3. ソース・リソースファイル拡張子への上書き拒否ガード
+    for ext in ["rb", "spr", "map", "sfx", "res", "txt"] {
+        let bad_target = tmp_dir.join(format!("precious.{}", ext));
+        assert!(preview::write_rgba_png(&bad_target, &[0u8; 16], 2, 2).is_err());
+        assert!(preview::write_wav_file(&bad_target, b"RIFF").is_err());
+        assert!(!bad_target.exists());
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_cli_omitted_output_and_source_overwrite_guard() {
+    // 1. `uk spr -s game.rb` -> game.rb を出力先にせずスクリプトパスとして解釈、出力は Auto
+    let spr_guard =
+        cli::parse_cli_args(["uk", "spr", "-s", "game.rb"].map(String::from)).unwrap();
+    assert!(!spr_guard.is_live_preview());
+    assert_eq!(
+        spr_guard,
+        cli::CliAction::PreviewSpr {
+            script_path: std::path::PathBuf::from("game.rb"),
+            target: None,
+            output: Some(cli::OutputTarget::Auto),
+            scale: None,
+            check_only: false,
+            quiet: false,
+        }
+    );
+
+    // 2. `uk spr -s game.rb :item` および `uk spr -s :item`
+    let spr_guard_target =
+        cli::parse_cli_args(["uk", "spr", "-s", "game.rb", ":item"].map(String::from)).unwrap();
+    assert_eq!(
+        spr_guard_target,
+        cli::CliAction::PreviewSpr {
+            script_path: std::path::PathBuf::from("game.rb"),
+            target: Some(":item".to_string()),
+            output: Some(cli::OutputTarget::Auto),
+            scale: None,
+            check_only: false,
+            quiet: false,
+        }
+    );
+    let spr_sym_guard =
+        cli::parse_cli_args(["uk", "preview", "spr", "-s", ":item"].map(String::from)).unwrap();
+    assert_eq!(
+        spr_sym_guard,
+        cli::CliAction::PreviewSpr {
+            script_path: std::path::PathBuf::from("game.rb"),
+            target: Some(":item".to_string()),
+            output: Some(cli::OutputTarget::Auto),
+            scale: None,
+            check_only: false,
+            quiet: false,
+        }
+    );
+
+    // 3. `uk map -s stage.map :stage1`
+    let map_guard =
+        cli::parse_cli_args(["uk", "map", "-s", "stage.map", ":stage1"].map(String::from)).unwrap();
+    assert!(!map_guard.is_live_preview());
+    assert_eq!(
+        map_guard,
+        cli::CliAction::PreviewMap {
+            script_path: std::path::PathBuf::from("stage.map"),
+            target: Some(":stage1".to_string()),
+            output: Some(cli::OutputTarget::Auto),
+            scale: None,
+            check_only: false,
+            quiet: false,
+        }
+    );
+
+    // 4. `uk sfx --wav :bgm` / `uk sfx --wav game.rb :bgm` / インライン音色
+    let sfx_wav_sym =
+        cli::parse_cli_args(["uk", "sfx", "--wav", ":bgm"].map(String::from)).unwrap();
+    assert!(!sfx_wav_sym.is_live_preview());
+    assert_eq!(
+        sfx_wav_sym,
+        cli::CliAction::PreviewSfx {
+            script_path: None,
+            target: Some(":bgm".to_string()),
+            output: None,
+            wav_output: Some(cli::OutputTarget::Auto),
+            play: None,
+            watch: false,
+            check_only: false,
+            quiet: false,
+        }
+    );
+
+    let sfx_wav_rb =
+        cli::parse_cli_args(["uk", "sfx", "--wav", "game.rb", ":bgm"].map(String::from)).unwrap();
+    assert_eq!(
+        sfx_wav_rb,
+        cli::CliAction::PreviewSfx {
+            script_path: Some(std::path::PathBuf::from("game.rb")),
+            target: Some(":bgm".to_string()),
+            output: None,
+            wav_output: Some(cli::OutputTarget::Auto),
+            play: None,
+            watch: false,
+            check_only: false,
+            quiet: false,
+        }
+    );
+
+    let sfx_wav_inline = cli::parse_cli_args(
+        ["uk", "sfx", "--wav", "wave:square freq:440 dur:0.2"].map(String::from),
+    )
+    .unwrap();
+    assert_eq!(
+        sfx_wav_inline,
+        cli::CliAction::PreviewSfx {
+            script_path: None,
+            target: Some("wave:square freq:440 dur:0.2".to_string()),
+            output: None,
+            wav_output: Some(cli::OutputTarget::Auto),
+            play: None,
+            watch: false,
+            check_only: false,
+            quiet: false,
+        }
+    );
+
+    // 5. `-s` / `-o` に `.wav` 拡張子が渡された場合は WAV 書き出しとして扱う
+    let sfx_dash_s_wav = cli::parse_cli_args(
+        ["uk", "sfx", "game.rb", ":bgm", "-s", "tmp/bgm_check.wav"].map(String::from),
+    )
+    .unwrap();
+    assert!(!sfx_dash_s_wav.is_live_preview());
+    assert_eq!(
+        sfx_dash_s_wav,
+        cli::CliAction::PreviewSfx {
+            script_path: Some(std::path::PathBuf::from("game.rb")),
+            target: Some(":bgm".to_string()),
+            output: None,
+            wav_output: Some(cli::OutputTarget::Path(std::path::PathBuf::from(
+                "tmp/bgm_check.wav"
+            ))),
+            play: None,
+            watch: false,
+            check_only: false,
+            quiet: false,
+        }
+    );
+}
+
+#[test]
+fn test_preview_sfx_wav_single_inline_and_batch_export() {
+    let tmp_dir = std::env::temp_dir().join(format!("uk_test_wav_export_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let rb_path = tmp_dir.join("demo_sfx.rb");
+    let script = r#"def draw; cls(0); end
+__END__
+@SPRITE :wall 4x4
+1111
+1221
+1221
+1111
+
+@MAP :stage1
+#=:wall
+##
+##
+
+@SFX :boom
+wave:noise freq:220->60 dur:0.2 env:decay
+
+@SFX :coin
+wave:square freq:880->1320 dur:0.15 env:decay
+
+@MUSIC :theme
+ch0 wave=square vol=4 T140 L8 O4 c e g > c
+ch1 wave=tri vol=6 T140 L4 O3 c g
+"#;
+    std::fs::write(&rb_path, script).unwrap();
+
+    let out_dir = tmp_dir.join("exports");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let dir_target = cli::OutputTarget::Path(out_dir.clone());
+
+    // 1. 単体ターゲット WAV 自動連番出力 (:boom -> _001.wav, 2回目は _002.wav)
+    let w1 = preview::cmd_preview_sfx_full(
+        Some(&rb_path),
+        Some(":boom"),
+        None,
+        Some(&dir_target),
+        Some(false),
+        false,
+        false,
+        true,
+    )
+    .unwrap();
+    assert_eq!(w1, vec![out_dir.join("demo_sfx_boom_001.wav")]);
+    let bytes1 = std::fs::read(&w1[0]).unwrap();
+    assert!(bytes1.len() > 44);
+    assert_eq!(&bytes1[0..4], b"RIFF");
+    assert_eq!(&bytes1[8..12], b"WAVE");
+
+    let w2 = preview::cmd_preview_sfx_full(
+        Some(&rb_path),
+        Some(":boom"),
+        None,
+        Some(&dir_target),
+        Some(false),
+        false,
+        false,
+        true,
+    )
+    .unwrap();
+    assert_eq!(w2, vec![out_dir.join("demo_sfx_boom_002.wav")]);
+    assert!(w1[0].exists() && w2[0].exists());
+
+    // 2. インライン音色 WAV 自動連番出力 (sfx_inline_001.wav)
+    let w_inline = preview::cmd_preview_sfx_full(
+        None,
+        Some("wave:square freq:440->220 dur:0.1"),
+        None,
+        Some(&dir_target),
+        Some(false),
+        false,
+        false,
+        true,
+    )
+    .unwrap();
+    assert_eq!(w_inline, vec![out_dir.join("sfx_inline_001.wav")]);
+    assert_eq!(&std::fs::read(&w_inline[0]).unwrap()[0..4], b"RIFF");
+
+    // 3. ターゲット未指定の一括 WAV 連番出力 (:boom -> _003.wav, :coin -> _001.wav, :theme -> _001.wav)
+    let batch_dir = tmp_dir.join("batch_wavs");
+    std::fs::create_dir_all(&batch_dir).unwrap();
+    let batch_target = cli::OutputTarget::Path(batch_dir.clone());
+    let w_batch = preview::cmd_preview_sfx_full(
+        Some(&rb_path),
+        None,
+        None,
+        Some(&batch_target),
+        Some(false),
+        false,
+        false,
+        true,
+    )
+    .unwrap();
+    assert_eq!(w_batch.len(), 3);
+    assert!(batch_dir.join("demo_sfx_boom_001.wav").exists());
+    assert!(batch_dir.join("demo_sfx_coin_001.wav").exists());
+    assert!(batch_dir.join("demo_sfx_theme_001.wav").exists());
+
+    // 4. spr / map のディレクトリ指定時連番 PNG 保存も検証
+    preview::cmd_preview_spr(&rb_path, None, Some(&out_dir), None, false, true).unwrap();
+    preview::cmd_preview_spr(&rb_path, None, Some(&out_dir), None, false, true).unwrap();
+    assert!(out_dir.join("demo_sfx_sprites_001.png").exists());
+    assert!(out_dir.join("demo_sfx_sprites_002.png").exists());
+
+    preview::cmd_preview_map(&rb_path, None, Some(&out_dir), None, false, true).unwrap();
+    preview::cmd_preview_map(&rb_path, Some(":stage1"), Some(&out_dir), None, false, true).unwrap();
+    assert!(out_dir.join("demo_sfx_map_001.png").exists());
+    assert!(out_dir.join("demo_sfx_stage1_001.png").exists());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_live_sfx_hot_reload_changed_detection() {
+    let tmp_dir = std::env::temp_dir().join(format!("uk_test_sfx_diff_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let rb_path = tmp_dir.join("live_sfx.rb");
+    let v1 = r#"def draw; cls(0); end
+__END__
+@SFX :jump
+wave:square freq:300->600 dur:0.15
+
+@MUSIC :bgm
+ch0 wave=square vol=4 T120 L4 O4 c e g c
+"#;
+    std::fs::write(&rb_path, v1).unwrap();
+    let (entries_v1, warn1) = preview::resolve_sound_preview_entries(Some(&rb_path), None).unwrap();
+    assert!(warn1.is_none());
+    assert_eq!(entries_v1.len(), 2);
+
+    // 変更なし -> 自動再生対象なし
+    let (changed_same, idx_same) = preview::detect_changed_sound_entries(&entries_v1, &entries_v1);
+    assert!(changed_same.is_empty());
+    assert_eq!(idx_same, None);
+
+    // @SFX :jump のみ変更 -> :jump が自動選択される
+    let v2 = v1.replace("freq:300->600", "freq:400->900");
+    std::fs::write(&rb_path, &v2).unwrap();
+    let (entries_v2, _) = preview::resolve_sound_preview_entries(Some(&rb_path), None).unwrap();
+    let (changed_v2, idx_v2) = preview::detect_changed_sound_entries(&entries_v1, &entries_v2);
+    assert!(changed_v2.contains("sfx:::jump"));
+    assert_eq!(entries_v2[idx_v2.unwrap()].label, ":jump");
+
+    // @SFX と @MUSIC の両方が変更された場合 -> @MUSIC が優先される
+    let v3 = r#"def draw; cls(0); end
+__END__
+@SFX :jump
+wave:saw freq:500->1000 dur:0.2
+
+@MUSIC :bgm
+ch0 wave=square vol=5 T150 L8 O4 c d e f g a b > c
+"#;
+    std::fs::write(&rb_path, v3).unwrap();
+    let (entries_v3, _) = preview::resolve_sound_preview_entries(Some(&rb_path), None).unwrap();
+    let (changed_v3, idx_v3) = preview::detect_changed_sound_entries(&entries_v2, &entries_v3);
+    assert_eq!(changed_v3.len(), 2);
+    assert!(entries_v3[idx_v3.unwrap()].is_music);
+    assert_eq!(entries_v3[idx_v3.unwrap()].label, ":bgm");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

@@ -237,8 +237,8 @@ end
 * **`F9` キー（または `Shift+F12`）**: **アニメーションGIFを保存**。直近最大10秒間（または直前に `F8` を押した時点から現在まで）の画面を 30FPS アニメーションGIFとして `screenshots/screenshot_XXX.gif` に連番保存します。
 * **`F12` キー**: 現在の画面を**スクリーンショット撮影**。`screenshots/screenshot_XXX.png` にピクセルパーフェクトな PNG 形式（ウィンドウ倍率に応じたスケール）で連番保存されます。
 * **CLIからの自動撮影**:
-  * `uk run game.rb -s out.png -f 60` で指定フレーム経過後にPNGスクリーンショットを自動保存して終了します。
-  * `uk run game.rb --gif out.gif -f 180 --start-frame 30 -g` で指定フレーム区間（30FPS換算）のアニメーションGIFを自動録画して終了します（`-g` でガチャキー自動連打も併用可能）。
+  * `uk run game.rb -s [out.png] -f 60` で指定フレーム経過後に PNG スクリーンショットを自動保存して終了します（出力パス省略時は `screenshots/screenshot_001.png` の空き連番へ保存）。
+  * `uk run game.rb --gif [out.gif] -f 180 --start-frame 30 -g` で指定フレーム区間（30FPS換算）のアニメーション GIF を自動録画して終了します（パス省略時は `screenshots/screenshot_001.gif` の空き連番へ保存、`-g` でガチャキー自動連打も併用可能）。
 
 ### 2.7 背景描画 API（`bg` / `@BG`）
 
@@ -595,10 +595,20 @@ WWWWWW
   * **MML 風記法**: `wave=pulse speed=2 c3 e3 g3 c4:fade` 等も引き続き利用可能です。
 * **`@MUSIC <id_or_symbol>`**: 整数 ID（`@MUSIC 0`）またはシンボル名（`@MUSIC :boss_theme`）でマルチトラック BGM（`ch0`..`ch3`）や SFX パターン行を定義できます。
 * `uk check` 実行時は、`@SFX` / `@MUSIC` の構文エラーおよびコード内の未定義シンボル・ID 呼び出し（`sfx(:typo)` 等）が静的に検証されます。
-* **非対話アセット確認 CLI（`uk preview` / `uk spr` / `uk sfx` / `uk map`）**:
-  * `uk spr [game.rb] [target] [-s out.png] [--scale N] [--check-only] [-q|--quiet]`: ゲームループを回さず、`__END__` や外部 `.spr` の全スプライト・全アニメーションフレームを市松背景・ラベル付き PNG として出力します（`target` に `:golem` や ID を指定すると単体拡大出力）。`--check-only`（`--check`）指定時は PNG を出力せず解決・構築検証のみ行います（定義 0 件時は SKIP として正常終了）。`-q` / `--quiet` で正常時ログを抑制します。
-  * `uk sfx [game.rb] [target] [-s out.png] [--no-play] [--watch] [--check-only] [-q|--quiet]`: `@SFX` / `@MUSIC` / プリセット / インライン仕様を即座に試聴し、再生時間・Peak・RMS・クリッピング有無・無音判定の数値サマリを出力します。`@MUSIC` ではチャンネル別（`ch0`〜`ch3`）の拍数・秒数も併記し、複数チャンネル間で曲長が一致しない場合は `[WARNING]` を出力します。`-s out.png` 指定時は波形／エンベロープ（`@MUSIC` はチャンネル別簡易ピアノロール付き）を PNG 出力し、無音で完走します。`--check-only`（`--check`）指定時は音声再生・PNG 出力を行わず検証のみ実施し、クリッピングまたは無音が 1 件でもあれば非ゼロ終了します（定義 0 件時は SKIP として正常終了）。`-q` / `--quiet` で正常時サマリを抑制し、`[WARNING]`・エラー時のみ出力します。
-  * `uk map [game.rb] [:stage1] [-s out.png] [--scale N] [--check-only] [-q|--quiet]`: ゲームを起動せずに全 `@MAP`（または指定マップ単体）のタイル配置・座標ルーラー・空セル・`@OBJECTS` オーバーレイをラベル付き PNG として出力します（`uk preview map` の短縮エイリアス）。未定義スプライト ID 参照や解決不能トークンがある場合は `[WARNING]` を出力し、PNG 上に警告枠を表示します。`--scale N`（1〜16）省略時はマップサイズに応じて自動選択されます。`--check-only`（`--check`）指定時は PNG 出力を行わず検証のみ実施し、未定義参照があれば非ゼロ終了します（`@MAP` 0 件時は SKIP として正常終了）。`-q` / `--quiet` で正常時サマリを抑制します。
+* **アセット確認・ホットリロード付きライブプレビュー CLI（`uk preview <spr|sfx|map>` / `uk spr` / `uk sfx` / `uk map`）**:
+  * **モード切り替え規則**:
+    * **非対話モード（ウィンドウを開かず即終了）**: `-s` / `-o` / `--output`（パス指定あり・省略とも）、`--wav`（パス指定あり・省略とも）、`--check-only`（`--check`）、または `uk sfx` の `--no-play`（`--headless` / `--silent`）を指定した場合。
+    * **ライブプレビューウィンドウモード（ホットリロード有効 GUI）**: 上記フラグをいずれも指定しない場合（例: `uk preview spr :hero`、`uk spr`、`uk preview sfx`、`uk map :stage1`）。対象 `.rb` および `.spr` / `.map` / `.sfx` の保存を監視してリアルタイム反映し、編集途中の構文エラーやシンボル欠損時もウィンドウを落とさず直前の正常表示を維持したまま画面上部にエラー／警告バナーを表示します。ウィンドウ内で `F12` または `S` キーを押すと現在のプレビューを自動連番 PNG 保存（`sfx` モードでは `W` キーで選択中サウンドの自動連番 WAV 保存も対応）します。
+  * **ファイル名省略時の自動連番出力**: `-s` や `--wav` の直後の出力パスを省略（またはディレクトリを指定）すると、既存ファイルを上書きせず空き連番へ保存します（`-s game.rb` や `--wav :bgm` のように直後にソースファイルやシンボルが続く場合も誤上書き防止ガードによりパス省略と判定されます）。
+  * `uk spr [game.rb] [target] [-s [out.png]] [--scale N] [--check-only] [-q|--quiet]`:
+    * `-s` 指定時: 全スプライト（または `target` 単体）を市松背景・ラベル付き PNG として出力します（省略時は `screenshots/<stem>_sprites_001.png`、ターゲット指定時は `screenshots/<stem>_<target>_001.png`）。`--check-only` は検証のみ実行（定義 0 件時は SKIP 終了）。
+    * ライブウィンドウ時: ターゲット指定時は単体拡大＆下部フレームストリップ表示（`Space`:再生/一時停止、`Left`/`Right`:コマ送り、`Up`/`Down`:FPS変更、`B`:市松/黒/白背景切替、`G`:1pxグリッド切替、ホイール:倍率変更）。ターゲット省略時はカードグリッド一覧表示（クリック/`Enter` で単体フォーカス、`Esc` で一覧復帰）。
+  * `uk sfx [game.rb] [target] [-s [out.png]] [--wav [out.wav]] [--no-play] [--check-only] [-q|--quiet]`:
+    * 非対話時: 再生時間・Peak・RMS・クリッピング有無・無音判定、`@MUSIC` の 4ch 拍数／秒数と曲長不一致 `[WARNING]` を出力します。`-s` で波形／ピアノロール PNG（省略時 `screenshots/<stem>_sfx_001.png` / `<stem>_<target>_001.png`）、`--wav` で合成 WAV 音声（省略時 `screenshots/<stem>_<target>_001.wav`、インライン時は `screenshots/sfx_inline_001.wav`、ターゲット未指定時は全定義を `screenshots/<stem>_<name>_001.wav` として一括出力）を書き出します。`--check-only` は無音・音割れがあれば非ゼロ終了します。
+    * ライブウィンドウ時: 波形・4ch ピアノロール・再生インジケータを表示して試聴（`Space`/クリック:再生・停止、`L`:ループ切替、`W`:WAV連番保存、`S`/`F12`:PNG連番保存）。ターゲット省略時は全 `@SFX` / `@MUSIC` 一覧を表示し、**ホットリロード時に前回から変更・新規追加されたサウンドを自動検出して選択・即座に再生**します（複数変更時は `@MUSIC` 優先）。
+  * `uk map [game.rb] [:stage1] [-s [out.png]] [--scale N] [--check-only] [-q|--quiet]`:
+    * `-s` 指定時: 全 `@MAP`（または指定マップ）のタイル・座標ルーラー・空セル・未定義タイル警告枠・`@OBJECTS` オーバーレイを PNG 出力します（省略時は `screenshots/<stem>_map_001.png` / `<stem>_<target>_001.png`）。`--check-only` は未定義タイル参照があれば非ゼロ終了します。
+    * ライブウィンドウ時: ホイールでズーム、ドラッグ／矢印キーでパン移動（ホットリロード時もズーム倍率とパン位置を維持）、`G` でグリッド線、`O` で `@OBJECTS` オーバーレイ表示切替、複数 `@MAP` 時はタブクリックまたは `Tab` / 数字キー（`1`〜`9`）でマップを切り替え可能です。
 
 ---
 

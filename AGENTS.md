@@ -74,13 +74,28 @@ Ruby コードを生成・修正する前に、必ず以下のドキュメント
   # またはサンプルコードの検証
   cargo run --bin uk -- check examples/<sample>.rb -g
   ```
+* **ヘッドレスでのアセット検証・画像/WAV出力（重要）**:
+  `uk spr` / `uk sfx` / `uk map`（`uk preview <kind>`）をオプションなしで実行すると、人間向けのホットリロード付きライブプレビューウィンドウ（GUI）が起動して待機状態になります。**AI エージェントがヘッドレスでアセット検証・PNG/WAV 書き出しを行う際は、必ず `-s`（自動連番またはパス指定）、`--wav`、`--no-play`、または `--check-only` を付与してください**。
+  ```powershell
+  # 自動連番 PNG 出力（screenshots/<stem>_sprites_001.png 等へ保存して即終了）
+  cargo run --bin uk -- spr game.rb -s
+  cargo run --bin uk -- spr game.rb :hero -s
+  cargo run --bin uk -- map game.rb -s
+  # サウンド検証・波形PNG・WAV出力
+  cargo run --bin uk -- sfx game.rb --check-only -q
+  cargo run --bin uk -- sfx game.rb :bgm -s
+  cargo run --bin uk -- sfx game.rb :bgm --wav
+  # ゲーム実行画面の自動連番スクリーンショット / GIF 撮影
+  cargo run --bin uk -- run game.rb -s --frames 60
+  ```
 * Rust コアのテスト:
   ```powershell
   cargo test
   ```
-* スクリプトの GUI 実行確認:
+* スクリプトおよびライブプレビューの GUI 実行確認（人間向け・対話モード）:
   ```powershell
   cargo run --bin uk -- run game.rb
-  # または
-  cargo run --bin uk -- run examples/<sample>.rb
+  cargo run --bin uk -- preview spr game.rb
+  cargo run --bin uk -- preview sfx game.rb
+  cargo run --bin uk -- preview map game.rb
   ```
