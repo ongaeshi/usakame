@@ -230,7 +230,7 @@ USAGE:
         -g, --gacha, --mash             Enable random button mashing during auto-capture
     uk run-with-edit [script.rb]        Run game and editors simultaneously with live sync
     uk edit [spr|map|all] [script.rb]   Launch built-in Sprite / Tilemap Editor (default: spr)
-    uk preview <kind> [script] [opts]   Live hot-reload asset viewer or headless dump (spr, sfx, map)
+    uk preview [kind] [script] [opts]   Live hot-reload asset viewer or headless dump (spr [default], sfx, map)
     uk spr [script.rb] [target] [opts]  Live sprite/anim viewer, or PNG dump with -s (alias: preview spr)
         -s, -o, --output [out.png]      Save labeled PNG and exit (default: screenshots/<stem>_sprites_001.png)
         --scale <N>                     Integer pixel scale (default: 4 overview, 8 single)
@@ -1033,14 +1033,34 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
     })
 }
 
+fn is_omitted_preview_kind_first_arg(arg: &str) -> bool {
+    let lower = arg.to_ascii_lowercase();
+    let is_file = lower.ends_with(".rb")
+        || lower.ends_with(".spr")
+        || lower.ends_with(".sfx")
+        || lower.ends_with(".map")
+        || lower.ends_with(".res")
+        || lower.ends_with(".txt")
+        || arg.contains('/')
+        || arg.contains('\\')
+        || Path::new(arg).exists();
+    let is_option = arg.starts_with('-');
+    let is_target = arg.starts_with(':')
+        || arg.starts_with('#')
+        || arg.parse::<i32>().is_ok()
+        || (!arg.is_ascii() && !arg.contains('.'));
+    is_file || is_option || is_target
+}
+
 fn parse_preview_args(args: &[String]) -> Result<CliAction, String> {
-    let Some(kind) = args.first() else {
-        return Err("Missing preview kind. Usage: `uk preview <spr|sfx|map> [script.rb] [target] [options]`".to_string());
+    let Some(first) = args.first() else {
+        return parse_preview_spr_args(&[]);
     };
-    match kind.to_ascii_lowercase().as_str() {
+    match first.to_ascii_lowercase().as_str() {
         "spr" | "sprite" | "sprites" => parse_preview_spr_args(&args[1..]),
         "sfx" | "sound" | "music" | "bgm" => parse_preview_sfx_args(&args[1..]),
         "map" | "tilemap" | "maps" => parse_preview_map_args(&args[1..]),
+        _ if is_omitted_preview_kind_first_arg(first) => parse_preview_spr_args(args),
         other => Err(format!(
             "Unknown preview kind `{}` (expected `spr`, `sfx`, or `map`).",
             other

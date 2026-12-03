@@ -595,10 +595,10 @@ WWWWWW
   * **MML 風記法**: `wave=pulse speed=2 c3 e3 g3 c4:fade` 等も引き続き利用可能です。
 * **`@MUSIC <id_or_symbol>`**: 整数 ID（`@MUSIC 0`）またはシンボル名（`@MUSIC :boss_theme`）でマルチトラック BGM（`ch0`..`ch3`）や SFX パターン行を定義できます。
 * `uk check` 実行時は、`@SFX` / `@MUSIC` の構文エラーおよびコード内の未定義シンボル・ID 呼び出し（`sfx(:typo)` 等）が静的に検証されます。
-* **アセット確認・ホットリロード付きライブプレビュー CLI（`uk preview <spr|sfx|map>` / `uk spr` / `uk sfx` / `uk map`）**:
+* **アセット確認・ホットリロード付きライブプレビュー CLI（`uk preview [spr|sfx|map] [script.rb]` / `uk spr` / `uk sfx` / `uk map`）**:
   * **モード切り替え規則**:
-    * **非対話モード（ウィンドウを開かず即終了）**: `-s` / `-o` / `--output`（パス指定あり・省略とも）、`--wav`（パス指定あり・省略とも）、`--check-only`（`--check`）、または `uk sfx` の `--no-play`（`--headless` / `--silent`）を指定した場合。
-    * **ライブプレビューウィンドウモード（ホットリロード有効 GUI）**: 上記フラグをいずれも指定しない場合（例: `uk preview spr :hero`、`uk spr`、`uk preview sfx`、`uk map :stage1`）。対象 `.rb` および `.spr` / `.map` / `.sfx` の保存を監視してリアルタイム反映し、編集途中の構文エラーやシンボル欠損時もウィンドウを落とさず直前の正常表示を維持したまま画面上部にエラー／警告バナーを表示します。ウィンドウ内で `F12` または `S` キーを押すと現在のプレビューを自動連番 PNG 保存（`sfx` モードでは `W` キーで選択中サウンドの自動連番 WAV 保存も対応）します。
+    * **非対話モード（ウィンドウを開かず即終了）**: `-s` / `-o` / `--output`（パス指定あり・省略とも）、`--wav`（パス指定あり・省略とも）、`--check-only`（`--check`）、または `uk sfx` の `--no-play`（`--headless` / `--silent`）を指定した場合（`uk preview foo.rb -s` のように `<kind>` を省略した場合は `spr` 扱いになります）。
+    * **ライブプレビューウィンドウモード（ホットリロード有効 GUI）**: 上記フラグをいずれも指定しない場合（例: `uk preview`、`uk preview foo.rb`、`uk preview spr :hero`、`uk spr`、`uk preview sfx`、`uk map :stage1`）。`<kind>` 省略時は `SPR` モード始まりで起動し、1 つのウィンドウ左上の **`[ SPR ]` `[ SFX ]` `[ MAP ]` タブ**のクリック、または **`Ctrl+Tab` / `Ctrl+Shift+Tab`** で各リソースモードを切り替えられます。対象 `.rb` および `.spr` / `.map` / `.sfx` の保存を監視してリアルタイム反映し、編集途中の構文エラーやシンボル欠損時もウィンドウを落とさず直前の正常表示を維持したまま画面上部にエラー／警告バナーを表示します。ウィンドウ内で `F12` または `S` キーを押すと現在のプレビューを自動連番 PNG 保存（`sfx` モードでは `W` キーで選択中サウンドの自動連番 WAV 保存も対応）します。
   * **ファイル名省略時の自動連番出力**: `-s` や `--wav` の直後の出力パスを省略（またはディレクトリを指定）すると、既存ファイルを上書きせず空き連番へ保存します（`-s game.rb` や `--wav :bgm` のように直後にソースファイルやシンボルが続く場合も誤上書き防止ガードによりパス省略と判定されます）。
   * `uk spr [game.rb] [target] [-s [out.png]] [--scale N] [--check-only] [-q|--quiet]`:
     * `-s` 指定時: 全スプライト（または `target` 単体）を市松背景・ラベル付き PNG として出力します（省略時は `screenshots/<stem>_sprites_001.png`、ターゲット指定時は `screenshots/<stem>_<target>_001.png`）。`--check-only` は検証のみ実行（定義 0 件時は SKIP 終了）。

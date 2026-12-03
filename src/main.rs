@@ -14811,8 +14811,8 @@ fn main() {
             {
                 if live {
                     let title = match &target {
-                        Some(t) => format!("Usakame Sprite Preview - {} ({})", script_path.display(), t),
-                        None => format!("Usakame Sprite Preview - {}", script_path.display()),
+                        Some(t) => format!("Usakame Preview - {} ({})", script_path.display(), t),
+                        None => format!("Usakame Preview - {}", script_path.display()),
                     };
                     macroquad::Window::from_config(
                         window_conf_with_title_and_size(&title, 960, 640),
@@ -14850,8 +14850,8 @@ fn main() {
                         .map(|p| p.display().to_string())
                         .unwrap_or_else(|| "game.rb".to_string());
                     let title = match &target {
-                        Some(t) => format!("Usakame Sound Preview - {} ({})", src_label, t),
-                        None => format!("Usakame Sound Preview - {}", src_label),
+                        Some(t) => format!("Usakame Preview - {} ({})", src_label, t),
+                        None => format!("Usakame Preview - {}", src_label),
                     };
                     macroquad::Window::from_config(
                         window_conf_with_title_and_size(&title, 960, 640),
@@ -14885,8 +14885,8 @@ fn main() {
             {
                 if live {
                     let title = match &target {
-                        Some(t) => format!("Usakame Map Preview - {} ({})", script_path.display(), t),
-                        None => format!("Usakame Map Preview - {}", script_path.display()),
+                        Some(t) => format!("Usakame Preview - {} ({})", script_path.display(), t),
+                        None => format!("Usakame Preview - {}", script_path.display()),
                     };
                     macroquad::Window::from_config(
                         window_conf_with_title_and_size(&title, 960, 640),

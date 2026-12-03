@@ -2920,6 +2920,46 @@ mod live_ui {
     const COL_WARN_BG: Color = Color::new(0.380, 0.250, 0.060, 0.96);
     const COL_WARN_BORDER: Color = Color::new(1.000, 0.750, 0.200, 1.0);
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum PreviewMode {
+        Spr,
+        Sfx,
+        Map,
+    }
+
+    impl PreviewMode {
+        pub fn index(self) -> usize {
+            match self {
+                Self::Spr => 0,
+                Self::Sfx => 1,
+                Self::Map => 2,
+            }
+        }
+
+        pub fn next(self) -> Self {
+            match self {
+                Self::Spr => Self::Sfx,
+                Self::Sfx => Self::Map,
+                Self::Map => Self::Spr,
+            }
+        }
+
+        pub fn prev(self) -> Self {
+            match self {
+                Self::Spr => Self::Map,
+                Self::Sfx => Self::Spr,
+                Self::Map => Self::Sfx,
+            }
+        }
+    }
+
+    pub struct PreviewTabInfo {
+        pub mode: PreviewMode,
+        pub label: &'static str,
+        pub count: usize,
+        pub dirty: bool,
+    }
+
     pub struct UiCtx {
         pub font: BitmapFont,
         pub emoji: RefCell<EmojiAtlas>,
@@ -2951,12 +2991,13 @@ mod live_ui {
 
         pub fn tick_and_draw_chrome(
             &mut self,
-            badge: &str,
+            active_mode: PreviewMode,
+            tabs: &[PreviewTabInfo],
             title_info: &str,
             error_banner: Option<&str>,
             is_hard_error: bool,
             footer_help: &str,
-        ) -> (f32, f32) {
+        ) -> (f32, f32, Option<PreviewMode>) {
             let sw = screen_width();
             let sh = screen_height();
             let header_h = 30.0f32;
@@ -2966,20 +3007,67 @@ mod live_ui {
             draw_rectangle(0.0, 0.0, sw, header_h, COL_HEADER);
             draw_line(0.0, header_h, sw, header_h, 1.0, COL_BORDER);
 
-            let badge_w = self.text_w(badge, 8) + 12.0;
-            draw_rectangle(8.0, 6.0, badge_w, 18.0, COL_ACCENT);
-            self.text(
-                badge,
-                14.0,
-                11.0,
-                8,
-                Color::new(0.05, 0.07, 0.10, 1.0),
-            );
-            self.text(title_info, 16.0 + badge_w, 11.0, 8, COL_TEXT);
+            let (mx, my) = mouse_position();
+            let clicked = is_mouse_button_pressed(MouseButton::Left);
+            let mut clicked_mode: Option<PreviewMode> = None;
+
+            let mut tx = 8.0f32;
+            for tab in tabs {
+                let lbl = if tab.dirty {
+                    format!("{} ({})*", tab.label, tab.count)
+                } else {
+                    format!("{} ({})", tab.label, tab.count)
+                };
+                let tab_w = self.text_w(&lbl, 8) + 12.0;
+                let hovered = mx >= tx && mx <= tx + tab_w && my >= 6.0 && my <= 24.0;
+                if hovered && clicked {
+                    clicked_mode = Some(tab.mode);
+                }
+
+                let is_active = tab.mode == active_mode;
+                if is_active {
+                    draw_rectangle(tx, 6.0, tab_w, 18.0, COL_ACCENT);
+                    self.text(
+                        &lbl,
+                        tx + 6.0,
+                        11.0,
+                        8,
+                        Color::new(0.05, 0.07, 0.10, 1.0),
+                    );
+                } else {
+                    draw_rectangle(tx, 6.0, tab_w, 18.0, COL_PANEL);
+                    draw_rectangle_lines(
+                        tx,
+                        6.0,
+                        tab_w,
+                        18.0,
+                        1.0,
+                        if hovered { COL_ACCENT } else { COL_BORDER },
+                    );
+                    let text_col = if tab.dirty {
+                        COL_GREEN
+                    } else if tab.count == 0 {
+                        Color::new(0.42, 0.47, 0.56, 1.0)
+                    } else {
+                        COL_TEXT
+                    };
+                    self.text(&lbl, tx + 6.0, 11.0, 8, text_col);
+                }
+                tx += tab_w + 4.0;
+            }
 
             let live_tag = "LIVE HOT-RELOAD";
             let lw = self.text_w(live_tag, 8);
-            self.text(live_tag, (sw - lw - 12.0).max(200.0), 11.0, 8, COL_GREEN);
+            let live_x = (sw - lw - 12.0).max(tx + 8.0);
+            self.text(live_tag, live_x, 11.0, 8, COL_GREEN);
+
+            let title_x = tx + 6.0;
+            let avail_title_w = (live_x - title_x - 10.0).max(0.0);
+            if avail_title_w >= 18.0 {
+                let max_title_chars = (avail_title_w / 6.0).floor() as usize;
+                let clipped_title = truncate_chars(title_info, max_title_chars);
+                self.text(&clipped_title, title_x, 11.0, 8, COL_TEXT);
+            }
 
             let mut content_top = header_h + 1.0;
 
@@ -3029,7 +3117,7 @@ mod live_ui {
                 }
             }
 
-            (content_top, footer_y)
+            (content_top, footer_y, clicked_mode)
         }
     }
 
@@ -3104,6 +3192,8 @@ mod live_ui {
     // ==========================================
     // ① `uk preview spr` ライブウィンドウ
     // ==========================================
+    // ① SPR 状態・更新・描画
+    // ==========================================
 
     struct GpuSpriteItem {
         raw: SpritePreviewItem,
@@ -3116,54 +3206,128 @@ mod live_ui {
         Focus,
     }
 
-    pub async fn run_live_spr(
-        script_path: PathBuf,
-        cli_target: Option<String>,
-        initial_scale: Option<usize>,
-    ) {
-        let mut ui = UiCtx::new();
-        let mut items: Vec<GpuSpriteItem> = Vec::new();
-        let mut custom_pal_count: usize = 0;
-        let mut error_banner: Option<String> = None;
-        let mut is_hard_error = false;
-
-        let mut view_mode = if cli_target.is_some() {
-            SprViewMode::Focus
-        } else {
-            SprViewMode::Grid
+    fn compute_spr_signature(items: &[GpuSpriteItem]) -> u64 {
+        let mut h: u64 = 1469598103934665603;
+        let mut mix = |v: u64| {
+            h ^= v;
+            h = h.wrapping_mul(1099511628211);
         };
-        let mut selected_idx: usize = 0;
-        let mut selected_label: Option<String> = None;
-        let mut frame_idx: usize = 0;
-        let mut playing: bool = true;
-        let mut anim_fps: u32 = 8;
-        let mut anim_accum: f32 = 0.0;
-        let mut bg_mode: u8 = 0; // 0: Checker, 1: Black, 2: White
-        let mut show_pixel_grid: bool = false;
-        let mut zoom_scale: usize = initial_scale.unwrap_or(10).clamp(1, 32);
-        let mut zoom_user_adjusted: bool = initial_scale.is_some();
-        let mut grid_scroll_y: f32 = 0.0;
+        mix(items.len() as u64);
+        for item in items {
+            for b in item.raw.label.bytes() {
+                mix(b as u64);
+            }
+            for b in item.raw.meta.bytes() {
+                mix(b as u64);
+            }
+            mix(item.raw.frames.len() as u64);
+            for (fid, sp) in &item.raw.frames {
+                mix(*fid as u64);
+                mix(sp.width as u64);
+                mix(sp.height as u64);
+                for &byte in &sp.rgba {
+                    mix(byte as u64);
+                }
+            }
+        }
+        h
+    }
 
-        let reload_sprites = |items_out: &mut Vec<GpuSpriteItem>,
-                                  pal_cnt_out: &mut usize,
-                                  err_out: &mut Option<String>,
-                                  hard_out: &mut bool,
-                                  sel_idx: &mut usize,
-                                  sel_label: &mut Option<String>,
-                                  f_idx: &mut usize,
-                                  z_scale: &mut usize,
-                                  z_adjusted: bool|
-         -> bool {
-            match load_tail_data_and_syntax_warning(&script_path) {
-                Ok((tail, syntax_warn)) => {
-                    let base_dir = script_path.parent();
-                    let (sprites, _banks, palettes, name_table) =
-                        parse_tail_resources_full(&tail, base_dir);
+    struct SprPreviewState {
+        script_path: Option<PathBuf>,
+        cli_target: Option<String>,
+        items: Vec<GpuSpriteItem>,
+        custom_pal_count: usize,
+        error_banner: Option<String>,
+        is_hard_error: bool,
+        view_mode: SprViewMode,
+        selected_idx: usize,
+        selected_label: Option<String>,
+        frame_idx: usize,
+        playing: bool,
+        anim_fps: u32,
+        anim_accum: f32,
+        bg_mode: u8,
+        show_pixel_grid: bool,
+        zoom_scale: usize,
+        zoom_user_adjusted: bool,
+        grid_scroll_y: f32,
+        signature: u64,
+    }
+
+    impl SprPreviewState {
+        fn new(
+            script_path: Option<PathBuf>,
+            cli_target: Option<String>,
+            initial_scale: Option<usize>,
+        ) -> Self {
+            let view_mode = if cli_target.is_some() {
+                SprViewMode::Focus
+            } else {
+                SprViewMode::Grid
+            };
+            Self {
+                script_path,
+                cli_target,
+                items: Vec::new(),
+                custom_pal_count: 0,
+                error_banner: None,
+                is_hard_error: false,
+                view_mode,
+                selected_idx: 0,
+                selected_label: None,
+                frame_idx: 0,
+                playing: true,
+                anim_fps: 8,
+                anim_accum: 0.0,
+                bg_mode: 0,
+                show_pixel_grid: false,
+                zoom_scale: initial_scale.unwrap_or(10).clamp(1, 32),
+                zoom_user_adjusted: initial_scale.is_some(),
+                grid_scroll_y: 0.0,
+                signature: 0,
+            }
+        }
+
+        fn reload_from_tail(
+            &mut self,
+            tail_res: Result<(&str, Option<&str>), &str>,
+            parsed: Option<(
+                &HashMap<i32, SpriteData>,
+                &HashMap<i32, crate::PaletteRgba>,
+                &HashMap<String, Vec<i32>>,
+            )>,
+            is_hot: bool,
+        ) -> (bool, bool) {
+            let Some(ref path) = self.script_path else {
+                self.items.clear();
+                self.custom_pal_count = 0;
+                self.error_banner = None;
+                self.is_hard_error = false;
+                return (true, false);
+            };
+
+            match tail_res {
+                Ok((_, syntax_warn)) => {
+                    let Some((sprites, palettes, name_table)) = parsed else {
+                        return (false, false);
+                    };
+
+                    if self.cli_target.is_none() && sprites.is_empty() {
+                        let changed = is_hot && !self.items.is_empty();
+                        self.items.clear();
+                        self.custom_pal_count = palettes.keys().filter(|&&id| id > 0).count();
+                        self.error_banner = syntax_warn.map(|s| s.to_string());
+                        self.is_hard_error = false;
+                        self.signature = 0;
+                        return (true, changed);
+                    }
+
                     match resolve_sprite_items(
-                        &sprites,
-                        &name_table,
-                        cli_target.as_deref(),
-                        &script_path,
+                        sprites,
+                        name_table,
+                        self.cli_target.as_deref(),
+                        path,
                     ) {
                         Ok(resolved) => {
                             let mut gpu_items = Vec::with_capacity(resolved.len());
@@ -3182,160 +3346,159 @@ mod live_ui {
                                 });
                             }
 
-                            if let Some(prev_lbl) = sel_label.as_deref()
+                            if let Some(prev_lbl) = self.selected_label.as_deref()
                                 && let Some(pos) =
                                     gpu_items.iter().position(|it| it.raw.label == prev_lbl)
                             {
-                                *sel_idx = pos;
-                            } else if *sel_idx >= gpu_items.len() {
-                                *sel_idx = gpu_items.len().saturating_sub(1);
+                                self.selected_idx = pos;
+                            } else if self.selected_idx >= gpu_items.len() {
+                                self.selected_idx = gpu_items.len().saturating_sub(1);
                             }
-                            if let Some(cur) = gpu_items.get(*sel_idx) {
-                                *sel_label = Some(cur.raw.label.clone());
-                                if *f_idx >= cur.frame_textures.len() {
-                                    *f_idx = 0;
+                            if let Some(cur) = gpu_items.get(self.selected_idx) {
+                                self.selected_label = Some(cur.raw.label.clone());
+                                if self.frame_idx >= cur.frame_textures.len() {
+                                    self.frame_idx = 0;
                                 }
-                                if !z_adjusted
-                                    && cli_target.is_some()
+                                if !self.zoom_user_adjusted
+                                    && self.cli_target.is_some()
                                     && let Some((_, sp)) = cur.raw.frames.first()
                                 {
                                     let max_dim = sp.width.max(sp.height).max(1) as usize;
-                                    *z_scale = (256 / max_dim).clamp(4, 16);
+                                    self.zoom_scale = (256 / max_dim).clamp(4, 16);
                                 }
                             }
 
-                            *pal_cnt_out = palettes.keys().filter(|&&id| id > 0).count();
-                            *items_out = gpu_items;
-                            *err_out = syntax_warn;
-                            *hard_out = false;
-                            true
+                            let new_sig = compute_spr_signature(&gpu_items);
+                            let changed = is_hot && new_sig != self.signature;
+                            self.signature = new_sig;
+                            self.custom_pal_count = palettes.keys().filter(|&&id| id > 0).count();
+                            self.items = gpu_items;
+                            self.error_banner = syntax_warn.map(|s| s.to_string());
+                            self.is_hard_error = false;
+                            (true, changed)
                         }
                         Err(e) => {
-                            *err_out = Some(format!(
-                                "{} (showing last valid sprites)",
-                                e
-                            ));
-                            *hard_out = true;
-                            false
+                            self.error_banner =
+                                Some(format!("{} (showing last valid sprites)", e));
+                            self.is_hard_error = true;
+                            (false, false)
                         }
                     }
                 }
                 Err(e) => {
-                    *err_out = Some(format!("{} (showing last valid sprites)", e));
-                    *hard_out = true;
-                    false
+                    self.error_banner = Some(format!("{} (showing last valid sprites)", e));
+                    self.is_hard_error = true;
+                    (false, false)
                 }
             }
-        };
+        }
 
-        reload_sprites(
-            &mut items,
-            &mut custom_pal_count,
-            &mut error_banner,
-            &mut is_hard_error,
-            &mut selected_idx,
-            &mut selected_label,
-            &mut frame_idx,
-            &mut zoom_scale,
-            zoom_user_adjusted,
-        );
+        fn title_info(&self) -> String {
+            let src = self
+                .script_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "(none)".to_string());
+            let bg_name = match self.bg_mode {
+                1 => "Black",
+                2 => "White",
+                _ => "Checker",
+            };
+            format!(
+                "{}  |  {} sprite(s)  |  FPS:{} ({})  |  BG:{}",
+                src,
+                self.items.len(),
+                self.anim_fps,
+                if self.playing { "PLAY" } else { "PAUSE" },
+                bg_name
+            )
+        }
 
-        let mut last_snapshot: Vec<(PathBuf, Option<SystemTime>)> =
-            collect_live_watch_snapshot(&script_path);
-        let mut last_poll_time = get_time();
-
-        loop {
-            let now = get_time();
-            let dt = get_frame_time().min(0.1);
-
-            if is_manual_reload_pressed() || (now - last_poll_time) >= 0.2 {
-                last_poll_time = now;
-                let snap = collect_live_watch_snapshot(&script_path);
-                if snap != last_snapshot || is_manual_reload_pressed() {
-                    last_snapshot = snap;
-                    let ok = reload_sprites(
-                        &mut items,
-                        &mut custom_pal_count,
-                        &mut error_banner,
-                        &mut is_hard_error,
-                        &mut selected_idx,
-                        &mut selected_label,
-                        &mut frame_idx,
-                        &mut zoom_scale,
-                        zoom_user_adjusted,
-                    );
-                    if ok {
-                        ui.show_toast("HOT RELOADED".to_string(), COL_GREEN, 90);
+        fn footer_help(&self) -> &'static str {
+            match self.view_mode {
+                SprViewMode::Focus => {
+                    if self.cli_target.is_none() {
+                        "Space:Play/Pause  Left/Right:Step  Up/Down:FPS  Wheel:Zoom  B:BG  G:Grid  S/F12:Save PNG  Esc:All  Ctrl+Tab:Mode"
+                    } else {
+                        "Space:Play/Pause  Left/Right:Step  Up/Down:FPS  Wheel:Zoom  B:BG  G:Grid  S/F12:Save PNG  F5:Reload  Ctrl+Tab:Mode"
                     }
                 }
+                SprViewMode::Grid => {
+                    "Click/Enter:Focus  Arrows:Select  Wheel:Scroll  Space:Play/Pause  [/]:FPS  B:BG  S/F12:Save PNG  Ctrl+Tab:Mode"
+                }
             }
+        }
 
-            // Common keys
+        fn tick(&mut self, dt: f32, ui: &mut UiCtx) {
             if is_key_pressed(KeyCode::B) {
-                bg_mode = (bg_mode + 1) % 3;
+                self.bg_mode = (self.bg_mode + 1) % 3;
             }
             if is_key_pressed(KeyCode::G) {
-                show_pixel_grid = !show_pixel_grid;
+                self.show_pixel_grid = !self.show_pixel_grid;
             }
             if is_key_pressed(KeyCode::Space) {
-                playing = !playing;
+                self.playing = !self.playing;
             }
 
-            // Animation tick
-            if playing && anim_fps > 0 {
-                anim_accum += dt * anim_fps as f32;
-                if anim_accum >= 1.0 {
-                    let steps = anim_accum.floor() as usize;
-                    anim_accum -= steps as f32;
-                    if let Some(cur) = items.get(selected_idx)
+            if self.playing && self.anim_fps > 0 {
+                self.anim_accum += dt * self.anim_fps as f32;
+                if self.anim_accum >= 1.0 {
+                    let steps = self.anim_accum.floor() as usize;
+                    self.anim_accum -= steps as f32;
+                    if let Some(cur) = self.items.get(self.selected_idx)
                         && !cur.frame_textures.is_empty()
                     {
-                        frame_idx = (frame_idx + steps) % cur.frame_textures.len();
+                        self.frame_idx = (self.frame_idx + steps) % cur.frame_textures.len();
                     }
                 }
             }
 
-            // Save PNG (F12 / S)
-            if is_save_png_pressed() && !items.is_empty() {
-                let (export_items, tgt_opt, scale_used): (Vec<SpritePreviewItem>, Option<String>, usize) =
-                    match view_mode {
-                        SprViewMode::Focus => {
-                            if let Some(cur) = items.get(selected_idx) {
-                                let clean_lbl = cur
-                                    .raw
-                                    .label
-                                    .split_whitespace()
-                                    .next()
-                                    .unwrap_or(&cur.raw.label)
-                                    .to_string();
-                                (
-                                    vec![SpritePreviewItem {
-                                        label: cur.raw.label.clone(),
-                                        meta: cur.raw.meta.clone(),
-                                        sort_id: cur.raw.sort_id,
-                                        frames: cur.raw.frames.clone(),
-                                    }],
-                                    Some(clean_lbl),
-                                    zoom_scale.clamp(4, 16),
-                                )
-                            } else {
-                                (Vec::new(), None, 8)
-                            }
+            if is_save_png_pressed()
+                && !self.items.is_empty()
+                && let Some(ref script_path) = self.script_path
+            {
+                let (export_items, tgt_opt, scale_used): (
+                    Vec<SpritePreviewItem>,
+                    Option<String>,
+                    usize,
+                ) = match self.view_mode {
+                    SprViewMode::Focus => {
+                        if let Some(cur) = self.items.get(self.selected_idx) {
+                            let clean_lbl = cur
+                                .raw
+                                .label
+                                .split_whitespace()
+                                .next()
+                                .unwrap_or(&cur.raw.label)
+                                .to_string();
+                            (
+                                vec![SpritePreviewItem {
+                                    label: cur.raw.label.clone(),
+                                    meta: cur.raw.meta.clone(),
+                                    sort_id: cur.raw.sort_id,
+                                    frames: cur.raw.frames.clone(),
+                                }],
+                                Some(clean_lbl),
+                                self.zoom_scale.clamp(4, 16),
+                            )
+                        } else {
+                            (Vec::new(), None, 8)
                         }
-                        SprViewMode::Grid => (
-                            items
-                                .iter()
-                                .map(|g| SpritePreviewItem {
-                                    label: g.raw.label.clone(),
-                                    meta: g.raw.meta.clone(),
-                                    sort_id: g.raw.sort_id,
-                                    frames: g.raw.frames.clone(),
-                                })
-                                .collect(),
-                            None,
-                            4,
-                        ),
-                    };
+                    }
+                    SprViewMode::Grid => (
+                        self.items
+                            .iter()
+                            .map(|g| SpritePreviewItem {
+                                label: g.raw.label.clone(),
+                                meta: g.raw.meta.clone(),
+                                sort_id: g.raw.sort_id,
+                                frames: g.raw.frames.clone(),
+                            })
+                            .collect(),
+                        None,
+                        4,
+                    ),
+                };
 
                 if !export_items.is_empty() {
                     let total_f: usize = export_items.iter().map(|i| i.frames.len()).sum();
@@ -3344,13 +3507,14 @@ mod live_ui {
                         script_path.display(),
                         export_items.len(),
                         total_f,
-                        custom_pal_count,
+                        self.custom_pal_count,
                         scale_used
                     );
                     let (rgba, w, h) =
                         render_sprites_overview_rgba(&export_items, &header_title, scale_used);
-                    let base = spr_output_base_name(&script_path, tgt_opt.as_deref());
-                    let out_path = next_numbered_output_path(Path::new("screenshots"), &base, "png");
+                    let base = spr_output_base_name(script_path, tgt_opt.as_deref());
+                    let out_path =
+                        next_numbered_output_path(Path::new("screenshots"), &base, "png");
                     match write_rgba_png(&out_path, &rgba, w, h) {
                         Ok(()) => {
                             println!("[uk spr] Saved {}", out_path.display());
@@ -3367,97 +3531,88 @@ mod live_ui {
                 }
             }
 
-            clear_background(COL_BG);
+            if self.items.is_empty() {
+                return;
+            }
 
-            let bg_name = match bg_mode {
-                1 => "Black",
-                2 => "White",
-                _ => "Checker",
-            };
-            let title_info = format!(
-                "{}  |  {} sprite(s)  |  FPS:{} ({})  |  BG:{}",
-                script_path.display(),
-                items.len(),
-                anim_fps,
-                if playing { "PLAY" } else { "PAUSE" },
-                bg_name
-            );
-            let footer_help = match view_mode {
+            match self.view_mode {
                 SprViewMode::Focus => {
-                    if cli_target.is_none() {
-                        "Space:Play/Pause  Left/Right:Step  Up/Down:FPS  Wheel:Zoom  B:BG  G:Grid  S/F12:Save PNG  Esc:All Sprites"
-                    } else {
-                        "Space:Play/Pause  Left/Right:Step  Up/Down:FPS  Wheel:Zoom  B:BG  G:Grid  S/F12:Save PNG  F5:Reload"
+                    if self.cli_target.is_none() && is_key_pressed(KeyCode::Escape) {
+                        self.view_mode = SprViewMode::Grid;
+                        return;
+                    }
+                    if is_key_pressed(KeyCode::Up) {
+                        self.anim_fps = (self.anim_fps + 2).min(30);
+                    }
+                    if is_key_pressed(KeyCode::Down) {
+                        self.anim_fps = self.anim_fps.saturating_sub(2).max(2);
+                    }
+                    let (_, wheel_y) = mouse_wheel();
+                    if wheel_y > 0.0 || is_key_pressed(KeyCode::Equal) {
+                        self.zoom_scale = (self.zoom_scale + 1).min(32);
+                        self.zoom_user_adjusted = true;
+                    } else if wheel_y < 0.0 || is_key_pressed(KeyCode::Minus) {
+                        self.zoom_scale = self.zoom_scale.saturating_sub(1).max(1);
+                        self.zoom_user_adjusted = true;
+                    }
+                    if let Some(cur) = self.items.get(self.selected_idx) {
+                        let n_frames = cur.frame_textures.len().max(1);
+                        if is_key_pressed(KeyCode::Left) {
+                            self.playing = false;
+                            self.frame_idx = (self.frame_idx + n_frames - 1) % n_frames;
+                        }
+                        if is_key_pressed(KeyCode::Right) {
+                            self.playing = false;
+                            self.frame_idx = (self.frame_idx + 1) % n_frames;
+                        }
                     }
                 }
                 SprViewMode::Grid => {
-                    "Click/Enter:Focus  Arrows:Select  Wheel:Scroll  Space:Play/Pause  [/]:FPS  B:BG  S/F12:Save PNG"
+                    if is_key_pressed(KeyCode::LeftBracket) {
+                        self.anim_fps = self.anim_fps.saturating_sub(2).max(2);
+                    }
+                    if is_key_pressed(KeyCode::RightBracket) {
+                        self.anim_fps = (self.anim_fps + 2).min(30);
+                    }
+                    if is_key_pressed(KeyCode::Enter) {
+                        self.frame_idx = 0;
+                        if !self.zoom_user_adjusted
+                            && let Some(cur) = self.items.get(self.selected_idx)
+                            && let Some((_, sp)) = cur.raw.frames.first()
+                        {
+                            let max_dim = sp.width.max(sp.height).max(1) as usize;
+                            self.zoom_scale = (256 / max_dim).clamp(4, 16);
+                        }
+                        self.view_mode = SprViewMode::Focus;
+                    }
                 }
-            };
+            }
+        }
 
-            let (content_top, content_bottom) = ui.tick_and_draw_chrome(
-                "SPR PREVIEW",
-                &title_info,
-                error_banner.as_deref(),
-                is_hard_error,
-                footer_help,
-            );
+        fn draw(&mut self, content_top: f32, content_bottom: f32, now: f64, ui: &UiCtx) {
             let sw = screen_width();
             let area_h = (content_bottom - content_top).max(40.0);
 
-            if items.is_empty() {
-                ui.text(
-                    "Waiting for valid @SPRITE definitions...",
-                    24.0,
-                    content_top + 28.0,
-                    16,
-                    COL_SUBTEXT,
-                );
-                next_frame().await;
-                continue;
+            if self.items.is_empty() {
+                let msg = match &self.script_path {
+                    Some(p) => format!("No @SPRITE definitions found in `{}`", p.display()),
+                    None => "No @SPRITE definitions found (no script file)".to_string(),
+                };
+                ui.text(&msg, 24.0, content_top + 28.0, 16, COL_SUBTEXT);
+                return;
             }
 
-            match view_mode {
+            match self.view_mode {
                 SprViewMode::Focus => {
-                    if cli_target.is_none() && is_key_pressed(KeyCode::Escape) {
-                        view_mode = SprViewMode::Grid;
-                        next_frame().await;
-                        continue;
-                    }
-                    if is_key_pressed(KeyCode::Up) {
-                        anim_fps = (anim_fps + 2).min(30);
-                    }
-                    if is_key_pressed(KeyCode::Down) {
-                        anim_fps = anim_fps.saturating_sub(2).max(2);
-                    }
-
-                    let (_, wheel_y) = mouse_wheel();
-                    if wheel_y > 0.0 || is_key_pressed(KeyCode::Equal) {
-                        zoom_scale = (zoom_scale + 1).min(32);
-                        zoom_user_adjusted = true;
-                    } else if wheel_y < 0.0 || is_key_pressed(KeyCode::Minus) {
-                        zoom_scale = zoom_scale.saturating_sub(1).max(1);
-                        zoom_user_adjusted = true;
-                    }
-
-                    if let Some(cur) = items.get(selected_idx) {
+                    if let Some(cur) = self.items.get(self.selected_idx) {
                         let n_frames = cur.frame_textures.len().max(1);
-                        if is_key_pressed(KeyCode::Left) {
-                            playing = false;
-                            frame_idx = (frame_idx + n_frames - 1) % n_frames;
-                        }
-                        if is_key_pressed(KeyCode::Right) {
-                            playing = false;
-                            frame_idx = (frame_idx + 1) % n_frames;
-                        }
-                        let f_idx = frame_idx.min(n_frames - 1);
+                        let f_idx = self.frame_idx.min(n_frames - 1);
                         let (frame_id, ref sp) = cur.raw.frames[f_idx];
                         let tex = &cur.frame_textures[f_idx];
 
                         let strip_h = 96.0f32;
                         let main_h = (area_h - strip_h).max(80.0);
 
-                        // Metadata bar inside Focus view
                         let info_line = format!(
                             "{}   [{}]   frame {}/{} (#{})   zoom:{}x   grid:{}",
                             cur.raw.label,
@@ -3465,13 +3620,13 @@ mod live_ui {
                             f_idx + 1,
                             n_frames,
                             frame_id,
-                            zoom_scale,
-                            if show_pixel_grid { "ON" } else { "OFF" }
+                            self.zoom_scale,
+                            if self.show_pixel_grid { "ON" } else { "OFF" }
                         );
                         ui.text(&info_line, 16.0, content_top + 10.0, 8, COL_YELLOW);
 
-                        let draw_w = sp.width as f32 * zoom_scale as f32;
-                        let draw_h = sp.height as f32 * zoom_scale as f32;
+                        let draw_w = sp.width as f32 * self.zoom_scale as f32;
+                        let draw_h = sp.height as f32 * self.zoom_scale as f32;
                         let cx = ((sw - draw_w) * 0.5).floor();
                         let cy = (content_top + 26.0 + (main_h - 26.0 - draw_h) * 0.5)
                             .max(content_top + 26.0)
@@ -3482,8 +3637,8 @@ mod live_ui {
                             cy,
                             draw_w,
                             draw_h,
-                            bg_mode,
-                            (zoom_scale as f32).max(8.0),
+                            self.bg_mode,
+                            (self.zoom_scale as f32).max(8.0),
                         );
                         draw_texture_ex(
                             tex,
@@ -3496,18 +3651,18 @@ mod live_ui {
                             },
                         );
 
-                        if show_pixel_grid && zoom_scale >= 4 {
-                            let grid_col = if bg_mode == 2 {
+                        if self.show_pixel_grid && self.zoom_scale >= 4 {
+                            let grid_col = if self.bg_mode == 2 {
                                 Color::new(0.0, 0.0, 0.0, 0.28)
                             } else {
                                 Color::new(1.0, 1.0, 1.0, 0.22)
                             };
                             for gx in 1..sp.width as usize {
-                                let lx = cx + (gx * zoom_scale) as f32;
+                                let lx = cx + (gx * self.zoom_scale) as f32;
                                 draw_line(lx, cy, lx, cy + draw_h, 1.0, grid_col);
                             }
                             for gy in 1..sp.height as usize {
-                                let ly = cy + (gy * zoom_scale) as f32;
+                                let ly = cy + (gy * self.zoom_scale) as f32;
                                 draw_line(cx, ly, cx + draw_w, ly, 1.0, grid_col);
                             }
                         }
@@ -3561,8 +3716,8 @@ mod live_ui {
                             let hovered =
                                 mx >= tx && mx <= tx + box_w && my >= ty && my <= ty + box_h;
                             if hovered && clicked {
-                                playing = false;
-                                frame_idx = idx;
+                                self.playing = false;
+                                self.frame_idx = idx;
                             }
 
                             draw_rectangle(
@@ -3574,7 +3729,7 @@ mod live_ui {
                             );
                             let sx = (tx + (box_w - fw) * 0.5).floor();
                             let sy = (ty + 4.0 + (thumb_max_h - fh) * 0.5).floor();
-                            draw_sprite_bg_rect(sx, sy, fw, fh, bg_mode, 6.0);
+                            draw_sprite_bg_rect(sx, sy, fw, fh, self.bg_mode, 6.0);
                             draw_texture_ex(
                                 ftex,
                                 sx,
@@ -3614,71 +3769,53 @@ mod live_ui {
                     }
                 }
                 SprViewMode::Grid => {
-                    if is_key_pressed(KeyCode::LeftBracket) {
-                        anim_fps = anim_fps.saturating_sub(2).max(2);
-                    }
-                    if is_key_pressed(KeyCode::RightBracket) {
-                        anim_fps = (anim_fps + 2).min(30);
-                    }
-
                     let pad = 14.0f32;
                     let card_w = 136.0f32;
                     let card_h = 116.0f32;
                     let cols = (((sw - pad) / (card_w + pad)).floor() as usize).max(1);
-                    let rows = (items.len() + cols - 1) / cols;
+                    let rows = (self.items.len() + cols - 1) / cols;
                     let total_grid_h = pad + rows as f32 * (card_h + pad);
                     let max_scroll = (total_grid_h - area_h).max(0.0);
 
                     let (_, wheel_y) = mouse_wheel();
                     if wheel_y != 0.0 {
-                        grid_scroll_y = (grid_scroll_y - wheel_y * 42.0).clamp(0.0, max_scroll);
+                        self.grid_scroll_y =
+                            (self.grid_scroll_y - wheel_y * 42.0).clamp(0.0, max_scroll);
                     }
 
                     let mut nav_changed = false;
-                    if is_key_pressed(KeyCode::Right) && selected_idx + 1 < items.len() {
-                        selected_idx += 1;
+                    if is_key_pressed(KeyCode::Right) && self.selected_idx + 1 < self.items.len() {
+                        self.selected_idx += 1;
                         nav_changed = true;
                     }
-                    if is_key_pressed(KeyCode::Left) && selected_idx > 0 {
-                        selected_idx -= 1;
+                    if is_key_pressed(KeyCode::Left) && self.selected_idx > 0 {
+                        self.selected_idx -= 1;
                         nav_changed = true;
                     }
-                    if is_key_pressed(KeyCode::Down) && selected_idx + cols < items.len() {
-                        selected_idx += cols;
+                    if is_key_pressed(KeyCode::Down) && self.selected_idx + cols < self.items.len()
+                    {
+                        self.selected_idx += cols;
                         nav_changed = true;
                     }
-                    if is_key_pressed(KeyCode::Up) && selected_idx >= cols {
-                        selected_idx -= cols;
+                    if is_key_pressed(KeyCode::Up) && self.selected_idx >= cols {
+                        self.selected_idx -= cols;
                         nav_changed = true;
                     }
                     if nav_changed {
-                        selected_label = items.get(selected_idx).map(|i| i.raw.label.clone());
-                        let sel_row = selected_idx / cols;
+                        self.selected_label =
+                            self.items.get(self.selected_idx).map(|i| i.raw.label.clone());
+                        let sel_row = self.selected_idx / cols;
                         let row_top = pad + sel_row as f32 * (card_h + pad);
                         let row_bot = row_top + card_h + pad;
-                        if row_top < grid_scroll_y {
-                            grid_scroll_y = row_top;
-                        } else if row_bot > grid_scroll_y + area_h {
-                            grid_scroll_y = (row_bot - area_h).clamp(0.0, max_scroll);
+                        if row_top < self.grid_scroll_y {
+                            self.grid_scroll_y = row_top;
+                        } else if row_bot > self.grid_scroll_y + area_h {
+                            self.grid_scroll_y = (row_bot - area_h).clamp(0.0, max_scroll);
                         }
                     }
 
-                    if is_key_pressed(KeyCode::Enter) {
-                        frame_idx = 0;
-                        if !zoom_user_adjusted
-                            && let Some(cur) = items.get(selected_idx)
-                            && let Some((_, sp)) = cur.raw.frames.first()
-                        {
-                            let max_dim = sp.width.max(sp.height).max(1) as usize;
-                            zoom_scale = (256 / max_dim).clamp(4, 16);
-                        }
-                        view_mode = SprViewMode::Focus;
-                        next_frame().await;
-                        continue;
-                    }
-
-                    let global_anim_step = if playing && anim_fps > 0 {
-                        (now * anim_fps as f64).floor() as usize
+                    let global_anim_step = if self.playing && self.anim_fps > 0 {
+                        (now * self.anim_fps as f64).floor() as usize
                     } else {
                         0
                     };
@@ -3686,11 +3823,12 @@ mod live_ui {
                     let (mx, my) = mouse_position();
                     let clicked = is_mouse_button_pressed(MouseButton::Left);
 
-                    for (idx, item) in items.iter().enumerate() {
+                    for (idx, item) in self.items.iter().enumerate() {
                         let col = idx % cols;
                         let row = idx / cols;
                         let cx = pad + col as f32 * (card_w + pad);
-                        let cy = content_top + pad + row as f32 * (card_h + pad) - grid_scroll_y;
+                        let cy =
+                            content_top + pad + row as f32 * (card_h + pad) - self.grid_scroll_y;
                         if cy + card_h < content_top || cy > content_bottom {
                             continue;
                         }
@@ -3701,21 +3839,21 @@ mod live_ui {
                             && my <= (cy + card_h).min(content_bottom);
 
                         if in_bounds && clicked {
-                            selected_idx = idx;
-                            selected_label = Some(item.raw.label.clone());
-                            frame_idx = 0;
-                            if !zoom_user_adjusted
+                            self.selected_idx = idx;
+                            self.selected_label = Some(item.raw.label.clone());
+                            self.frame_idx = 0;
+                            if !self.zoom_user_adjusted
                                 && let Some((_, sp)) = item.raw.frames.first()
                             {
                                 let max_dim = sp.width.max(sp.height).max(1) as usize;
-                                zoom_scale = (256 / max_dim).clamp(4, 16);
+                                self.zoom_scale = (256 / max_dim).clamp(4, 16);
                             }
-                            view_mode = SprViewMode::Focus;
+                            self.view_mode = SprViewMode::Focus;
                             break;
                         }
 
                         draw_rectangle(cx, cy, card_w, card_h, COL_PANEL);
-                        let is_sel = idx == selected_idx;
+                        let is_sel = idx == self.selected_idx;
                         draw_rectangle_lines(
                             cx,
                             cy,
@@ -3750,7 +3888,7 @@ mod live_ui {
                             let sx = (cx + (card_w - dw) * 0.5).floor();
                             let sy = (cy + 28.0 + (preview_box_h - dh) * 0.5).floor();
 
-                            draw_sprite_bg_rect(sx, sy, dw, dh, bg_mode, 6.0);
+                            draw_sprite_bg_rect(sx, sy, dw, dh, self.bg_mode, 6.0);
                             draw_texture_ex(
                                 tex,
                                 sx,
@@ -3773,13 +3911,11 @@ mod live_ui {
                     }
                 }
             }
-
-            next_frame().await;
         }
     }
 
     // ==========================================
-    // ② `uk preview sfx` ライブウィンドウ
+    // ② SFX 状態・更新・描画
     // ==========================================
 
     struct GpuSoundItem {
@@ -3815,265 +3951,323 @@ mod live_ui {
             .collect()
     }
 
-    pub async fn run_live_sfx(script_path: Option<PathBuf>, cli_target: Option<String>) {
-        let mut ui = UiCtx::new();
-        let watch_path: Option<PathBuf> = script_path.clone().or_else(|| {
-            let default_rb = PathBuf::from("game.rb");
-            if default_rb.exists() {
-                Some(default_rb)
-            } else {
-                None
+    async fn start_entry_playback(
+        entry: &SoundPreviewEntry,
+        looped: bool,
+        active_sound: &mut Option<Sound>,
+        active_id_key: &mut Option<String>,
+        active_started_at: &mut f64,
+        active_duration: &mut f32,
+        active_looped: &mut bool,
+        is_playing_flag: &mut bool,
+    ) {
+        if let Some(prev) = active_sound.take() {
+            stop_sound(&prev);
+        }
+        if entry.wav_bytes.is_empty() {
+            *is_playing_flag = false;
+            return;
+        }
+        if let Ok(snd) = load_sound_from_bytes(&entry.wav_bytes).await {
+            play_sound(
+                &snd,
+                PlaySoundParams {
+                    looped,
+                    volume: 1.0,
+                },
+            );
+            *active_sound = Some(snd);
+            *active_id_key = Some(entry.id_key.clone());
+            *active_started_at = get_time();
+            *active_duration = entry.stats.duration_sec.max(0.01);
+            *active_looped = looped;
+            *is_playing_flag = true;
+        }
+    }
+
+    struct SfxPreviewState {
+        script_path: Option<PathBuf>,
+        watch_path: Option<PathBuf>,
+        cli_target: Option<String>,
+        items: Vec<GpuSoundItem>,
+        changed_badges: HashSet<String>,
+        error_banner: Option<String>,
+        is_hard_error: bool,
+        selected_idx: usize,
+        selected_key: Option<String>,
+        list_scroll_y: f32,
+        active_sound: Option<Sound>,
+        active_id_key: Option<String>,
+        active_started_at: f64,
+        active_duration: f32,
+        active_looped: bool,
+        is_playing_flag: bool,
+        sfx_loop_enabled: bool,
+    }
+
+    impl SfxPreviewState {
+        fn new(
+            script_path: Option<PathBuf>,
+            watch_path: Option<PathBuf>,
+            cli_target: Option<String>,
+        ) -> Self {
+            Self {
+                script_path,
+                watch_path,
+                cli_target,
+                items: Vec::new(),
+                changed_badges: HashSet::new(),
+                error_banner: None,
+                is_hard_error: false,
+                selected_idx: 0,
+                selected_key: None,
+                list_scroll_y: 0.0,
+                active_sound: None,
+                active_id_key: None,
+                active_started_at: 0.0,
+                active_duration: 0.0,
+                active_looped: false,
+                is_playing_flag: false,
+                sfx_loop_enabled: false,
             }
-        });
+        }
 
-        let mut items: Vec<GpuSoundItem> = Vec::new();
-        let mut changed_badges: HashSet<String> = HashSet::new();
-        let mut error_banner: Option<String>;
-        let mut is_hard_error: bool;
-
-        let mut selected_idx: usize = 0;
-        let mut selected_key: Option<String> = None;
-        let mut list_scroll_y: f32 = 0.0;
-
-        let mut active_sound: Option<Sound> = None;
-        let mut active_id_key: Option<String> = None;
-        let mut active_started_at: f64 = 0.0;
-        let mut active_duration: f32 = 0.0;
-        let mut active_looped: bool = false;
-        let mut is_playing_flag: bool = false;
-        let mut sfx_loop_enabled: bool = false;
-
-        async fn start_entry_playback(
-            entry: &SoundPreviewEntry,
-            looped: bool,
-            active_sound: &mut Option<Sound>,
-            active_id_key: &mut Option<String>,
-            active_started_at: &mut f64,
-            active_duration: &mut f32,
-            active_looped: &mut bool,
-            is_playing_flag: &mut bool,
-        ) {
-            if let Some(prev) = active_sound.take() {
+        fn stop_playback(&mut self) {
+            if let Some(prev) = self.active_sound.take() {
                 stop_sound(&prev);
             }
-            if entry.wav_bytes.is_empty() {
-                *is_playing_flag = false;
-                return;
-            }
-            if let Ok(snd) = load_sound_from_bytes(&entry.wav_bytes).await {
-                play_sound(
-                    &snd,
-                    PlaySoundParams {
-                        looped,
-                        volume: 1.0,
-                    },
-                );
-                *active_sound = Some(snd);
-                *active_id_key = Some(entry.id_key.clone());
-                *active_started_at = get_time();
-                *active_duration = entry.stats.duration_sec.max(0.01);
-                *active_looped = looped;
-                *is_playing_flag = true;
-            }
+            self.is_playing_flag = false;
         }
 
-        // Initial load
-        match resolve_sound_preview_entries(script_path.as_deref(), cli_target.as_deref()) {
-            Ok((entries, warn)) => {
-                items = build_gpu_sound_items(entries);
-                error_banner = warn;
-                is_hard_error = false;
-                if let Some(first) = items.first() {
-                    selected_key = Some(first.entry.id_key.clone());
-                    // Target specified -> auto-play immediately (@MUSIC looped, @SFX once)
-                    if cli_target.is_some() {
-                        let looped = first.entry.is_music || sfx_loop_enabled;
-                        start_entry_playback(
-                            &first.entry,
-                            looped,
-                            &mut active_sound,
-                            &mut active_id_key,
-                            &mut active_started_at,
-                            &mut active_duration,
-                            &mut active_looped,
-                            &mut is_playing_flag,
-                        )
-                        .await;
+        async fn reload(
+            &mut self,
+            tail_res: Option<Result<(&str, Option<&str>), &str>>,
+            is_hot: bool,
+            is_active_tab: bool,
+            ui: &mut UiCtx,
+        ) -> (bool, bool) {
+            if self.cli_target.is_none() {
+                match tail_res {
+                    None => {
+                        self.items.clear();
+                        self.changed_badges.clear();
+                        self.error_banner = None;
+                        self.is_hard_error = false;
+                        return (true, false);
+                    }
+                    Some(Err(e)) => {
+                        self.error_banner =
+                            Some(format!("{} (keeping last valid sound definitions)", e));
+                        self.is_hard_error = true;
+                        return (false, false);
+                    }
+                    Some(Ok((tail, syntax_warn))) => {
+                        let (sfx_map, music_map) = crate::sound::parse_tail_sounds(tail);
+                        if sfx_map.is_empty() && music_map.is_empty() {
+                            let changed = is_hot && !self.items.is_empty();
+                            self.items.clear();
+                            self.changed_badges.clear();
+                            self.error_banner = syntax_warn.map(|s| s.to_string());
+                            self.is_hard_error = false;
+                            return (true, changed);
+                        }
                     }
                 }
             }
-            Err(e) => {
-                error_banner = Some(e);
-                is_hard_error = true;
-            }
-        }
 
-        let mut last_snapshot = watch_path
-            .as_deref()
-            .map(collect_live_watch_snapshot)
-            .unwrap_or_default();
-        let mut last_poll_time = get_time();
+            let prev_entries: Vec<SoundPreviewEntry> =
+                self.items.iter().map(|i| i.entry.clone()).collect();
+            let eff_path = self.script_path.as_deref().or(self.watch_path.as_deref());
+            let resolve_path = if self.cli_target.is_some() {
+                self.script_path.as_deref()
+            } else {
+                eff_path
+            };
 
-        loop {
-            let now = get_time();
+            match resolve_sound_preview_entries(resolve_path, self.cli_target.as_deref()) {
+                Ok((new_entries, warn)) => {
+                    let (changed_set, auto_play_idx) = if is_hot {
+                        detect_changed_sound_entries(&prev_entries, &new_entries)
+                    } else {
+                        (HashSet::new(), None)
+                    };
+                    let any_changed = is_hot
+                        && (!changed_set.is_empty() || prev_entries.len() != new_entries.len());
 
-            // Non-looping playback auto-finish check
-            if is_playing_flag && !active_looped && (now - active_started_at) as f32 > active_duration
-            {
-                is_playing_flag = false;
-            }
+                    self.items = build_gpu_sound_items(new_entries);
+                    self.error_banner = warn;
+                    self.is_hard_error = false;
+                    self.changed_badges = changed_set;
 
-            // Hot-reload polling
-            if let Some(ref wp) = watch_path
-                && (is_manual_reload_pressed() || (now - last_poll_time) >= 0.2)
-            {
-                last_poll_time = now;
-                let snap = collect_live_watch_snapshot(wp);
-                if snap != last_snapshot || is_manual_reload_pressed() {
-                    last_snapshot = snap;
-                    let prev_entries: Vec<SoundPreviewEntry> =
-                        items.iter().map(|i| i.entry.clone()).collect();
-
-                    match resolve_sound_preview_entries(
-                        script_path.as_deref(),
-                        cli_target.as_deref(),
-                    ) {
-                        Ok((new_entries, warn)) => {
-                            let (changed_set, auto_play_idx) =
-                                detect_changed_sound_entries(&prev_entries, &new_entries);
-                            items = build_gpu_sound_items(new_entries);
-                            error_banner = warn;
-                            is_hard_error = false;
-                            changed_badges = changed_set;
-
-                            if cli_target.is_some() {
-                                selected_idx = 0;
-                                if let Some(cur) = items.first() {
-                                    selected_key = Some(cur.entry.id_key.clone());
-                                    if prev_entries.is_empty() || auto_play_idx.is_some() {
-                                        let looped = cur.entry.is_music || sfx_loop_enabled;
-                                        start_entry_playback(
-                                            &cur.entry,
-                                            looped,
-                                            &mut active_sound,
-                                            &mut active_id_key,
-                                            &mut active_started_at,
-                                            &mut active_duration,
-                                            &mut active_looped,
-                                            &mut is_playing_flag,
-                                        )
-                                        .await;
-                                        ui.show_toast(
-                                            format!("RELOADED & PLAYING {}", cur.entry.label),
-                                            COL_GREEN,
-                                            110,
-                                        );
-                                    } else {
-                                        ui.show_toast("HOT RELOADED".to_string(), COL_GREEN, 80);
-                                    }
-                                }
-                            } else if let Some(idx) = auto_play_idx {
-                                // Target omitted: auto-select & auto-play modified/added sound!
-                                selected_idx = idx.min(items.len().saturating_sub(1));
-                                if let Some(cur) = items.get(selected_idx) {
-                                    selected_key = Some(cur.entry.id_key.clone());
-                                    let looped = cur.entry.is_music || sfx_loop_enabled;
-                                    start_entry_playback(
-                                        &cur.entry,
-                                        looped,
-                                        &mut active_sound,
-                                        &mut active_id_key,
-                                        &mut active_started_at,
-                                        &mut active_duration,
-                                        &mut active_looped,
-                                        &mut is_playing_flag,
-                                    )
-                                    .await;
-                                    ui.show_toast(
-                                        format!("AUTO-PLAY CHANGED: {}", cur.entry.label),
-                                        COL_GREEN,
-                                        120,
-                                    );
-                                }
-                            } else {
-                                if let Some(ref k) = selected_key
-                                    && let Some(pos) =
-                                        items.iter().position(|i| &i.entry.id_key == k)
-                                {
-                                    selected_idx = pos;
-                                } else if selected_idx >= items.len() {
-                                    selected_idx = items.len().saturating_sub(1);
-                                }
-                                ui.show_toast("HOT RELOADED".to_string(), COL_GREEN, 80);
+                    if !is_hot {
+                        if let Some(first) = self.items.first() {
+                            self.selected_key = Some(first.entry.id_key.clone());
+                            if self.cli_target.is_some() && is_active_tab {
+                                let looped = first.entry.is_music || self.sfx_loop_enabled;
+                                start_entry_playback(
+                                    &first.entry,
+                                    looped,
+                                    &mut self.active_sound,
+                                    &mut self.active_id_key,
+                                    &mut self.active_started_at,
+                                    &mut self.active_duration,
+                                    &mut self.active_looped,
+                                    &mut self.is_playing_flag,
+                                )
+                                .await;
                             }
                         }
-                        Err(e) => {
-                            error_banner = Some(format!(
-                                "{} (keeping last valid sound definitions)",
-                                e
-                            ));
-                            is_hard_error = true;
+                    } else if self.cli_target.is_some() {
+                        self.selected_idx = 0;
+                        if let Some(cur) = self.items.first() {
+                            self.selected_key = Some(cur.entry.id_key.clone());
+                            if is_active_tab && (prev_entries.is_empty() || auto_play_idx.is_some())
+                            {
+                                let looped = cur.entry.is_music || self.sfx_loop_enabled;
+                                start_entry_playback(
+                                    &cur.entry,
+                                    looped,
+                                    &mut self.active_sound,
+                                    &mut self.active_id_key,
+                                    &mut self.active_started_at,
+                                    &mut self.active_duration,
+                                    &mut self.active_looped,
+                                    &mut self.is_playing_flag,
+                                )
+                                .await;
+                                ui.show_toast(
+                                    format!("RELOADED & PLAYING {}", cur.entry.label),
+                                    COL_GREEN,
+                                    110,
+                                );
+                            }
                         }
+                    } else if let Some(idx) = auto_play_idx {
+                        self.selected_idx = idx.min(self.items.len().saturating_sub(1));
+                        if let Some(cur) = self.items.get(self.selected_idx) {
+                            self.selected_key = Some(cur.entry.id_key.clone());
+                            if is_active_tab {
+                                let looped = cur.entry.is_music || self.sfx_loop_enabled;
+                                start_entry_playback(
+                                    &cur.entry,
+                                    looped,
+                                    &mut self.active_sound,
+                                    &mut self.active_id_key,
+                                    &mut self.active_started_at,
+                                    &mut self.active_duration,
+                                    &mut self.active_looped,
+                                    &mut self.is_playing_flag,
+                                )
+                                .await;
+                                ui.show_toast(
+                                    format!("AUTO-PLAY CHANGED: {}", cur.entry.label),
+                                    COL_GREEN,
+                                    120,
+                                );
+                            }
+                        }
+                    } else if let Some(ref k) = self.selected_key
+                        && let Some(pos) = self.items.iter().position(|i| &i.entry.id_key == k)
+                    {
+                        self.selected_idx = pos;
+                    } else if self.selected_idx >= self.items.len() {
+                        self.selected_idx = self.items.len().saturating_sub(1);
                     }
+
+                    (true, any_changed)
+                }
+                Err(e) => {
+                    self.error_banner =
+                        Some(format!("{} (keeping last valid sound definitions)", e));
+                    self.is_hard_error = true;
+                    (false, false)
                 }
             }
+        }
 
-            // Toggle loop (`L`)
+        fn title_info(&self) -> String {
+            let src_disp = self
+                .script_path
+                .as_deref()
+                .or(self.watch_path.as_deref())
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "(inline/preset)".to_string());
+            format!(
+                "{}  |  {} sound(s)  |  SFX Loop:{}",
+                src_disp,
+                self.items.len(),
+                if self.sfx_loop_enabled { "ON" } else { "OFF" }
+            )
+        }
+
+        fn footer_help(&self) -> &'static str {
+            if self.cli_target.is_none() {
+                "Up/Down/Click:Select & Play  Space:Play/Stop  L:Loop  W:Save WAV  S/F12:Save PNG  Ctrl+Tab:Mode"
+            } else {
+                "Space/Click:Play/Stop  L:Loop  W:Save WAV  S/F12:Save PNG  F5:Reload  Ctrl+Tab:Mode"
+            }
+        }
+
+        fn tick_playback_finish(&mut self, now: f64) {
+            if self.is_playing_flag
+                && !self.active_looped
+                && (now - self.active_started_at) as f32 > self.active_duration
+            {
+                self.is_playing_flag = false;
+            }
+        }
+
+        async fn tick(&mut self, ui: &mut UiCtx) {
             if is_key_pressed(KeyCode::L) {
-                sfx_loop_enabled = !sfx_loop_enabled;
-                if let Some(cur) = items.get(selected_idx) {
+                self.sfx_loop_enabled = !self.sfx_loop_enabled;
+                if let Some(cur) = self.items.get(self.selected_idx) {
                     let looped = if cur.entry.is_music {
-                        !active_looped
+                        !self.active_looped
                     } else {
-                        sfx_loop_enabled
+                        self.sfx_loop_enabled
                     };
-                    if is_playing_flag {
+                    if self.is_playing_flag {
                         start_entry_playback(
                             &cur.entry,
                             looped,
-                            &mut active_sound,
-                            &mut active_id_key,
-                            &mut active_started_at,
-                            &mut active_duration,
-                            &mut active_looped,
-                            &mut is_playing_flag,
+                            &mut self.active_sound,
+                            &mut self.active_id_key,
+                            &mut self.active_started_at,
+                            &mut self.active_duration,
+                            &mut self.active_looped,
+                            &mut self.is_playing_flag,
                         )
                         .await;
                     }
                 }
             }
 
-            // Space: Play / Replay / Stop loop
             if is_key_pressed(KeyCode::Space)
-                && let Some(cur) = items.get(selected_idx)
+                && let Some(cur) = self.items.get(self.selected_idx)
             {
-                if is_playing_flag
-                    && active_looped
-                    && active_id_key.as_deref() == Some(cur.entry.id_key.as_str())
+                if self.is_playing_flag
+                    && self.active_looped
+                    && self.active_id_key.as_deref() == Some(cur.entry.id_key.as_str())
                 {
-                    if let Some(prev) = active_sound.take() {
-                        stop_sound(&prev);
-                    }
-                    is_playing_flag = false;
+                    self.stop_playback();
                 } else {
-                    let looped = cur.entry.is_music || sfx_loop_enabled;
+                    let looped = cur.entry.is_music || self.sfx_loop_enabled;
                     start_entry_playback(
                         &cur.entry,
                         looped,
-                        &mut active_sound,
-                        &mut active_id_key,
-                        &mut active_started_at,
-                        &mut active_duration,
-                        &mut active_looped,
-                        &mut is_playing_flag,
+                        &mut self.active_sound,
+                        &mut self.active_id_key,
+                        &mut self.active_started_at,
+                        &mut self.active_duration,
+                        &mut self.active_looped,
+                        &mut self.is_playing_flag,
                     )
                     .await;
                 }
             }
 
-            // Save PNG (`F12` or `S`)
             if is_save_png_pressed()
-                && let Some(cur) = items.get(selected_idx)
+                && let Some(cur) = self.items.get(self.selected_idx)
             {
                 let e = &cur.entry;
                 let (rgba, w, h) = render_waveform_png(
@@ -4087,7 +4281,7 @@ mod live_ui {
                         None
                     },
                 );
-                let eff_path = script_path.as_deref().or(watch_path.as_deref());
+                let eff_path = self.script_path.as_deref().or(self.watch_path.as_deref());
                 let base = sfx_png_output_base_name(eff_path, Some(&e.label), e.is_inline);
                 let out_path = next_numbered_output_path(Path::new("screenshots"), &base, "png");
                 match write_rgba_png(&out_path, &rgba, w, h) {
@@ -4105,12 +4299,11 @@ mod live_ui {
                 }
             }
 
-            // Save WAV (`W`)
             if is_key_pressed(KeyCode::W)
-                && let Some(cur) = items.get(selected_idx)
+                && let Some(cur) = self.items.get(self.selected_idx)
             {
                 let e = &cur.entry;
-                let eff_path = script_path.as_deref().or(watch_path.as_deref());
+                let eff_path = self.script_path.as_deref().or(self.watch_path.as_deref());
                 let base = sfx_wav_output_base_name(eff_path, &e.label, e.is_inline);
                 let out_path = next_numbered_output_path(Path::new("screenshots"), &base, "wav");
                 match write_wav_file(&out_path, &e.wav_bytes) {
@@ -4127,53 +4320,33 @@ mod live_ui {
                     }
                 }
             }
+        }
 
-            clear_background(COL_BG);
-
-            let src_disp = script_path
-                .as_deref()
-                .or(watch_path.as_deref())
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "(inline/preset)".to_string());
-            let title_info = format!(
-                "{}  |  {} sound(s)  |  SFX Loop:{}",
-                src_disp,
-                items.len(),
-                if sfx_loop_enabled { "ON" } else { "OFF" }
-            );
-            let footer_help = if cli_target.is_none() {
-                "Up/Down/Click:Select & Play  Space:Play/Stop  L:Loop Toggle  W:Save WAV  S/F12:Save PNG"
-            } else {
-                "Space/Click:Play/Stop  L:Loop Toggle  W:Save WAV  S/F12:Save PNG  F5:Reload"
-            };
-
-            let (content_top, content_bottom) = ui.tick_and_draw_chrome(
-                "SFX PREVIEW",
-                &title_info,
-                error_banner.as_deref(),
-                is_hard_error,
-                footer_help,
-            );
+        async fn draw(&mut self, content_top: f32, content_bottom: f32, now: f64, ui: &UiCtx) {
             let sw = screen_width();
             let area_h = (content_bottom - content_top).max(60.0);
 
-            if items.is_empty() {
+            if self.items.is_empty() {
+                let src_disp = self
+                    .script_path
+                    .as_deref()
+                    .or(self.watch_path.as_deref())
+                    .map(|p| format!("`{}`", p.display()))
+                    .unwrap_or_else(|| "current script".to_string());
                 ui.text(
-                    "Waiting for valid @SFX / @MUSIC definitions...",
+                    &format!("No @SFX or @MUSIC definitions found in {}", src_disp),
                     24.0,
                     content_top + 28.0,
                     16,
                     COL_SUBTEXT,
                 );
-                next_frame().await;
-                continue;
+                return;
             }
 
             let (mx, my) = mouse_position();
             let clicked = is_mouse_button_pressed(MouseButton::Left);
 
-            // Sidebar list when target is omitted
-            let detail_x = if cli_target.is_none() {
+            let detail_x = if self.cli_target.is_none() {
                 let sidebar_w = 236.0f32.min(sw * 0.34);
                 draw_rectangle(0.0, content_top, sidebar_w, area_h, COL_PANEL);
                 draw_line(
@@ -4186,36 +4359,39 @@ mod live_ui {
                 );
 
                 let row_h = 28.0f32;
-                let total_list_h = items.len() as f32 * row_h + 8.0;
+                let total_list_h = self.items.len() as f32 * row_h + 8.0;
                 let max_scroll = (total_list_h - area_h).max(0.0);
 
                 if mx <= sidebar_w {
                     let (_, wy) = mouse_wheel();
                     if wy != 0.0 {
-                        list_scroll_y = (list_scroll_y - wy * 28.0).clamp(0.0, max_scroll);
+                        self.list_scroll_y =
+                            (self.list_scroll_y - wy * 28.0).clamp(0.0, max_scroll);
                     }
                 }
 
-                if is_key_pressed(KeyCode::Up) && selected_idx > 0 {
-                    selected_idx -= 1;
-                    selected_key = items.get(selected_idx).map(|i| i.entry.id_key.clone());
-                    let top_y = selected_idx as f32 * row_h;
-                    if top_y < list_scroll_y {
-                        list_scroll_y = top_y;
+                if is_key_pressed(KeyCode::Up) && self.selected_idx > 0 {
+                    self.selected_idx -= 1;
+                    self.selected_key =
+                        self.items.get(self.selected_idx).map(|i| i.entry.id_key.clone());
+                    let top_y = self.selected_idx as f32 * row_h;
+                    if top_y < self.list_scroll_y {
+                        self.list_scroll_y = top_y;
                     }
                 }
-                if is_key_pressed(KeyCode::Down) && selected_idx + 1 < items.len() {
-                    selected_idx += 1;
-                    selected_key = items.get(selected_idx).map(|i| i.entry.id_key.clone());
-                    let bot_y = (selected_idx + 1) as f32 * row_h;
-                    if bot_y > list_scroll_y + area_h {
-                        list_scroll_y = (bot_y - area_h).clamp(0.0, max_scroll);
+                if is_key_pressed(KeyCode::Down) && self.selected_idx + 1 < self.items.len() {
+                    self.selected_idx += 1;
+                    self.selected_key =
+                        self.items.get(self.selected_idx).map(|i| i.entry.id_key.clone());
+                    let bot_y = (self.selected_idx + 1) as f32 * row_h;
+                    if bot_y > self.list_scroll_y + area_h {
+                        self.list_scroll_y = (bot_y - area_h).clamp(0.0, max_scroll);
                     }
                 }
 
                 let mut clicked_play_idx: Option<usize> = None;
-                for (idx, item) in items.iter().enumerate() {
-                    let ry = content_top + 4.0 + idx as f32 * row_h - list_scroll_y;
+                for (idx, item) in self.items.iter().enumerate() {
+                    let ry = content_top + 4.0 + idx as f32 * row_h - self.list_scroll_y;
                     if ry + row_h < content_top || ry > content_bottom {
                         continue;
                     }
@@ -4224,14 +4400,14 @@ mod live_ui {
                         && my >= ry.max(content_top)
                         && my <= (ry + row_h).min(content_bottom);
                     if hovered && clicked {
-                        selected_idx = idx;
-                        selected_key = Some(item.entry.id_key.clone());
+                        self.selected_idx = idx;
+                        self.selected_key = Some(item.entry.id_key.clone());
                         clicked_play_idx = Some(idx);
                     }
 
-                    let is_sel = idx == selected_idx;
-                    let is_playing_this = is_playing_flag
-                        && active_id_key.as_deref() == Some(item.entry.id_key.as_str());
+                    let is_sel = idx == self.selected_idx;
+                    let is_playing_this = self.is_playing_flag
+                        && self.active_id_key.as_deref() == Some(item.entry.id_key.as_str());
                     if is_sel {
                         draw_rectangle(
                             4.0,
@@ -4285,7 +4461,7 @@ mod live_ui {
                     let dur_str = format!("{:.2}s", item.entry.stats.duration_sec);
                     ui.text(&dur_str, sidebar_w - 44.0, ry + 10.0, 8, COL_SUBTEXT);
 
-                    if changed_badges.contains(&item.entry.id_key) {
+                    if self.changed_badges.contains(&item.entry.id_key) {
                         draw_rectangle(sidebar_w - 74.0, ry + 7.0, 24.0, 13.0, COL_GREEN);
                         ui.text(
                             "MOD",
@@ -4303,18 +4479,18 @@ mod live_ui {
                 }
 
                 if let Some(pidx) = clicked_play_idx
-                    && let Some(cur) = items.get(pidx)
+                    && let Some(cur) = self.items.get(pidx)
                 {
-                    let looped = cur.entry.is_music || sfx_loop_enabled;
+                    let looped = cur.entry.is_music || self.sfx_loop_enabled;
                     start_entry_playback(
                         &cur.entry,
                         looped,
-                        &mut active_sound,
-                        &mut active_id_key,
-                        &mut active_started_at,
-                        &mut active_duration,
-                        &mut active_looped,
-                        &mut is_playing_flag,
+                        &mut self.active_sound,
+                        &mut self.active_id_key,
+                        &mut self.active_started_at,
+                        &mut self.active_duration,
+                        &mut self.active_looped,
+                        &mut self.is_playing_flag,
                     )
                     .await;
                 }
@@ -4324,15 +4500,13 @@ mod live_ui {
                 16.0
             };
 
-            // Detail / Waveform / Piano-roll panel
-            if let Some(cur) = items.get(selected_idx) {
+            if let Some(cur) = self.items.get(self.selected_idx) {
                 let avail_w = (sw - detail_x - 16.0).max(200.0);
                 let mut cur_y = content_top + 12.0;
 
-                // Action buttons row
-                let is_playing_cur = is_playing_flag
-                    && active_id_key.as_deref() == Some(cur.entry.id_key.as_str());
-                let play_btn_label = if is_playing_cur && active_looped {
+                let is_playing_cur = self.is_playing_flag
+                    && self.active_id_key.as_deref() == Some(cur.entry.id_key.as_str());
+                let play_btn_label = if is_playing_cur && self.active_looped {
                     "[ STOP (Space) ]"
                 } else {
                     "[ PLAY (Space) ]"
@@ -4366,22 +4540,22 @@ mod live_ui {
                 );
 
                 if btn_hover && clicked {
-                    if is_playing_cur && active_looped {
-                        if let Some(prev) = active_sound.take() {
+                    if is_playing_cur && self.active_looped {
+                        if let Some(prev) = self.active_sound.take() {
                             stop_sound(&prev);
                         }
-                        is_playing_flag = false;
+                        self.is_playing_flag = false;
                     } else {
-                        let looped = cur.entry.is_music || sfx_loop_enabled;
+                        let looped = cur.entry.is_music || self.sfx_loop_enabled;
                         start_entry_playback(
                             &cur.entry,
                             looped,
-                            &mut active_sound,
-                            &mut active_id_key,
-                            &mut active_started_at,
-                            &mut active_duration,
-                            &mut active_looped,
-                            &mut is_playing_flag,
+                            &mut self.active_sound,
+                            &mut self.active_id_key,
+                            &mut self.active_started_at,
+                            &mut self.active_duration,
+                            &mut self.active_looped,
+                            &mut self.is_playing_flag,
                         )
                         .await;
                     }
@@ -4409,7 +4583,6 @@ mod live_ui {
                 );
                 cur_y += btn_h + 10.0;
 
-                // Waveform / Piano-roll texture + Live Playhead
                 let scale_x = (avail_w / cur.wave_w as f32).clamp(0.5, 2.0);
                 let draw_w = (cur.wave_w as f32 * scale_x).floor();
                 let draw_h = (cur.wave_h as f32 * scale_x).floor();
@@ -4419,16 +4592,16 @@ mod live_ui {
                     && my >= cur_y
                     && my <= cur_y + draw_h;
                 if wave_hover && clicked {
-                    let looped = cur.entry.is_music || sfx_loop_enabled;
+                    let looped = cur.entry.is_music || self.sfx_loop_enabled;
                     start_entry_playback(
                         &cur.entry,
                         looped,
-                        &mut active_sound,
-                        &mut active_id_key,
-                        &mut active_started_at,
-                        &mut active_duration,
-                        &mut active_looped,
-                        &mut is_playing_flag,
+                        &mut self.active_sound,
+                        &mut self.active_id_key,
+                        &mut self.active_started_at,
+                        &mut self.active_duration,
+                        &mut self.active_looped,
+                        &mut self.is_playing_flag,
                     )
                     .await;
                 }
@@ -4445,12 +4618,12 @@ mod live_ui {
                 );
                 draw_rectangle_lines(detail_x, cur_y, draw_w, draw_h, 1.0, COL_BORDER);
 
-                if is_playing_cur && active_duration > 0.0 {
-                    let elapsed = (now - active_started_at).max(0.0) as f32;
-                    let progress = if active_looped {
-                        (elapsed % active_duration) / active_duration
+                if is_playing_cur && self.active_duration > 0.0 {
+                    let elapsed = (now - self.active_started_at).max(0.0) as f32;
+                    let progress = if self.active_looped {
+                        (elapsed % self.active_duration) / self.active_duration
                     } else {
-                        (elapsed / active_duration).clamp(0.0, 1.0)
+                        (elapsed / self.active_duration).clamp(0.0, 1.0)
                     };
                     let plot_left = detail_x + 16.0 * scale_x;
                     let plot_w = (cur.wave_w.saturating_sub(32)) as f32 * scale_x;
@@ -4467,7 +4640,6 @@ mod live_ui {
 
                 cur_y += draw_h + 10.0;
 
-                // @MUSIC channel summary & mismatch [WARNING]
                 if cur.entry.is_music {
                     if let Some(ref warn) = cur.entry.mismatch_warning {
                         let wb_h = 22.0;
@@ -4525,13 +4697,11 @@ mod live_ui {
                     );
                 }
             }
-
-            next_frame().await;
         }
     }
 
     // ==========================================
-    // ③ `uk preview map` ライブウィンドウ
+    // ③ MAP 状態・更新・描画
     // ==========================================
 
     struct GpuMapItem {
@@ -4681,29 +4851,51 @@ mod live_ui {
         }
     }
 
-    pub async fn run_live_map(
-        script_path: PathBuf,
+    struct MapPreviewState {
+        script_path: Option<PathBuf>,
         cli_target: Option<String>,
         initial_scale: Option<usize>,
-    ) {
-        let mut ui = UiCtx::new();
-        let mut maps: Vec<GpuMapItem> = Vec::new();
-        let mut cached_sprites: HashMap<i32, SpriteData> = HashMap::new();
-        let mut cached_banks: HashMap<i32, BankData> = HashMap::new();
-        let mut error_banner: Option<String> = None;
-        let mut is_hard_error: bool = false;
+        maps: Vec<GpuMapItem>,
+        cached_sprites: HashMap<i32, SpriteData>,
+        cached_banks: HashMap<i32, BankData>,
+        error_banner: Option<String>,
+        is_hard_error: bool,
+        active_idx: usize,
+        active_map_name: Option<String>,
+        modified_tabs: HashSet<String>,
+        cameras: HashMap<String, MapCameraState>,
+        show_grid: bool,
+        show_objects: bool,
+        drag_prev_mouse: Option<(f32, f32)>,
+    }
 
-        let mut active_idx: usize = 0;
-        let mut active_map_name: Option<String> = None;
-        let mut modified_tabs: HashSet<String> = HashSet::new();
-        let mut cameras: HashMap<String, MapCameraState> = HashMap::new();
+    impl MapPreviewState {
+        fn new(
+            script_path: Option<PathBuf>,
+            cli_target: Option<String>,
+            initial_scale: Option<usize>,
+        ) -> Self {
+            Self {
+                script_path,
+                cli_target,
+                initial_scale,
+                maps: Vec::new(),
+                cached_sprites: HashMap::new(),
+                cached_banks: HashMap::new(),
+                error_banner: None,
+                is_hard_error: false,
+                active_idx: 0,
+                active_map_name: None,
+                modified_tabs: HashSet::new(),
+                cameras: HashMap::new(),
+                show_grid: true,
+                show_objects: true,
+                drag_prev_mouse: None,
+            }
+        }
 
-        let mut show_grid: bool = true;
-        let mut show_objects: bool = true;
-        let mut drag_prev_mouse: Option<(f32, f32)> = None;
-
-        let default_cam_for = |m: &GpuMapItem, vw: f32, vh: f32| -> MapCameraState {
-            let z = if let Some(sc) = initial_scale {
+        fn default_cam_for(&self, m: &GpuMapItem, vw: f32, vh: f32) -> MapCameraState {
+            let z = if let Some(sc) = self.initial_scale {
                 sc as f32
             } else {
                 let zx = ((vw - 80.0) / m.px_w as f32).max(0.5);
@@ -4717,48 +4909,58 @@ mod live_ui {
                 pan_x: px,
                 pan_y: py,
             }
-        };
+        }
 
-        let reload_maps = |maps_out: &mut Vec<GpuMapItem>,
-                               spr_out: &mut HashMap<i32, SpriteData>,
-                               bnk_out: &mut HashMap<i32, BankData>,
-                               err_out: &mut Option<String>,
-                               hard_out: &mut bool,
-                               act_idx: &mut usize,
-                               act_name: &mut Option<String>,
-                               mod_tabs: &mut HashSet<String>,
-                               is_hot: bool|
-         -> bool {
-            match load_tail_data_and_syntax_warning(&script_path) {
+        fn reload_from_tail(
+            &mut self,
+            tail_res: Result<(&str, Option<&str>), &str>,
+            parsed: Option<(
+                &HashMap<i32, SpriteData>,
+                &HashMap<i32, BankData>,
+                &HashMap<String, Vec<i32>>,
+            )>,
+            is_hot: bool,
+        ) -> (bool, bool) {
+            let Some(ref path) = self.script_path else {
+                self.maps.clear();
+                self.modified_tabs.clear();
+                self.error_banner = None;
+                self.is_hard_error = false;
+                return (true, false);
+            };
+
+            match tail_res {
                 Ok((tail, syntax_warn)) => {
-                    let base_dir = script_path.parent();
-                    let (sprites, banks, _palettes, name_table) =
-                        parse_tail_resources_full(&tail, base_dir);
+                    let Some((sprites, banks, name_table)) = parsed else {
+                        return (false, false);
+                    };
+
                     match build_map_preview_items(
-                        &tail,
-                        &sprites,
-                        &banks,
-                        &name_table,
-                        cli_target.as_deref(),
-                        &script_path,
+                        tail,
+                        sprites,
+                        banks,
+                        name_table,
+                        self.cli_target.as_deref(),
+                        path,
                     ) {
                         Ok((built, is_empty)) => {
                             if is_empty {
-                                *err_out = Some(format!(
-                                    "No @MAP definitions found in `{}` (showing last valid map)",
-                                    script_path.display()
-                                ));
-                                *hard_out = true;
-                                return false;
+                                let changed = is_hot && !self.maps.is_empty();
+                                self.maps.clear();
+                                self.modified_tabs.clear();
+                                self.error_banner = syntax_warn.map(|s| s.to_string());
+                                self.is_hard_error = false;
+                                return (true, changed);
                             }
+
                             let mut prev_sigs = HashMap::new();
-                            for m in maps_out.iter() {
+                            for m in self.maps.iter() {
                                 prev_sigs.insert(m.raw.name.clone(), m.signature);
                             }
 
                             let new_gpu: Vec<GpuMapItem> = built
                                 .into_iter()
-                                .map(|it| build_gpu_map_item(it, &sprites, &banks))
+                                .map(|it| build_gpu_map_item(it, sprites, banks))
                                 .collect();
 
                             let mut changed_names = HashSet::new();
@@ -4773,106 +4975,101 @@ mod live_ui {
                                     }
                                 }
                             }
+                            let any_changed = is_hot
+                                && (!changed_names.is_empty()
+                                    || prev_sigs.len() != new_gpu.len());
 
-                            if let Some(ref cur_n) = *act_name
+                            if let Some(ref cur_n) = self.active_map_name
                                 && let Some(pos) = new_gpu.iter().position(|m| &m.raw.name == cur_n)
                             {
                                 if is_hot
-                                    && cli_target.is_none()
+                                    && self.cli_target.is_none()
                                     && !changed_names.contains(cur_n)
                                     && let Some(cidx) = first_changed_idx
                                 {
-                                    *act_idx = cidx;
+                                    self.active_idx = cidx;
                                 } else {
-                                    *act_idx = pos;
+                                    self.active_idx = pos;
                                 }
-                            } else if *act_idx >= new_gpu.len() {
-                                *act_idx = new_gpu.len().saturating_sub(1);
+                            } else if self.active_idx >= new_gpu.len() {
+                                self.active_idx = new_gpu.len().saturating_sub(1);
                             }
 
-                            *act_name = new_gpu.get(*act_idx).map(|m| m.raw.name.clone());
-                            *mod_tabs = changed_names;
-                            *spr_out = sprites;
-                            *bnk_out = banks;
-                            *maps_out = new_gpu;
-                            *err_out = syntax_warn;
-                            *hard_out = false;
-                            true
+                            self.active_map_name =
+                                new_gpu.get(self.active_idx).map(|m| m.raw.name.clone());
+                            self.modified_tabs = changed_names;
+                            self.cached_sprites = sprites.clone();
+                            self.cached_banks = banks.clone();
+                            self.maps = new_gpu;
+                            self.error_banner = syntax_warn.map(|s| s.to_string());
+                            self.is_hard_error = false;
+                            (true, any_changed)
                         }
                         Err(e) => {
-                            *err_out = Some(format!("{} (showing last valid map)", e));
-                            *hard_out = true;
-                            false
+                            self.error_banner = Some(format!("{} (showing last valid map)", e));
+                            self.is_hard_error = true;
+                            (false, false)
                         }
                     }
                 }
                 Err(e) => {
-                    *err_out = Some(format!("{} (showing last valid map)", e));
-                    *hard_out = true;
-                    false
+                    self.error_banner = Some(format!("{} (showing last valid map)", e));
+                    self.is_hard_error = true;
+                    (false, false)
                 }
             }
-        };
+        }
 
-        reload_maps(
-            &mut maps,
-            &mut cached_sprites,
-            &mut cached_banks,
-            &mut error_banner,
-            &mut is_hard_error,
-            &mut active_idx,
-            &mut active_map_name,
-            &mut modified_tabs,
-            false,
-        );
-
-        let mut last_snapshot = collect_live_watch_snapshot(&script_path);
-        let mut last_poll_time = get_time();
-
-        loop {
-            let now = get_time();
-            let dt = get_frame_time().min(0.1);
-
-            if is_manual_reload_pressed() || (now - last_poll_time) >= 0.2 {
-                last_poll_time = now;
-                let snap = collect_live_watch_snapshot(&script_path);
-                if snap != last_snapshot || is_manual_reload_pressed() {
-                    last_snapshot = snap;
-                    let ok = reload_maps(
-                        &mut maps,
-                        &mut cached_sprites,
-                        &mut cached_banks,
-                        &mut error_banner,
-                        &mut is_hard_error,
-                        &mut active_idx,
-                        &mut active_map_name,
-                        &mut modified_tabs,
-                        true,
-                    );
-                    if ok {
-                        ui.show_toast("HOT RELOADED".to_string(), COL_GREEN, 90);
-                    }
-                }
+        fn title_info(&self) -> String {
+            let src = self
+                .script_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "(none)".to_string());
+            if let Some(cur) = self.maps.get(self.active_idx) {
+                format!(
+                    "{}  |  {} ({}x{} cells, obj:{})  |  Grid:{}  Obj:{}",
+                    src,
+                    cur.raw.display_name,
+                    cur.raw.width,
+                    cur.raw.height,
+                    cur.raw.objects.len(),
+                    if self.show_grid { "ON" } else { "OFF" },
+                    if self.show_objects { "ON" } else { "OFF" }
+                )
+            } else {
+                format!("{}  |  0 map(s)", src)
             }
+        }
 
+        fn footer_help(&self) -> &'static str {
+            if self.cli_target.is_none() && self.maps.len() > 1 {
+                "Wheel:Zoom  Drag/Arrows:Pan  G:Grid  O:Obj  Tab/1-9:Map  0:Reset  S/F12:PNG  Ctrl+Tab:Mode"
+            } else {
+                "Wheel:Zoom  Drag/Arrows:Pan  G:Grid  O:Obj  0:Reset View  S/F12:Save PNG  F5:Reload  Ctrl+Tab:Mode"
+            }
+        }
+
+        fn tick(&mut self, ui: &mut UiCtx) {
             if is_key_pressed(KeyCode::G) {
-                show_grid = !show_grid;
+                self.show_grid = !self.show_grid;
             }
             if is_key_pressed(KeyCode::O) {
-                show_objects = !show_objects;
+                self.show_objects = !self.show_objects;
             }
 
-            // Tab & number keys for switching maps when target is omitted
-            if cli_target.is_none() && maps.len() > 1 {
-                if is_key_pressed(KeyCode::Tab) {
+            let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+            if self.cli_target.is_none() && self.maps.len() > 1 {
+                if !ctrl && is_key_pressed(KeyCode::Tab) {
                     let shift =
                         is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-                    active_idx = if shift {
-                        (active_idx + maps.len() - 1) % maps.len()
+                    self.active_idx = if shift {
+                        (self.active_idx + self.maps.len() - 1) % self.maps.len()
                     } else {
-                        (active_idx + 1) % maps.len()
+                        (self.active_idx + 1) % self.maps.len()
                     };
-                    active_map_name = maps.get(active_idx).map(|m| m.raw.name.clone());
+                    self.active_map_name =
+                        self.maps.get(self.active_idx).map(|m| m.raw.name.clone());
                 }
                 let num_keys = [
                     KeyCode::Key1,
@@ -4886,19 +5083,21 @@ mod live_ui {
                     KeyCode::Key9,
                 ];
                 for (ni, &kc) in num_keys.iter().enumerate() {
-                    if is_key_pressed(kc) && ni < maps.len() {
-                        active_idx = ni;
-                        active_map_name = maps.get(active_idx).map(|m| m.raw.name.clone());
+                    if is_key_pressed(kc) && ni < self.maps.len() {
+                        self.active_idx = ni;
+                        self.active_map_name =
+                            self.maps.get(self.active_idx).map(|m| m.raw.name.clone());
                     }
                 }
             }
 
-            // Save PNG (`F12` or `S`)
             if is_save_png_pressed()
-                && let Some(cur) = maps.get(active_idx)
+                && let Some(cur) = self.maps.get(self.active_idx)
+                && let Some(ref script_path) = self.script_path
             {
                 let single_slice = std::slice::from_ref(&cur.raw);
-                let scale_used = initial_scale
+                let scale_used = self
+                    .initial_scale
                     .unwrap_or_else(|| choose_map_auto_scale(single_slice))
                     .clamp(1, 16);
                 let header_title = format!(
@@ -4913,19 +5112,19 @@ mod live_ui {
                 );
                 let (rgba, w, h) = render_maps_overview_rgba_with_opts(
                     single_slice,
-                    &cached_sprites,
-                    &cached_banks,
+                    &self.cached_sprites,
+                    &self.cached_banks,
                     &header_title,
                     scale_used,
-                    show_grid,
-                    show_objects,
+                    self.show_grid,
+                    self.show_objects,
                 );
-                let tgt_for_name = if cli_target.is_some() || maps.len() > 1 {
+                let tgt_for_name = if self.cli_target.is_some() || self.maps.len() > 1 {
                     Some(cur.raw.display_name.as_str())
                 } else {
                     None
                 };
-                let base = map_output_base_name(&script_path, tgt_for_name);
+                let base = map_output_base_name(script_path, tgt_for_name);
                 let out_path = next_numbered_output_path(Path::new("screenshots"), &base, "png");
                 match write_rgba_png(&out_path, &rgba, w, h) {
                     Ok(()) => {
@@ -4941,63 +5140,38 @@ mod live_ui {
                     }
                 }
             }
+        }
 
-            clear_background(COL_BG);
-
-            let title_info = if let Some(cur) = maps.get(active_idx) {
-                format!(
-                    "{}  |  {} ({}x{} cells, obj:{})  |  Grid:{}  Obj:{}",
-                    script_path.display(),
-                    cur.raw.display_name,
-                    cur.raw.width,
-                    cur.raw.height,
-                    cur.raw.objects.len(),
-                    if show_grid { "ON" } else { "OFF" },
-                    if show_objects { "ON" } else { "OFF" }
-                )
-            } else {
-                format!("{}  |  0 map(s)", script_path.display())
-            };
-
-            let footer_help = if cli_target.is_none() && maps.len() > 1 {
-                "Wheel:Zoom  Drag/Arrows:Pan  G:Grid  O:Objects  Tab/1-9:Switch Map  0:Reset View  S/F12:Save PNG"
-            } else {
-                "Wheel:Zoom  Drag/Arrows:Pan  G:Grid  O:Objects  0:Reset View  S/F12:Save PNG  F5:Reload"
-            };
-
-            let (mut content_top, content_bottom) = ui.tick_and_draw_chrome(
-                "MAP PREVIEW",
-                &title_info,
-                error_banner.as_deref(),
-                is_hard_error,
-                footer_help,
-            );
+        fn draw(&mut self, mut content_top: f32, content_bottom: f32, dt: f32, ui: &UiCtx) {
             let sw = screen_width();
 
-            if maps.is_empty() {
-                ui.text(
-                    "Waiting for valid @MAP definitions...",
-                    24.0,
-                    content_top + 28.0,
-                    16,
-                    COL_SUBTEXT,
-                );
-                next_frame().await;
-                continue;
+            if self.maps.is_empty() {
+                let msg = match &self.script_path {
+                    Some(p) => format!("No @MAP definitions found in `{}`", p.display()),
+                    None => "No @MAP definitions found (no script file)".to_string(),
+                };
+                ui.text(&msg, 24.0, content_top + 28.0, 16, COL_SUBTEXT);
+                return;
             }
 
             let (mx, my) = mouse_position();
             let clicked = is_mouse_button_pressed(MouseButton::Left);
 
-            // Multi-map tab bar
-            if cli_target.is_none() && maps.len() > 1 {
+            if self.cli_target.is_none() && self.maps.len() > 1 {
                 let tab_h = 24.0f32;
                 draw_rectangle(0.0, content_top, sw, tab_h, COL_PANEL);
-                draw_line(0.0, content_top + tab_h, sw, content_top + tab_h, 1.0, COL_BORDER);
+                draw_line(
+                    0.0,
+                    content_top + tab_h,
+                    sw,
+                    content_top + tab_h,
+                    1.0,
+                    COL_BORDER,
+                );
 
                 let mut tx = 10.0f32;
-                for (i, m) in maps.iter().enumerate() {
-                    let is_mod = modified_tabs.contains(&m.raw.name);
+                for (i, m) in self.maps.iter().enumerate() {
+                    let is_mod = self.modified_tabs.contains(&m.raw.name);
                     let lbl = format!(
                         "{}: {}{}",
                         i + 1,
@@ -5005,13 +5179,15 @@ mod live_ui {
                         if is_mod { " *" } else { "" }
                     );
                     let tw = ui.text_w(&lbl, 8) + 16.0;
-                    let hovered =
-                        mx >= tx && mx <= tx + tw && my >= content_top && my <= content_top + tab_h;
+                    let hovered = mx >= tx
+                        && mx <= tx + tw
+                        && my >= content_top
+                        && my <= content_top + tab_h;
                     if hovered && clicked {
-                        active_idx = i;
-                        active_map_name = Some(m.raw.name.clone());
+                        self.active_idx = i;
+                        self.active_map_name = Some(m.raw.name.clone());
                     }
-                    let is_act = i == active_idx;
+                    let is_act = i == self.active_idx;
                     draw_rectangle(
                         tx,
                         content_top + 3.0,
@@ -5051,12 +5227,19 @@ mod live_ui {
                 content_top += tab_h + 1.0;
             }
 
-            if let Some(cur) = maps.get(active_idx) {
+            if let Some(cur) = self.maps.get(self.active_idx) {
                 let warn_count = cur.raw.missing_cells.len() + cur.raw.unresolved_tokens.len();
                 if warn_count > 0 {
                     let wh = 20.0;
                     draw_rectangle(0.0, content_top, sw, wh, COL_WARN_BG);
-                    draw_line(0.0, content_top + wh, sw, content_top + wh, 1.0, COL_WARN_BORDER);
+                    draw_line(
+                        0.0,
+                        content_top + wh,
+                        sw,
+                        content_top + wh,
+                        1.0,
+                        COL_WARN_BORDER,
+                    );
                     ui.text(
                         &format!(
                             "[WARNING] {} undefined/unresolved tile cell(s) highlighted in magenta",
@@ -5071,15 +5254,16 @@ mod live_ui {
                 }
 
                 let view_h = (content_bottom - content_top).max(40.0);
-                let cam = cameras
+                let default_cam = self.default_cam_for(cur, sw, view_h);
+                let cam = self
+                    .cameras
                     .entry(cur.raw.name.clone())
-                    .or_insert_with(|| default_cam_for(cur, sw, view_h));
+                    .or_insert(default_cam);
 
                 if is_key_pressed(KeyCode::Key0) || is_key_pressed(KeyCode::Home) {
-                    *cam = default_cam_for(cur, sw, view_h);
+                    *cam = default_cam;
                 }
 
-                // Pan via arrow keys
                 let pan_speed = 320.0 * dt;
                 if is_key_down(KeyCode::Left) {
                     cam.pan_x += pan_speed;
@@ -5094,22 +5278,20 @@ mod live_ui {
                     cam.pan_y -= pan_speed;
                 }
 
-                // Pan via mouse drag inside map viewport
                 let in_viewport = my >= content_top && my <= content_bottom;
                 let dragging = is_mouse_button_down(MouseButton::Left)
                     || is_mouse_button_down(MouseButton::Middle)
                     || is_mouse_button_down(MouseButton::Right);
-                if dragging && (in_viewport || drag_prev_mouse.is_some()) {
-                    if let Some((px, py)) = drag_prev_mouse {
+                if dragging && (in_viewport || self.drag_prev_mouse.is_some()) {
+                    if let Some((px, py)) = self.drag_prev_mouse {
                         cam.pan_x += mx - px;
                         cam.pan_y += my - py;
                     }
-                    drag_prev_mouse = Some((mx, my));
+                    self.drag_prev_mouse = Some((mx, my));
                 } else {
-                    drag_prev_mouse = None;
+                    self.drag_prev_mouse = None;
                 }
 
-                // Zoom via mouse wheel or +/-
                 let (_, wheel_y) = mouse_wheel();
                 let zoom_factor = if (in_viewport && wheel_y > 0.0)
                     || is_key_pressed(KeyCode::Equal)
@@ -5155,8 +5337,7 @@ mod live_ui {
                 let cell_w_scr = cur.raw.tile_w as f32 * cam.zoom;
                 let cell_h_scr = cur.raw.tile_h as f32 * cam.zoom;
 
-                // Grid lines (`G`)
-                if show_grid && cell_w_scr >= 4.0 && cell_h_scr >= 4.0 {
+                if self.show_grid && cell_w_scr >= 4.0 && cell_h_scr >= 4.0 {
                     let gcol = Color::new(0.65, 0.72, 0.90, 0.20);
                     for cx in 1..cur.raw.width {
                         let lx = ox + cx as f32 * cell_w_scr;
@@ -5186,7 +5367,6 @@ mod live_ui {
                     }
                 }
 
-                // Missing / Unresolved cell warning borders
                 let warn_col = Color::new(1.0, 0.25, 0.63, 1.0);
                 for (&(cx, cy), &tid) in &cur.raw.missing_cells {
                     let rx = ox + cx as f32 * cell_w_scr;
@@ -5205,7 +5385,6 @@ mod live_ui {
                     }
                 }
 
-                // Coordinate rulers (top & left)
                 let x_step = if cell_w_scr < 12.0 { 10 } else { 5 };
                 let y_step = if cell_h_scr < 12.0 { 10 } else { 5 };
                 if oy - 12.0 >= content_top {
@@ -5225,11 +5404,9 @@ mod live_ui {
                     }
                 }
 
-                // Map outer border
                 draw_rectangle_lines(ox - 1.0, oy - 1.0, dw + 2.0, dh + 2.0, 1.0, COL_ACCENT);
 
-                // @OBJECTS overlay (`O`)
-                if show_objects {
+                if self.show_objects {
                     for obj in &cur.raw.objects {
                         let px = ox + obj.x as f32 * cam.zoom;
                         let py = oy + obj.y as f32 * cam.zoom;
@@ -5258,7 +5435,6 @@ mod live_ui {
                     }
                 }
 
-                // Hover cell inspector badge (bottom-right above footer)
                 if in_viewport && mx >= ox && mx < ox + dw && my >= oy && my < oy + dh {
                     let cx = ((mx - ox) / cell_w_scr).floor() as i32;
                     let cy = ((my - oy) / cell_h_scr).floor() as i32;
@@ -5278,6 +5454,271 @@ mod live_ui {
                     ui.text(&cell_desc, bx + 7.0, by + 5.0, 8, COL_TEXT);
                 }
             }
+        }
+    }
+
+    // ==========================================
+    // ④ 統合ライブプレビュー・メインループ
+    // ==========================================
+
+    pub async fn run_live_preview(
+        initial_mode: PreviewMode,
+        script_path: Option<PathBuf>,
+        cli_target: Option<String>,
+        initial_scale: Option<usize>,
+    ) {
+        let mut ui = UiCtx::new();
+        let watch_path: Option<PathBuf> = script_path.clone().or_else(|| {
+            let default_rb = PathBuf::from("game.rb");
+            if default_rb.exists() {
+                Some(default_rb)
+            } else {
+                None
+            }
+        });
+
+        let spr_target = if initial_mode == PreviewMode::Spr {
+            cli_target.clone()
+        } else {
+            None
+        };
+        let sfx_target = if initial_mode == PreviewMode::Sfx {
+            cli_target.clone()
+        } else {
+            None
+        };
+        let map_target = if initial_mode == PreviewMode::Map {
+            cli_target.clone()
+        } else {
+            None
+        };
+
+        let mut active_mode = initial_mode;
+        let mut dirty_tabs = [false; 3];
+
+        let mut spr_state = SprPreviewState::new(watch_path.clone(), spr_target, initial_scale);
+        let mut sfx_state = SfxPreviewState::new(script_path.clone(), watch_path.clone(), sfx_target);
+        let mut map_state = MapPreviewState::new(watch_path.clone(), map_target, initial_scale);
+
+        async fn reload_all(
+            watch_path: &Option<PathBuf>,
+            active_mode: PreviewMode,
+            dirty_tabs: &mut [bool; 3],
+            spr_state: &mut SprPreviewState,
+            sfx_state: &mut SfxPreviewState,
+            map_state: &mut MapPreviewState,
+            is_hot: bool,
+            ui: &mut UiCtx,
+        ) -> bool {
+            let tail_loaded = watch_path
+                .as_deref()
+                .map(load_tail_data_and_syntax_warning);
+
+            let (tail_res, parsed_res) = match &tail_loaded {
+                Some(Ok((tail, warn))) => {
+                    let base_dir = watch_path.as_deref().and_then(|p| p.parent());
+                    let parsed = parse_tail_resources_full(tail, base_dir);
+                    (
+                        Some(Ok((tail.as_str(), warn.as_deref()))),
+                        Some(parsed),
+                    )
+                }
+                Some(Err(e)) => (Some(Err(e.as_str())), None),
+                None => (None, None),
+            };
+
+            let (spr_ok, spr_changed) = match (&tail_res, &parsed_res) {
+                (Some(Ok((t, w))), Some((sprites, _banks, palettes, name_table))) => spr_state
+                    .reload_from_tail(
+                        Ok((*t, *w)),
+                        Some((sprites, palettes, name_table)),
+                        is_hot,
+                    ),
+                (Some(Err(e)), _) => spr_state.reload_from_tail(Err(e), None, is_hot),
+                _ => spr_state.reload_from_tail(Ok(("", None)), None, is_hot),
+            };
+
+            let (map_ok, map_changed) = match (&tail_res, &parsed_res) {
+                (Some(Ok((t, w))), Some((sprites, banks, _palettes, name_table))) => map_state
+                    .reload_from_tail(
+                        Ok((*t, *w)),
+                        Some((sprites, banks, name_table)),
+                        is_hot,
+                    ),
+                (Some(Err(e)), _) => map_state.reload_from_tail(Err(e), None, is_hot),
+                _ => map_state.reload_from_tail(Ok(("", None)), None, is_hot),
+            };
+
+            let (sfx_ok, sfx_changed) = sfx_state
+                .reload(
+                    tail_res,
+                    is_hot,
+                    active_mode == PreviewMode::Sfx,
+                    ui,
+                )
+                .await;
+
+            if is_hot {
+                if spr_changed && active_mode != PreviewMode::Spr {
+                    dirty_tabs[PreviewMode::Spr.index()] = true;
+                }
+                if sfx_changed && active_mode != PreviewMode::Sfx {
+                    dirty_tabs[PreviewMode::Sfx.index()] = true;
+                }
+                if map_changed && active_mode != PreviewMode::Map {
+                    dirty_tabs[PreviewMode::Map.index()] = true;
+                }
+            }
+
+            match active_mode {
+                PreviewMode::Spr => spr_ok,
+                PreviewMode::Sfx => sfx_ok,
+                PreviewMode::Map => map_ok,
+            }
+        }
+
+        reload_all(
+            &watch_path,
+            active_mode,
+            &mut dirty_tabs,
+            &mut spr_state,
+            &mut sfx_state,
+            &mut map_state,
+            false,
+            &mut ui,
+        )
+        .await;
+
+        let mut last_snapshot: Vec<(PathBuf, Option<SystemTime>)> = watch_path
+            .as_deref()
+            .map(collect_live_watch_snapshot)
+            .unwrap_or_default();
+        let mut last_poll_time = get_time();
+
+        loop {
+            let now = get_time();
+            let dt = get_frame_time().min(0.1);
+
+            sfx_state.tick_playback_finish(now);
+
+            // Hot-reload polling
+            if let Some(ref wp) = watch_path
+                && (is_manual_reload_pressed() || (now - last_poll_time) >= 0.2)
+            {
+                last_poll_time = now;
+                let snap = collect_live_watch_snapshot(wp);
+                if snap != last_snapshot || is_manual_reload_pressed() {
+                    last_snapshot = snap;
+                    let ok = reload_all(
+                        &watch_path,
+                        active_mode,
+                        &mut dirty_tabs,
+                        &mut spr_state,
+                        &mut sfx_state,
+                        &mut map_state,
+                        true,
+                        &mut ui,
+                    )
+                    .await;
+                    if ok && ui.toast.is_none() {
+                        ui.show_toast("HOT RELOADED".to_string(), COL_GREEN, 90);
+                    }
+                }
+            }
+
+            // Keyboard mode switch: Ctrl+Tab / Ctrl+Shift+Tab
+            let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+            let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+            if ctrl && is_key_pressed(KeyCode::Tab) {
+                let next_mode = if shift {
+                    active_mode.prev()
+                } else {
+                    active_mode.next()
+                };
+                if next_mode != active_mode {
+                    if active_mode == PreviewMode::Sfx {
+                        sfx_state.stop_playback();
+                    }
+                    active_mode = next_mode;
+                    dirty_tabs[active_mode.index()] = false;
+                }
+            }
+
+            // Active mode input tick
+            match active_mode {
+                PreviewMode::Spr => spr_state.tick(dt, &mut ui),
+                PreviewMode::Sfx => sfx_state.tick(&mut ui).await,
+                PreviewMode::Map => map_state.tick(&mut ui),
+            }
+
+            clear_background(COL_BG);
+
+            let tabs = [
+                PreviewTabInfo {
+                    mode: PreviewMode::Spr,
+                    label: "SPR",
+                    count: spr_state.items.len(),
+                    dirty: dirty_tabs[PreviewMode::Spr.index()],
+                },
+                PreviewTabInfo {
+                    mode: PreviewMode::Sfx,
+                    label: "SFX",
+                    count: sfx_state.items.len(),
+                    dirty: dirty_tabs[PreviewMode::Sfx.index()],
+                },
+                PreviewTabInfo {
+                    mode: PreviewMode::Map,
+                    label: "MAP",
+                    count: map_state.maps.len(),
+                    dirty: dirty_tabs[PreviewMode::Map.index()],
+                },
+            ];
+
+            let (title_info, error_banner, is_hard_error, footer_help) = match active_mode {
+                PreviewMode::Spr => (
+                    spr_state.title_info(),
+                    spr_state.error_banner.as_deref(),
+                    spr_state.is_hard_error,
+                    spr_state.footer_help(),
+                ),
+                PreviewMode::Sfx => (
+                    sfx_state.title_info(),
+                    sfx_state.error_banner.as_deref(),
+                    sfx_state.is_hard_error,
+                    sfx_state.footer_help(),
+                ),
+                PreviewMode::Map => (
+                    map_state.title_info(),
+                    map_state.error_banner.as_deref(),
+                    map_state.is_hard_error,
+                    map_state.footer_help(),
+                ),
+            };
+
+            let (content_top, content_bottom, clicked_mode) = ui.tick_and_draw_chrome(
+                active_mode,
+                &tabs,
+                &title_info,
+                error_banner,
+                is_hard_error,
+                footer_help,
+            );
+
+            match active_mode {
+                PreviewMode::Spr => spr_state.draw(content_top, content_bottom, now, &ui),
+                PreviewMode::Sfx => sfx_state.draw(content_top, content_bottom, now, &ui).await,
+                PreviewMode::Map => map_state.draw(content_top, content_bottom, dt, &ui),
+            }
+
+            if let Some(new_mode) = clicked_mode
+                && new_mode != active_mode
+            {
+                if active_mode == PreviewMode::Sfx {
+                    sfx_state.stop_playback();
+                }
+                active_mode = new_mode;
+                dirty_tabs[active_mode.index()] = false;
+            }
 
             next_frame().await;
         }
@@ -5289,11 +5730,17 @@ pub async fn run_live_preview_spr(
     target: Option<String>,
     scale: Option<usize>,
 ) {
-    live_ui::run_live_spr(script_path, target, scale).await;
+    live_ui::run_live_preview(
+        live_ui::PreviewMode::Spr,
+        Some(script_path),
+        target,
+        scale,
+    )
+    .await;
 }
 
 pub async fn run_live_preview_sfx(script_path: Option<PathBuf>, target: Option<String>) {
-    live_ui::run_live_sfx(script_path, target).await;
+    live_ui::run_live_preview(live_ui::PreviewMode::Sfx, script_path, target, None).await;
 }
 
 pub async fn run_live_preview_map(
@@ -5301,5 +5748,11 @@ pub async fn run_live_preview_map(
     target: Option<String>,
     scale: Option<usize>,
 ) {
-    live_ui::run_live_map(script_path, target, scale).await;
+    live_ui::run_live_preview(
+        live_ui::PreviewMode::Map,
+        Some(script_path),
+        target,
+        scale,
+    )
+    .await;
 }

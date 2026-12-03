@@ -75,7 +75,7 @@ Ruby コードを生成・修正する前に、必ず以下のドキュメント
   cargo run --bin uk -- check examples/<sample>.rb -g
   ```
 * **ヘッドレスでのアセット検証・画像/WAV出力（重要）**:
-  `uk spr` / `uk sfx` / `uk map`（`uk preview <kind>`）をオプションなしで実行すると、人間向けのホットリロード付きライブプレビューウィンドウ（GUI）が起動して待機状態になります。**AI エージェントがヘッドレスでアセット検証・PNG/WAV 書き出しを行う際は、必ず `-s`（自動連番またはパス指定）、`--wav`、`--no-play`、または `--check-only` を付与してください**。
+  `uk spr` / `uk sfx` / `uk map`（`uk preview [spr|sfx|map] [script.rb]`）をオプションなしで実行すると、人間向けのホットリロード付き統合ライブプレビューウィンドウ（GUI、`<kind>` 省略時は `SPR` 始まり、左上タブまたは `Ctrl+Tab` で `SPR` / `SFX` / `MAP` を切り替え可能）が起動して待機状態になります。**AI エージェントがヘッドレスでアセット検証・PNG/WAV 書き出しを行う際は、必ず `-s`（自動連番またはパス指定）、`--wav`、`--no-play`、または `--check-only` を付与してください**。
   ```powershell
   # 自動連番 PNG 出力（screenshots/<stem>_sprites_001.png 等へ保存して即終了）
   cargo run --bin uk -- spr game.rb -s
@@ -95,6 +95,7 @@ Ruby コードを生成・修正する前に、必ず以下のドキュメント
 * スクリプトおよびライブプレビューの GUI 実行確認（人間向け・対話モード）:
   ```powershell
   cargo run --bin uk -- run game.rb
+  cargo run --bin uk -- preview game.rb     # <kind> 省略時は SPR 始まり（左上タブ / Ctrl+Tab で切替）
   cargo run --bin uk -- preview spr game.rb
   cargo run --bin uk -- preview sfx game.rb
   cargo run --bin uk -- preview map game.rb

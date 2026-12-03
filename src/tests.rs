@@ -7245,6 +7245,69 @@ fn test_cli_preview_spr_and_sfx_parsing() {
             target_path: std::path::PathBuf::from("game.rb"),
         }
     );
+
+    // 4. uk preview with omitted <kind> (defaults to spr) and typo error
+    let prev_default = cli::parse_cli_args(["uk", "preview"].map(String::from)).unwrap();
+    assert!(prev_default.is_live_preview());
+    assert_eq!(
+        prev_default,
+        cli::CliAction::PreviewSpr {
+            script_path: std::path::PathBuf::from("game.rb"),
+            target: None,
+            output: None,
+            scale: None,
+            check_only: false,
+            quiet: false,
+        }
+    );
+
+    let prev_file = cli::parse_cli_args(["uk", "preview", "foo.rb"].map(String::from)).unwrap();
+    assert!(prev_file.is_live_preview());
+    assert_eq!(
+        prev_file,
+        cli::CliAction::PreviewSpr {
+            script_path: std::path::PathBuf::from("foo.rb"),
+            target: None,
+            output: None,
+            scale: None,
+            check_only: false,
+            quiet: false,
+        }
+    );
+
+    let prev_file_s =
+        cli::parse_cli_args(["uk", "preview", "foo.rb", "-s"].map(String::from)).unwrap();
+    assert!(!prev_file_s.is_live_preview());
+    assert_eq!(
+        prev_file_s,
+        cli::CliAction::PreviewSpr {
+            script_path: std::path::PathBuf::from("foo.rb"),
+            target: None,
+            output: Some(cli::OutputTarget::Auto),
+            scale: None,
+            check_only: false,
+            quiet: false,
+        }
+    );
+
+    let prev_sfx_file =
+        cli::parse_cli_args(["uk", "preview", "sfx", "foo.rb"].map(String::from)).unwrap();
+    assert!(prev_sfx_file.is_live_preview());
+    assert_eq!(
+        prev_sfx_file,
+        cli::CliAction::PreviewSfx {
+            script_path: Some(std::path::PathBuf::from("foo.rb")),
+            target: None,
+            output: None,
+            wav_output: None,
+            play: None,
+            watch: false,
+            check_only: false,
+            quiet: false,
+        }
+    );
+
+    assert!(cli::parse_cli_args(["uk", "preview", "typo", "game.rb"].map(String::from)).is_err());
 }
 
 #[test]
