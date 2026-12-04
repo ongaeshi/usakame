@@ -1850,7 +1850,7 @@ pub fn parse_tail_objects(data_section: &str) -> Vec<MapObject> {
 impl MapObject {
     pub fn to_ruby_hash(&self) -> Rc<RObject> {
         let mut pairs: Vec<(String, Rc<RObject>)> = Vec::new();
-        pairs.push(("type".to_string(), Rc::new(RObject::string(self.obj_type.clone()))));
+        pairs.push(("type".to_string(), Rc::new(RObject::symbol(mrubyedge::yamrb::value::RSym::new(self.obj_type.clone())))));
         pairs.push(("x".to_string(), Rc::new(RObject::integer(self.x as i64))));
         pairs.push(("y".to_string(), Rc::new(RObject::integer(self.y as i64))));
         for (k, v) in &self.props {

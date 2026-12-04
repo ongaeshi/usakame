@@ -3326,9 +3326,9 @@ pub fn validate_ruby_sound_calls(
         }
 
         // `sfx(` または `music(` の検出
-        let matched_fn = if ruby_code[i..].starts_with("sfx(") {
+        let matched_fn = if bytes[i..].starts_with(b"sfx(") {
             Some(("sfx", 4))
-        } else if ruby_code[i..].starts_with("music(") {
+        } else if bytes[i..].starts_with(b"music(") {
             Some(("music", 6))
         } else {
             None

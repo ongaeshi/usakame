@@ -2219,10 +2219,17 @@ zone 64 64 w=48 h=32 name="boss_trigger" once=true active
     let script = format!(r#"
 $found_player = nil
 $found_apples = []
+$type_checks_ok = true
 objects.each do |obj|
-  if obj[:type] == "player"
+  $type_checks_ok = false unless obj[:type].is_a?(Symbol)
+  if obj[:type] == :player
     $found_player = obj
+    $type_checks_ok = false unless obj[:type].to_sym == :player && obj[:type].to_s == "player"
   end
+end
+
+map_objects(:player).each do |p|
+  $type_checks_ok = false unless p[:type].is_a?(Symbol) && p[:type] == :player && p[:type].to_sym == :player && p[:type].to_s == "player"
 end
 
 objects(:apple).each do |a|
@@ -2247,6 +2254,8 @@ __END__
     // Verify globals
     let found_p = runtime.vm.globals.get("$found_player").expect("found player");
     assert!(!found_p.is_nil());
+    let type_checks_ok = runtime.vm.globals.get("$type_checks_ok").expect("type checks ok");
+    assert!(matches!(type_checks_ok.value, RValue::Bool(true)), "$type_checks_ok must be true");
     let apples = runtime.vm.globals.get("$found_apples").expect("found apples");
     if let RValue::Array(ref arr) = apples.value {
         assert_eq!(arr.borrow().len(), 1);
@@ -2267,6 +2276,12 @@ __END__
     let load_script = format!(r#"
 $loaded_all = load_resource_objects("{}")
 $loaded_apples = load_resource_objects("{}", :apple)
+$loaded_type_ok = false
+$loaded_all.each do |o|
+  if o[:type] == :player
+    $loaded_type_ok = o[:type].is_a?(Symbol) && o[:type].to_sym == :player && o[:type].to_s == "player"
+  end
+end
 "#, test_map_path, test_map_path);
 
     let (_, load_mrb) = cli::compile_ruby_script_str(&load_script).unwrap();
@@ -2286,6 +2301,9 @@ $loaded_apples = load_resource_objects("{}", :apple)
     } else {
         panic!("$loaded_apples must be array of 1");
     }
+
+    let loaded_type_ok = load_rt.vm.globals.get("$loaded_type_ok").unwrap();
+    assert!(matches!(loaded_type_ok.value, RValue::Bool(true)), "$loaded_type_ok must be true");
 
     let _ = std::fs::remove_file(test_map_path);
 }

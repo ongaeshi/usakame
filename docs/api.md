@@ -170,7 +170,7 @@ end
 | **`mset`** | `(cel_x = 0, cel_y = 0, val = nil)` | `nil` | カレントマップ上のセル `(cel_x, cel_y)` のタイル番号を設定します。`val` には整数IDのほか、スプライト名（`Symbol`、例: `:wall`）や1文字エイリアス（例: `"#"`）も指定可能です。`val` に `nil` を渡す（または第3引数を省略する）と該当セルを消去（空マス化）します。 |
 | **`mdel`** / **`mclear`** | `(cel_x = 0, cel_y = 0)` | `nil` | カレントマップ上のセル `(cel_x, cel_y)` に配置されているタイルを消去します（`mset(cel_x, cel_y, nil)` と同等）。 |
 | **`mfind`** | `(tile_or_sym, name = nil)` | `Array` | 指定マップ（`nil` でカレントマップ）内で、指定された整数タイルID・スプライト名 `Symbol`（`:wall`, `:spawn` 等）・1文字エイリアスに一致する全セルの座標配列 `[[x, y], ...]` を `y` 昇順 → `x` 昇順で返します。 |
-| **`map_objects`** / **`objects`** | `(filter_type = nil, name = nil)` | `Array` | 指定マップ（`nil` でカレントマップ）に紐づく `@OBJECTS` の配列（各要素は `{type: ..., x: ..., y: ..., ...}` の Hash）を返します。`filter_type`（`Symbol` または `String`、`nil` で全件）指定時は `type` が一致するオブジェクトのみ返します。 |
+| **`map_objects`** / **`objects`** | `(filter_type = nil, name = nil)` | `Array` | 指定マップ（`nil` でカレントマップ）に紐づく `@OBJECTS` の配列（各要素は `{type: :enemy, x: 64, y: 80, ...}` の Hash、`:type` の値は **`Symbol`**）を返します。`filter_type`（`Symbol` または `String`、`nil` で全件）指定時は `type` が一致するオブジェクトのみ返します。 |
 | **`print_text`** | `(text = "", x = 0, y = 0, col = 7, size = nil, alpha = 1.0, align = :left, outline = nil, shadow = nil)` | `nil` | 文字列 `text` を座標 `(x, y)` 基準、色 `col` の 1-bit ドット絵フォント（ASCII: `6×8`px、日本語全角・漢字: 美咲フォント `8×8`px、半角カナ: `4×8`px）でくっきり描画します。`size` 省略時（`nil`）は解像度によらずデフォルト `8`px で描画されます（`config(text_size: 16)` で全体のデフォルトを `16`px に変更可）。`size` で個別に `8` または `16`、`alpha`（`0.0`〜`1.0`、`nil` で `1.0`）、`align`（`:left` / `:center` / `:right`、複数行時は行ごとに整列）、`outline`（4近傍フチ取り色番号、`nil` で無効）、`shadow`（右下 `(+1, +1)` 影色番号、`nil` で無効）を位置引数で指定できます。 |
 | **`text_width`** | `(text = "", size = nil)` | `Integer` | 文字列 `text` の描画幅（ピクセル単位の整数）を返します。ASCII・全角・半角カナ・絵文字の混在や `\n` を含む複数行（最大行幅）に対応し、`size` 省略時は `config(text_size: ...)` のデフォルトサイズに従います。 |
 | **`text_height`** | `(text = "", size = nil)` | `Integer` | 文字列 `text` の描画高さ（ピクセル単位の整数：`行数 × 8` または `行数 × 16`、空文字列は `0`）を返します。 |
@@ -510,7 +510,7 @@ $SPRITES = [
   * ランタイムでは `map_use(:stage1)` で操作対象を切り替えたり、`map(:bg_layer)` でカレントマップを切り替えずに重ね描きしたりできます。
 * **`@OBJECTS [:name]` のマップ紐付け**:
   * `@OBJECTS`（名前省略）は直前に宣言された `@MAP` のマップ名（未宣言なら `:default`）に紐付きます。`@OBJECTS :stage1` のようにマップ名を明示することも可能です。
-  * ランタイムでは `map_objects(filter_type = nil, name = nil)`（エイリアス `objects`）で取得できます。
+  * ランタイムでは `map_objects(filter_type = nil, name = nil)`（エイリアス `objects`）で取得でき、各要素は `{type: :enemy, x: 64, y: 80, ...}` のように `:type` が **`Symbol`** の Hash として返ります。
 
 * **1文字エイリアス（凡例）宣言**:
   * `@MAP` セクション冒頭に `<1文字> = <スプライト名または整数ID>`（例: `W = :wall`、`$ = :coin`、`C = :chest`）の形式で凡例を宣言できます（`W=:wall` や `W: :wall` も可、1行に複数宣言も対応）。

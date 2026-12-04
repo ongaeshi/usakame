@@ -89,7 +89,7 @@ def init_monsters
   end
 
   raw_mobs.map do |m|
-    is_skel = (m[:type] == "skeleton" || m[:id] == 111 || m[:spr] == 111)
+    is_skel = (m[:type] == :skeleton || m[:id] == 111 || m[:spr] == 111)
     def_id = is_skel ? 111 : 109
     mid = m[:spr] || m[:id] || def_id
     has_min_y = !m[:min_y].nil?
