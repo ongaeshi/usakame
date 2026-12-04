@@ -323,7 +323,8 @@ config(
 > * **macOS**: `~/Library/Application Support/usakame/saves/<save_id>_<save_salt>.json`
 > * **Linux**: `~/.local/share/usakame/saves/<save_id>_<save_salt>.json`
 > * **WASM（ブラウザ）**: `localStorage` のキー `usakame_save:<save_id>:<save_salt>`
-> * **ヘッドレス検証（`uk check`）**: インメモリのみで動作し、実環境のセーブデータは書き換えません。
+> * **ヘッドレス検証（`uk check`）**: 常にインメモリのみで動作し、実環境のセーブデータは書き換えません。
+> * **自動撮影終了モード（`uk run` の `-s` / `--screenshot` / `--gif`）**: `USAKAME_SAVE_DIR` 未指定時は `uk check` と同様にインメモリ動作となり、OS 標準ディレクトリへの書き込みは行いません（永続化したい場合は `USAKAME_SAVE_DIR` を指定してください）。
 
 ### 2.9 オフスクリーン描画サーフェス・破壊可能地形 API（`Surface`）
 

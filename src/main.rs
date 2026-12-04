@@ -12704,6 +12704,7 @@ pub struct GameRuntime {
     initial_tail_maps: HashMap<String, Tilemap>,
     headless: bool,
     base_dir: Option<std::path::PathBuf>,
+    ephemeral_save_unless_env: bool,
 }
 
 impl Drop for GameRuntime {
@@ -12735,6 +12736,17 @@ impl GameRuntime {
         headless: bool,
         script_args: &[String],
         base_dir: Option<&std::path::Path>,
+    ) -> Result<Self, ScriptError> {
+        Self::new_with_options(tail_data, mrb_bytes, headless, script_args, base_dir, false)
+    }
+
+    pub fn new_with_options(
+        tail_data: &str,
+        mrb_bytes: &[u8],
+        headless: bool,
+        script_args: &[String],
+        base_dir: Option<&std::path::Path>,
+        ephemeral_save_unless_env: bool,
     ) -> Result<Self, ScriptError> {
         let (mut sprites_map, mut banks_map, palettes_map, sprite_names_map) =
             parse_tail_resources_full(tail_data, base_dir);
@@ -12792,7 +12804,10 @@ impl GameRuntime {
             HashMap::new(),
             HashMap::new(),
         )));
-        let save_store = Rc::new(RefCell::new(save::SaveStore::new(headless)));
+        let save_store = Rc::new(RefCell::new(save::SaveStore::new_with_ephemeral(
+            headless,
+            ephemeral_save_unless_env,
+        )));
         let config = Rc::new(RefCell::new(AppConfig::default()));
         let restart_requested = Rc::new(RefCell::new(false));
         let input_state = Rc::new(RefCell::new(InputState::new_with_headless(headless)));
@@ -12896,6 +12911,7 @@ impl GameRuntime {
             initial_tail_maps,
             headless,
             base_dir: base_dir.map(|p| p.to_path_buf()),
+            ephemeral_save_unless_env,
         })
     }
 
@@ -12913,7 +12929,14 @@ impl GameRuntime {
 
     /// ランタイムを初期状態から再生成してリスタートする（トップレベルを再実行し、グローバル変数も初期化）
     pub fn restart(&mut self, tail_data: &str, mrb_bytes: &[u8]) -> Result<(), ScriptError> {
-        let new_rt = Self::new_with_base_dir(tail_data, mrb_bytes, self.headless, &self.script_args, self.base_dir.as_deref())?;
+        let new_rt = Self::new_with_options(
+            tail_data,
+            mrb_bytes,
+            self.headless,
+            &self.script_args,
+            self.base_dir.as_deref(),
+            self.ephemeral_save_unless_env,
+        )?;
         if *self.config.borrow() != AppConfig::default() {
             let cfg = self.config.borrow().clone();
             *new_rt.config.borrow_mut() = cfg.clone();
@@ -13995,6 +14018,7 @@ async fn run_native_with_hot_reload(
     start_frame: u32,
     gacha: bool,
 ) {
+    let ephemeral_save_unless_env = screenshot_output.is_some();
     let mut current_error: Option<ScriptError> = initial_error;
     let mut runtime_opt: Option<Box<GameRuntime>> = None;
     let mut cur_virt_w = SCREEN_WIDTH as u32;
@@ -14004,7 +14028,14 @@ async fn run_native_with_hot_reload(
 
     if current_error.is_none() {
         let initial_config = parse_config_from_source(&initial_source);
-        match GameRuntime::new_with_base_dir(&initial_tail, &initial_mrb, false, &script_args, script_path.parent()) {
+        match GameRuntime::new_with_options(
+            &initial_tail,
+            &initial_mrb,
+            false,
+            &script_args,
+            script_path.parent(),
+            ephemeral_save_unless_env,
+        ) {
             Ok(rt) => {
                 if initial_config != AppConfig::default() {
                     let mut cfg = rt.config.borrow_mut();
@@ -14060,7 +14091,7 @@ async fn run_native_with_hot_reload(
             match cli::compile_ruby_script_file(&script_path) {
                 Ok((new_source, new_tail, new_mrb)) => {
                     let new_parsed_config = parse_config_from_source(&new_source);
-                    match GameRuntime::new_with_base_dir(&new_tail, &new_mrb, false, &script_args, script_path.parent()) {
+                    match GameRuntime::new_with_options(&new_tail, &new_mrb, false, &script_args, script_path.parent(), ephemeral_save_unless_env) {
                         Ok(mut new_rt) => {
                             if new_parsed_config != AppConfig::default() {
                                 let mut cfg = new_rt.config.borrow_mut();
@@ -14151,7 +14182,7 @@ async fn run_native_with_hot_reload(
                                 }
                                 Err(_e) => {
                                     // hot_reload に失敗した場合はインスタンス再生成での復帰を試みる
-                                    match GameRuntime::new_with_base_dir(&new_tail, &new_mrb, false, &script_args, script_path.parent()) {
+                                    match GameRuntime::new_with_options(&new_tail, &new_mrb, false, &script_args, script_path.parent(), ephemeral_save_unless_env) {
                                         Ok(mut new_rt) => {
                                             if new_parsed_config != AppConfig::default() {
                                                 let mut cfg = new_rt.config.borrow_mut();
@@ -14194,7 +14225,7 @@ async fn run_native_with_hot_reload(
                             }
                         } else {
                             // ランタイムが未初期化だった場合（初回エラー等）は新規生成
-                            match GameRuntime::new_with_base_dir(&new_tail, &new_mrb, false, &script_args, script_path.parent()) {
+                            match GameRuntime::new_with_options(&new_tail, &new_mrb, false, &script_args, script_path.parent(), ephemeral_save_unless_env) {
                                 Ok(mut new_rt) => {
                                     if new_parsed_config != AppConfig::default() {
                                         let mut cfg = new_rt.config.borrow_mut();

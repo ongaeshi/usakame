@@ -436,6 +436,7 @@ pub struct SaveStore {
     pub save_id: Option<String>,
     pub save_salt: Option<String>,
     pub headless: bool,
+    pub ephemeral_unless_env: bool,
     pub custom_dir: Option<PathBuf>,
     loaded: bool,
     dirty: bool,
@@ -444,10 +445,15 @@ pub struct SaveStore {
 
 impl SaveStore {
     pub fn new(headless: bool) -> Self {
+        Self::new_with_ephemeral(headless, false)
+    }
+
+    pub fn new_with_ephemeral(headless: bool, ephemeral_unless_env: bool) -> Self {
         Self {
             save_id: None,
             save_salt: None,
             headless,
+            ephemeral_unless_env,
             custom_dir: None,
             loaded: false,
             dirty: false,
@@ -508,6 +514,8 @@ impl SaveStore {
             None
         } else if let Some(dir) = parse_env_save_dir(env_save_dir) {
             Some(dir)
+        } else if self.ephemeral_unless_env {
+            None
         } else {
             default_save_dir()
         };
@@ -823,6 +831,34 @@ mod tests {
         assert_eq!(
             store.resolve_native_path_with_env(None).unwrap(),
             expected_default
+        );
+
+        // 5. ephemeral_unless_env = true returns None when USAKAME_SAVE_DIR is unset or blank
+        store.ephemeral_unless_env = true;
+        assert_eq!(
+            store.resolve_native_path_with_env(None).unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .resolve_native_path_with_env(Some(OsStr::new("   ")))
+                .unwrap(),
+            None
+        );
+
+        // 6. ephemeral_unless_env = true still uses USAKAME_SAVE_DIR when explicitly set
+        assert_eq!(
+            store
+                .resolve_native_path_with_env(Some(OsStr::new("/env/dir")))
+                .unwrap(),
+            Some(PathBuf::from("/env/dir").join("my_game_a1b2c3d4.json"))
+        );
+
+        // 7. custom_dir still takes highest priority even when ephemeral_unless_env = true
+        store.custom_dir = Some(PathBuf::from("/custom/dir"));
+        assert_eq!(
+            store.resolve_native_path_with_env(None).unwrap(),
+            Some(PathBuf::from("/custom/dir").join("my_game_a1b2c3d4.json"))
         );
     }
 

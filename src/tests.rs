@@ -6499,6 +6499,31 @@ def draw; end
 }
 
 #[test]
+fn test_ephemeral_save_flag_propagates_across_init_and_restart() {
+    let script = r#"
+config(title: "Ephemeral Save", save_id: "ephem_game", save_salt: "cafebabe")
+save_set(:top_level_key, 123)
+def update; end
+def draw; end
+"#;
+    let (tail, mrb) = cli::compile_ruby_script_str(script).unwrap();
+    let mut rt = GameRuntime::new_with_options(&tail, &mrb, true, &[], None, true).unwrap();
+    assert!(rt.save_store.borrow().ephemeral_unless_env);
+    assert_eq!(
+        rt.save_store.borrow_mut().get("top_level_key").unwrap(),
+        Some(save::SaveValue::Int(123))
+    );
+
+    // restart 後も ephemeral_unless_env が引き継がれること
+    rt.restart(&tail, &mrb).unwrap();
+    assert!(rt.save_store.borrow().ephemeral_unless_env);
+    assert_eq!(
+        rt.save_store.borrow_mut().resolve_native_path_with_env(None).unwrap(),
+        None
+    );
+}
+
+#[test]
 fn test_cli_save_init() {
     let src_with_paren = "config(title: \"Demo\", width: 320)\ndef update; end\n";
     let (out1, id1, salt1) = cli::apply_save_init_to_source(src_with_paren, "demo", None, "11223344", false);
