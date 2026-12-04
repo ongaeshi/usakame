@@ -8645,3 +8645,38 @@ ch0 wave=square vol=5 T150 L8 O4 c d e f g a b > c
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn test_nil_and_symbol_extensions() {
+    let script = r#"
+$nil_i = (nil.to_i == 0)
+$nil_f = (nil.to_f == 0.0)
+$nil_a = (nil.to_a == [])
+$nil_h = (nil.to_h == {})
+$missing_i = ({}[:missing].to_i == 0)
+$sym_to_sym = (:knight.to_sym == :knight)
+$sym_intern = (:knight.intern == :knight)
+$str_to_sym = ("knight_#{1}".to_sym == :knight_1)
+
+def update
+end
+
+def draw
+  cls(0)
+end
+"#;
+
+    let (tail, mrb) = cli::compile_ruby_script_str(script).unwrap();
+    let mut rt = GameRuntime::new(&tail, &mrb, true).unwrap();
+    rt.call_update_result().unwrap();
+    rt.call_draw_result().unwrap();
+
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$nil_i").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$nil_f").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$nil_a").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$nil_h").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$missing_i").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$sym_to_sym").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$sym_intern").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$str_to_sym").unwrap()), Some(true));
+}

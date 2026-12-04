@@ -8317,9 +8317,37 @@ fn register_engine_api(
     if let Some(nil_class) = vm.builtin_class_table.get("NilClass").cloned() {
         mrb_define_cmethod(
             vm,
-            nil_class,
+            nil_class.clone(),
             "!",
             Box::new(|_vm, _args| Ok(Rc::new(RObject::boolean(true)))),
+        );
+        mrb_define_cmethod(
+            vm,
+            nil_class.clone(),
+            "to_i",
+            Box::new(|_vm, _args| Ok(Rc::new(RObject::integer(0)))),
+        );
+        mrb_define_cmethod(
+            vm,
+            nil_class.clone(),
+            "to_f",
+            Box::new(|_vm, _args| Ok(Rc::new(RObject::float(0.0)))),
+        );
+        mrb_define_cmethod(
+            vm,
+            nil_class.clone(),
+            "to_a",
+            Box::new(|_vm, _args| Ok(Rc::new(RObject::array(Vec::new())))),
+        );
+        mrb_define_cmethod(
+            vm,
+            nil_class,
+            "to_h",
+            Box::new(|_vm, _args| {
+                Ok(Rc::new(RObject::hash(
+                    mrubyedge::yamrb::value::RHash::default(),
+                )))
+            }),
         );
     }
     if let Some(true_class) = vm.builtin_class_table.get("TrueClass").cloned() {
@@ -8337,7 +8365,7 @@ fn register_engine_api(
         Box::new(|_vm, _args| Ok(Rc::new(RObject::boolean(false)))),
     );
 
-    // Symbol#upcase, Symbol#downcase
+    // Symbol#upcase, Symbol#downcase, Symbol#to_sym, Symbol#intern
     if let Some(sym_class) = vm.builtin_class_table.get("Symbol").cloned() {
         mrb_define_cmethod(
             vm,
@@ -8350,12 +8378,24 @@ fn register_engine_api(
         );
         mrb_define_cmethod(
             vm,
-            sym_class,
+            sym_class.clone(),
             "downcase",
             Box::new(|vm, _args| {
                 let s: String = vm.getself()?.as_ref().try_into()?;
                 Ok(Rc::new(RObject::string(s.to_lowercase())))
             }),
+        );
+        mrb_define_cmethod(
+            vm,
+            sym_class.clone(),
+            "to_sym",
+            Box::new(|vm, _args| Ok(vm.getself()?)),
+        );
+        mrb_define_cmethod(
+            vm,
+            sym_class,
+            "intern",
+            Box::new(|vm, _args| Ok(vm.getself()?)),
         );
     }
 

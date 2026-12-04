@@ -31,6 +31,7 @@ mrubyedge は WASM や組み込み向けの軽量 Ruby 実行環境です。CRub
 | `sleep(sec)` | 未実装 | ゲームループ内のフレームカウンタやタイマー変数で管理 |
 | `Time.now` | 未実装 | フレーム数（毎フレーム `update` 呼び出しでカウント）で経過時間を計測 |
 | `eval`, `require`, `load` | 未実装 | 単一ファイル構成、または Usakame の `read_file` ＋自前パース |
+| `:"prefix_#{var}"`（動的シンボル補間） | mrubyedge の `OP_INTERN` 命令未実装（実行時パニック） | `"prefix_#{var}".to_sym` またはシンボルリテラルのハッシュテーブル管理 |
 | `[[a, b]].each do \|x, y\|` | ブロック引数の配列展開非対応 | `each do \|pair\| x = pair[0]; y = pair[1]` のように1引数で受けて添字アクセス |
 
 ---
@@ -269,9 +270,13 @@ mrubyedge は WASM や組み込み向けの軽量 Ruby 実行環境です。CRub
 
 #### 利用可能なメソッド
 * `sym.to_s`
+* `sym.to_sym`, `sym.intern`（Usakame 拡張）
 * `sym.to_proc`
 * `sym.inspect`
 * `sym.upcase`, `sym.downcase`（Usakame 拡張）
+
+> [!WARNING]
+> 動的シンボル補間 `:"prefix_#{var}"` は mrubyedge の `OP_INTERN` 命令が未実装のため実行時にパニックします。`"prefix_#{var}".to_sym` を使用するか、あらかじめシンボルリテラルをハッシュテーブル等で管理してください。
 
 ---
 
@@ -279,7 +284,7 @@ mrubyedge は WASM や組み込み向けの軽量 Ruby 実行環境です。CRub
 
 * `TrueClass`: `&`, `|`, `^`, `!`, `to_s`, `inspect`
 * `FalseClass`: `&`, `|`, `^`, `!`, `to_s`, `inspect`
-* `NilClass`: `nil?` (常に true), `!`, `to_s`, `inspect`
+* `NilClass`: `nil?` (常に true), `!`, `to_s`, `inspect`, `to_i` (`0`), `to_f` (`0.0`), `to_a` (`[]`), `to_h` (`{}`)（`to_i`〜`to_h` は Usakame 拡張）
 
 ---
 
