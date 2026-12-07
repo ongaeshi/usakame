@@ -218,6 +218,9 @@ end
 | **`ARGS`** | 定数 | `Hash` (`Symbol => String`) | パース済み実行時引数の Hash 定数です（例: `{ stage: "4", god: "1" }`）。 |
 | **`ENV`** | 定数 | `Hash` (`String => String`) | OS 環境変数を格納した Hash 定数です（WebAssembly / `wasm32` 環境では空 Hash `{}`）。 |
 | **`ARGV`** / **`$ARGV`** | 定数 / グローバル変数 | `Array<String>` | `<script.rb>` より後ろに渡された位置引数の文字列配列です。 |
+| **`srand`** | `(seed = nil)` | `nil` | 乱数シードを設定します（`Random.srand` も利用可、`nil` で現在時刻から初期化）。 |
+| **`trace`** | `(hash)` | `nil` | `--trace` 指定時のみ、そのフレームの任意状態（`Hash`）を記録します（通常実行時はゼロ負荷 no-op）。 |
+| **`trace_event`** | `(name, data = nil)` | `nil` | `--trace` 指定時のみ、`:clear` / `:hit` 等のイベント名と付随データを記録します（通常実行時はゼロ負荷 no-op）。 |
 
 #### `arg(key, default = nil)` の自動型変換ルール
 引数が指定されている場合、`default` の型に合わせて自動的に変換して返します（ホットリロードや `restart` 時も引数は維持されます）。
@@ -262,6 +265,7 @@ $init_scene  = arg(:scene, :title)  # => :boss (Symbol)
   * `uk run game.rb -s [out.png] -f 60` で指定フレーム経過後に PNG スクリーンショットを自動保存して終了します（出力パス省略時は `screenshots/screenshot_001.png` の空き連番へ保存）。
   * `uk run game.rb --gif [out.gif] -f 180 --start-frame 30 -g` で指定フレーム区間（30FPS換算）のアニメーション GIF を自動録画して終了します（パス省略時は `screenshots/screenshot_001.gif` の空き連番へ保存、`-g` でガチャキー自動連打も併用可能）。
   * `uk run game.rb --strip [out.png] --frames 60..240 --step 15` で指定区間の画面を `--step` フレーム間隔（デフォルト `15`、`--frames` 省略時は `120`）でキャプチャし、各コマにフレーム番号ラベル（`#60`, `#75` 等）を付けたグリッド状のコンタクトシート PNG を 1 枚に合成して終了します（出力パス省略時は `screenshots/<stem>_strip_001.png` の空き連番へ保存）。
+  * `uk check` / `uk run` ともに `--inputs <play.json>`（`frame` / `frames` 単位の `btns`, `mouse`, `click` 指定による決定論的入力再生）、`--seed <N>`（乱数シード固定、`--inputs` 指定時は未指定でも固定シード初期化）、`--trace <trace.json>`（`trace()` / `trace_event()` / `--trace-vars px,py,hp` のフレーム履歴 JSON 出力）を併用できます。
 
 ### 2.7 背景描画 API（`bg` / `@BG`）
 

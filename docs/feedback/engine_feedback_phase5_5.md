@@ -6,9 +6,10 @@ Phase 5（[`engine_feedback_phase5.md`](engine_feedback_phase5.md)）までの�
 
 ## AI エージェントによる自律的な繰り返し調整に向けた追加要望
 
-### ① 決定論的な入力スクリプト再生 ＆ 状態トレース（`--inputs` / `--trace`）
+### ① 決定論的な入力スクリプト再生 ＆ 状態トレース（`--inputs` / `--trace`） 【対応済み（Step 4）】
 - **背景**: 現在の `uk check -g`（ランダム連打）は「クラッシュしないこと」の検証には強い反面、「最初の穴をジャンプで越えられるか」「パズルが本当に解けるか」「無敵時間やノックバックが適切か」といったゲームプレイの成立性を検証できない。
 - **改善要望**: `uk check game.rb --inputs play.json --trace trace.json` のように、フレーム単位の確定入力シーケンスを渡してヘッドレス実行し、各フレームのプレイヤー座標・速度・HP・スコア・シーン名・クリア／死亡イベントを JSON で取得できる仕組みがあると、AI がプレイ結果を数値で検証しながら物理定数や敵配置を繰り返し調整できる。
+- **対応内容**: `uk check` および `uk run`（`-s` / `--gif` / `--strip` 含む）に `--inputs <play.json>`（`frame` / `frames: "1..30"` ごとの `btns`, `mouse`, `mouse_x`/`mouse_y`, `click` 指定）、`--seed <N>`（`--inputs` 指定時は未指定でも固定シード初期化）、`--trace <trace.json>`、`--trace-vars <v1,v2,...>` を追加し、`src/save.rs` の `SaveValue` JSON パーサ／シリアライザを共通利用して入出力を実装した。Ruby 側には `srand(seed)`（`Random.srand` 含む）およびトレース無効時はゼロ負荷 no-op となる `trace(hash)` / `trace_event(name, data = nil)` を追加し、`InputState` のマウスオーバーライドでヘッドレス／GUI 両方の `mouse_x` / `mouse_y` 再現にも対応した（`src/cli.rs`, `src/main.rs`, `src/tests.rs`, `docs/api.md`, `AGENTS.md`）。
 
 ### ② 連続フレームのフィルムストリップ PNG 出力（`--strip`） 【対応済み（Step 3）】
 - **背景**: 静止画スクリーンショット1枚（`-s ... -f 180`）だけでは、ジャンプ軌道・ノックバック・ヒットストップ・弾幕密度・カメラ追従の滑らかさといった「動きの気持ちよさ」を画像から評価しづらい。

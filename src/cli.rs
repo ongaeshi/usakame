@@ -95,6 +95,10 @@ pub enum CliAction {
         start_frame: u32,
         strip_step: u32,
         gacha: bool,
+        inputs_path: Option<PathBuf>,
+        seed: Option<u64>,
+        trace_output: Option<PathBuf>,
+        trace_vars: Vec<String>,
     },
     /// `uk run-with-edit [script.rb]` / `uk run --edit [script.rb]` (ゲームとエディタを同時起動)
     RunWithEdit {
@@ -148,6 +152,10 @@ pub enum CliAction {
         frames: u32,
         gacha: bool,
         strict: bool,
+        inputs_path: Option<PathBuf>,
+        seed: Option<u64>,
+        trace_output: Option<PathBuf>,
+        trace_vars: Vec<String>,
     },
     /// `uk preview spr [script.rb] [target] [-s [out.png]] [--scale N] [--check-only] [-q|--quiet]` / `uk spr ...`
     PreviewSpr {
@@ -239,6 +247,10 @@ USAGE:
         --start-frame <N>               Frame number to start GIF/strip recording from (default: 1)
         --step <N>                      Frame interval for --strip capture (default: 15)
         -g, --gacha, --mash             Enable random button mashing during auto-capture
+        --inputs <play.json>            Replay deterministic input sequence from JSON file
+        --seed <N>                      Fix random seed for deterministic execution
+        --trace <trace.json>            Record per-frame inputs, states, and events to JSON
+        --trace-vars <v1,v2,...>        Auto-sample global variables each frame into trace JSON
     uk run-with-edit [script.rb]        Run game and editors simultaneously with live sync
     uk edit [spr|map|all] [script.rb]   Launch built-in Sprite / Tilemap Editor (default: spr)
     uk preview [kind] [script] [opts]   Live hot-reload asset viewer or headless dump (spr [default], sfx, map)
@@ -267,6 +279,10 @@ USAGE:
         -f, --frames <N>                Simulated frame count to verify (default: 60)
         -g, --gacha, --mash             Enable random button mashing (d-pad & action keys)
         --strict                        Treat [WARNING] diagnostics as failure (exit 1)
+        --inputs <play.json>            Replay deterministic input sequence from JSON file
+        --seed <N>                      Fix random seed for deterministic verification
+        --trace <trace.json>            Record per-frame inputs, states, and events to JSON
+        --trace-vars <v1,v2,...>        Auto-sample global variables each frame into trace JSON
     uk build [script.rb] [-o <output>]  Build a standalone single binary from script
     uk browser [script.rb] [-p <port>]  Run script in the browser with live hot-reload
     uk pack [script.rb] [-o <output>]   Pack external resources into single standalone script
@@ -342,6 +358,10 @@ where
                 start_frame: 1,
                 strip_step: 15,
                 gacha: false,
+                inputs_path: None,
+                seed: None,
+                trace_output: None,
+                trace_vars: Vec::new(),
             });
         }
 
@@ -923,6 +943,106 @@ fn should_treat_output_arg_as_omitted(
     false
 }
 
+#[derive(Default)]
+struct ReplayTraceCliOpts {
+    inputs_path: Option<PathBuf>,
+    seed: Option<u64>,
+    trace_output: Option<PathBuf>,
+    trace_vars: Vec<String>,
+}
+
+fn parse_trace_vars_spec(spec: &str, out: &mut Vec<String>) -> Result<(), String> {
+    let mut added = 0usize;
+    for raw in spec.split(',') {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let normalized = if trimmed.starts_with('$') {
+            trimmed.to_string()
+        } else {
+            format!("${}", trimmed)
+        };
+        if !out.contains(&normalized) {
+            out.push(normalized);
+        }
+        added += 1;
+    }
+    if added == 0 {
+        return Err("Missing variable names for --trace-vars".to_string());
+    }
+    Ok(())
+}
+
+fn try_parse_replay_trace_opt(
+    args: &[String],
+    i: &mut usize,
+    opts: &mut ReplayTraceCliOpts,
+) -> Result<bool, String> {
+    let arg = args[*i].as_str();
+    if arg == "--inputs" {
+        *i += 1;
+        let p = args
+            .get(*i)
+            .ok_or_else(|| "Missing path for --inputs".to_string())?;
+        opts.inputs_path = Some(PathBuf::from(p));
+        return Ok(true);
+    }
+    if let Some(p) = arg.strip_prefix("--inputs=") {
+        if p.is_empty() {
+            return Err("Missing path for --inputs=".to_string());
+        }
+        opts.inputs_path = Some(PathBuf::from(p));
+        return Ok(true);
+    }
+    if arg == "--seed" {
+        *i += 1;
+        let s = args
+            .get(*i)
+            .ok_or_else(|| "Missing value for --seed".to_string())?;
+        let val = s
+            .parse::<u64>()
+            .map_err(|_| format!("Invalid seed value: {}", s))?;
+        opts.seed = Some(val);
+        return Ok(true);
+    }
+    if let Some(s) = arg.strip_prefix("--seed=") {
+        let val = s
+            .parse::<u64>()
+            .map_err(|_| format!("Invalid seed value: {}", s))?;
+        opts.seed = Some(val);
+        return Ok(true);
+    }
+    if arg == "--trace" {
+        *i += 1;
+        let p = args
+            .get(*i)
+            .ok_or_else(|| "Missing path for --trace".to_string())?;
+        opts.trace_output = Some(PathBuf::from(p));
+        return Ok(true);
+    }
+    if let Some(p) = arg.strip_prefix("--trace=") {
+        if p.is_empty() {
+            return Err("Missing path for --trace=".to_string());
+        }
+        opts.trace_output = Some(PathBuf::from(p));
+        return Ok(true);
+    }
+    if arg == "--trace-vars" {
+        *i += 1;
+        let spec = args
+            .get(*i)
+            .ok_or_else(|| "Missing variable list for --trace-vars".to_string())?;
+        parse_trace_vars_spec(spec, &mut opts.trace_vars)?;
+        return Ok(true);
+    }
+    if let Some(spec) = arg.strip_prefix("--trace-vars=") {
+        parse_trace_vars_spec(spec, &mut opts.trace_vars)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn parse_frames_spec(spec: &str) -> Result<(Option<u32>, u32), String> {
     if let Some((start_str, end_str)) = spec.split_once("..=").or_else(|| spec.split_once("..")) {
         let start = start_str
@@ -961,9 +1081,14 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
     let mut strip_step: u32 = 15;
     let mut gacha: bool = false;
     let mut with_edit: Option<EditorKind> = None;
+    let mut replay_opts = ReplayTraceCliOpts::default();
 
     let mut i = 0;
     while i < args.len() {
+        if try_parse_replay_trace_opt(args, &mut i, &mut replay_opts)? {
+            i += 1;
+            continue;
+        }
         match args[i].as_str() {
             "-a" | "--arg" => {
                 i += 1;
@@ -1149,6 +1274,10 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
         start_frame,
         strip_step,
         gacha,
+        inputs_path: replay_opts.inputs_path,
+        seed: replay_opts.seed,
+        trace_output: replay_opts.trace_output,
+        trace_vars: replay_opts.trace_vars,
     })
 }
 
@@ -1159,9 +1288,14 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
     let mut frames: u32 = 60;
     let mut gacha: bool = false;
     let mut strict: bool = false;
+    let mut replay_opts = ReplayTraceCliOpts::default();
 
     let mut i = 0;
     while i < args.len() {
+        if try_parse_replay_trace_opt(args, &mut i, &mut replay_opts)? {
+            i += 1;
+            continue;
+        }
         match args[i].as_str() {
             "-a" | "--arg" => {
                 i += 1;
@@ -1235,6 +1369,10 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
         frames,
         gacha,
         strict,
+        inputs_path: replay_opts.inputs_path,
+        seed: replay_opts.seed,
+        trace_output: replay_opts.trace_output,
+        trace_vars: replay_opts.trace_vars,
     })
 }
 

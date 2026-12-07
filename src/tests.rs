@@ -521,6 +521,10 @@ fn test_cli_arg_parsing() {
             start_frame: 1,
             strip_step: 15,
             gacha: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -538,6 +542,10 @@ fn test_cli_arg_parsing() {
             start_frame: 1,
             strip_step: 15,
             gacha: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -559,6 +567,10 @@ fn test_cli_arg_parsing() {
             start_frame: 1,
             strip_step: 15,
             gacha: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -578,6 +590,10 @@ fn test_cli_arg_parsing() {
             start_frame: 1,
             strip_step: 15,
             gacha: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -596,6 +612,10 @@ fn test_cli_arg_parsing() {
             start_frame: 1,
             strip_step: 15,
             gacha: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -617,6 +637,10 @@ fn test_cli_arg_parsing() {
             start_frame: 1,
             strip_step: 15,
             gacha: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -650,6 +674,10 @@ fn test_cli_arg_parsing() {
             start_frame: 60,
             strip_step: 15,
             gacha: true,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -4754,6 +4782,10 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             frames: 60,
             gacha: false,
             strict: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -4775,6 +4807,10 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             frames: 100,
             gacha: true,
             strict: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -4793,6 +4829,10 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             frames: 60,
             gacha: true,
             strict: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -8797,6 +8837,10 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             start_frame: 1,
             strip_step: 15,
             gacha: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -8821,6 +8865,10 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             start_frame: 1,
             strip_step: 15,
             gacha: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -8840,6 +8888,10 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             start_frame: 1,
             strip_step: 15,
             gacha: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -8873,6 +8925,10 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             frames: 30,
             gacha: false,
             strict: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -8890,6 +8946,10 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             frames: 60,
             gacha: false,
             strict: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -9173,6 +9233,10 @@ fn test_phase5_5_step2_cli_strict_and_check_warnings() {
             frames: 10,
             gacha: true,
             strict: true,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
     assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--strict"].map(String::from)).is_err());
@@ -9334,6 +9398,10 @@ fn test_phase5_5_step3_cli_strip_and_filmstrip_png() {
             start_frame: 1,
             strip_step: 15,
             gacha: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -9369,6 +9437,10 @@ fn test_phase5_5_step3_cli_strip_and_filmstrip_png() {
             start_frame: 60,
             strip_step: 15,
             gacha: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -9403,6 +9475,10 @@ fn test_phase5_5_step3_cli_strip_and_filmstrip_png() {
             start_frame: 10,
             strip_step: 5,
             gacha: false,
+            inputs_path: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
         }
     );
 
@@ -9459,5 +9535,246 @@ fn test_phase5_5_step3_cli_strip_and_filmstrip_png() {
     assert_eq!(sw, 176);
     assert_eq!(sh, 112);
     assert!(Path::new(&saved_path).exists());
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_phase5_5_step4_deterministic_replay_and_trace() {
+    use std::collections::BTreeMap;
+
+    // 1. CLI parsing for uk run and uk check
+    let act_run = cli::parse_cli_args(
+        [
+            "uk",
+            "run",
+            "game.rb",
+            "--strip",
+            "out.png",
+            "--inputs",
+            "play.json",
+            "--seed",
+            "42",
+            "--trace",
+            "trace.json",
+            "--trace-vars",
+            "px,py,$hp",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    assert_eq!(
+        act_run,
+        cli::CliAction::Run {
+            script_path: PathBuf::from("game.rb"),
+            script_args: Vec::new(),
+            named_args: BTreeMap::new(),
+            screenshot_output: Some(cli::OutputTarget::Path(PathBuf::from("out.png"))),
+            screenshot_gif: false,
+            screenshot_strip: true,
+            screenshot_frames: 120,
+            start_frame: 1,
+            strip_step: 15,
+            gacha: false,
+            inputs_path: Some(PathBuf::from("play.json")),
+            seed: Some(42),
+            trace_output: Some(PathBuf::from("trace.json")),
+            trace_vars: vec!["$px".to_string(), "$py".to_string(), "$hp".to_string()],
+        }
+    );
+
+    let act_check = cli::parse_cli_args(
+        [
+            "uk",
+            "check",
+            "game.rb",
+            "--inputs=play.json",
+            "--seed=99",
+            "--trace=out/trace.json",
+            "--trace-vars=score,scene",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    assert_eq!(
+        act_check,
+        cli::CliAction::Check {
+            script_path: PathBuf::from("game.rb"),
+            script_args: Vec::new(),
+            named_args: BTreeMap::new(),
+            frames: 60,
+            gacha: false,
+            strict: false,
+            inputs_path: Some(PathBuf::from("play.json")),
+            seed: Some(99),
+            trace_output: Some(PathBuf::from("out/trace.json")),
+            trace_vars: vec!["$score".to_string(), "$scene".to_string()],
+        }
+    );
+
+    // CLI error cases
+    assert!(cli::parse_cli_args(["uk", "check", "game.rb", "--inputs"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "check", "game.rb", "--seed", "abc"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "check", "game.rb", "--trace"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "check", "game.rb", "--trace-vars", " , "].map(String::from)).is_err());
+
+    // 2. InputScript JSON parsing (array and object formats + edge/error cases)
+    let input_json = r#"{
+        "seed": 777,
+        "inputs": [
+            { "frames": "1..3", "btns": ["right"] },
+            { "frame": 2, "btns": [1], "mouse": [120, 80], "click": "left" },
+            { "frame": 4, "mouse_x": 64, "mouse_y": 32, "click": "right" }
+        ]
+    }"#;
+    let script = parse_input_script_json(input_json).unwrap();
+    assert_eq!(script.seed, Some(777));
+    assert_eq!(
+        script.inputs_for_frame(1),
+        (vec![ButtonId::Right], None)
+    );
+    assert_eq!(
+        script.inputs_for_frame(2),
+        (vec![ButtonId::Right, ButtonId::B1, ButtonId::MouseLeft], Some((120, 80)))
+    );
+    assert_eq!(
+        script.inputs_for_frame(4),
+        (vec![ButtonId::MouseRight], Some((64, 32)))
+    );
+    assert_eq!(script.inputs_for_frame(5), (Vec::new(), None));
+
+    let array_script = parse_input_script_json(r#"[{"frame": 1, "btns": ["up", 2]}]"#).unwrap();
+    assert_eq!(array_script.seed, None);
+    assert_eq!(
+        array_script.inputs_for_frame(1),
+        (vec![ButtonId::Up, ButtonId::B2], None)
+    );
+
+    assert!(parse_input_script_json(r#"[{"frames": "10..5", "btns": ["up"]}]"#).is_err());
+    assert!(parse_input_script_json(r#"[{"frame": 1, "btns": ["unknown_btn"]}]"#).is_err());
+
+    // 3. Deterministic headless replay + srand + trace + trace_event + --trace-vars
+    let temp_dir = std::env::temp_dir().join(format!("uk_step4_trace_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let game_path = temp_dir.join("replay_game.rb");
+    std::fs::write(
+        &game_path,
+        r#"
+$px = 0
+$py = 0
+$score = 0
+$scene = :play
+$rng_vals = []
+
+# Confirm srand is available and deterministic in Ruby
+srand(1234)
+$r1 = rand(1000)
+srand(1234)
+$r2 = rand(1000)
+raise "srand mismatch" unless $r1 == $r2
+
+$frame = 0
+def update
+  $frame += 1
+  if btn(:right)
+    $px += 2
+  end
+  if btnp(1)
+    $score += 10
+    trace_event(:jump, { frame: $frame, score: $score })
+  end
+  if btn(:mouse_l)
+    $py = mouse_y
+    trace_event(:click, { mx: mouse_x, my: mouse_y })
+  end
+  $rng_vals.push(rand(100))
+  trace({ px: $px, py: $py, rng: $rng_vals[-1] })
+end
+
+def draw
+  cls(0)
+end
+"#,
+    )
+    .unwrap();
+
+    let trace_path_1 = temp_dir.join("trace1.json");
+    let trace_path_2 = temp_dir.join("trace2.json");
+    let trace_vars = vec!["$score".to_string(), "$scene".to_string()];
+
+    // Run 1 (uses script.seed = 777)
+    let opts1 = HeadlessReplayOptions {
+        inputs: Some(&script),
+        seed: None,
+        trace_output: Some(&trace_path_1),
+        trace_vars: &trace_vars,
+    };
+    verify_ruby_script_file_headless_with_replay(
+        &game_path,
+        4,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &opts1,
+    )
+    .expect("replay run 1 should succeed");
+
+    // Run 2 (identical inputs & seed -> must produce byte-identical trace JSON)
+    let opts2 = HeadlessReplayOptions {
+        inputs: Some(&script),
+        seed: None,
+        trace_output: Some(&trace_path_2),
+        trace_vars: &trace_vars,
+    };
+    verify_ruby_script_file_headless_with_replay(
+        &game_path,
+        4,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &opts2,
+    )
+    .expect("replay run 2 should succeed");
+
+    let json1 = std::fs::read_to_string(&trace_path_1).unwrap();
+    let json2 = std::fs::read_to_string(&trace_path_2).unwrap();
+    assert_eq!(json1, json2, "Deterministic replay must yield identical trace JSON");
+
+    let parsed = save::SaveValue::from_json_str(&json1).unwrap();
+    let save::SaveValue::Object(root) = parsed else {
+        panic!("Trace root must be an object");
+    };
+    assert_eq!(root.get("seed"), Some(&save::SaveValue::Int(777)));
+    let Some(save::SaveValue::Array(frames)) = root.get("frames") else {
+        panic!("Trace must contain frames array");
+    };
+    assert_eq!(frames.len(), 4);
+
+    // Frame 2 had btns: ["right", 1], mouse: [120, 80], click: "left" -> events :jump and :click
+    let save::SaveValue::Object(f2) = &frames[1] else {
+        panic!("Frame 2 must be object");
+    };
+    let Some(save::SaveValue::Object(f2_vars)) = f2.get("vars") else {
+        panic!("Frame 2 must contain vars");
+    };
+    assert_eq!(f2_vars.get("score"), Some(&save::SaveValue::Int(10)));
+    assert_eq!(f2_vars.get("scene"), Some(&save::SaveValue::String("play".to_string())));
+
+    let Some(save::SaveValue::Object(f2_state)) = f2.get("state") else {
+        panic!("Frame 2 must contain trace state");
+    };
+    assert_eq!(f2_state.get("px"), Some(&save::SaveValue::Int(4)));
+    assert_eq!(f2_state.get("py"), Some(&save::SaveValue::Int(80)));
+
+    let Some(save::SaveValue::Array(f2_events)) = f2.get("events") else {
+        panic!("Frame 2 must contain events");
+    };
+    assert_eq!(f2_events.len(), 2);
+
+    // 4. Without --trace, trace/trace_event are safe no-ops
+    verify_ruby_script_file_headless(&game_path, 4, false)
+        .expect("normal headless check with trace() calls should be safe no-op");
+
     let _ = std::fs::remove_dir_all(&temp_dir);
 }

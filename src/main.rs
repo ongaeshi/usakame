@@ -2531,6 +2531,7 @@ pub struct InputState {
     pub prev_down: Vec<ButtonId>,
     pub player_down: [Vec<ButtonId>; MAX_GAMEPADS],
     pub player_prev_down: [Vec<ButtonId>; MAX_GAMEPADS],
+    pub mouse_override: Option<(i32, i32)>,
     pub gamepad: Rc<RefCell<GamepadState>>,
     pub multiplayer_active: std::cell::Cell<bool>,
     pub single_pad_primary: std::cell::Cell<SinglePadPrimary>,
@@ -2548,6 +2549,7 @@ impl InputState {
             prev_down: Vec::new(),
             player_down: Default::default(),
             player_prev_down: Default::default(),
+            mouse_override: None,
             gamepad: Rc::new(RefCell::new(GamepadState::new(headless))),
             multiplayer_active: std::cell::Cell::new(false),
             single_pad_primary: std::cell::Cell::new(SinglePadPrimary::Unassigned),
@@ -2560,6 +2562,13 @@ impl InputState {
 
     pub fn set_frame_buttons(&mut self, buttons: Vec<ButtonId>) {
         self.override_enabled = true;
+        self.mouse_override = None;
+        self.prev_down = std::mem::replace(&mut self.current_down, buttons);
+    }
+
+    pub fn set_frame_inputs(&mut self, buttons: Vec<ButtonId>, mouse: Option<(i32, i32)>) {
+        self.override_enabled = true;
+        self.mouse_override = mouse;
         self.prev_down = std::mem::replace(&mut self.current_down, buttons);
     }
 
@@ -3896,6 +3905,391 @@ fn draw_bank_rect_ext(
     } else if let Some(texture) = bank.get_or_build_pal_texture(&state.pal_map, state.palt_mask, &state.palette_rgba) {
         draw_texture_ex(&texture, draw_x, draw_y, tint, params);
     }
+}
+
+/// 決定論的リプレイ用のデフォルト乱数シード（`--inputs` 指定時かつ `--seed` 未指定時に使用）
+pub const DEFAULT_REPLAY_SEED: u64 = 0x5EED_CAFE_1234_5678;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputScriptEntry {
+    pub start_frame: u64,
+    pub end_frame: u64,
+    pub buttons: Vec<ButtonId>,
+    pub mouse: Option<(i32, i32)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InputScript {
+    pub seed: Option<u64>,
+    pub entries: Vec<InputScriptEntry>,
+}
+
+fn parse_input_script_frame_range(val: &save::SaveValue) -> Result<(u64, u64), String> {
+    match val {
+        save::SaveValue::Int(n) if *n >= 1 => Ok((*n as u64, *n as u64)),
+        save::SaveValue::String(s) => {
+            if let Some((a, b)) = s.split_once("..=").or_else(|| s.split_once("..")) {
+                let start = a
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|_| format!("Invalid start frame in input script: '{}'", s))?;
+                let end = b
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|_| format!("Invalid end frame in input script: '{}'", s))?;
+                if start == 0 || end < start {
+                    return Err(format!("Invalid frame range in input script: '{}'", s));
+                }
+                Ok((start, end))
+            } else {
+                let n = s
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|_| format!("Invalid frame number in input script: '{}'", s))?;
+                if n == 0 {
+                    return Err("Frame number in input script must be >= 1".to_string());
+                }
+                Ok((n, n))
+            }
+        }
+        _ => Err("Input script frame/frames must be a positive integer or 'start..end' string".to_string()),
+    }
+}
+
+fn parse_input_script_button(val: &save::SaveValue) -> Result<ButtonId, String> {
+    match val {
+        save::SaveValue::Int(1) => Ok(ButtonId::B1),
+        save::SaveValue::Int(2) => Ok(ButtonId::B2),
+        save::SaveValue::String(s) => {
+            let clean = s.trim().trim_start_matches(':');
+            if clean == "1" {
+                return Ok(ButtonId::B1);
+            }
+            if clean == "2" {
+                return Ok(ButtonId::B2);
+            }
+            parse_button_name(clean)
+                .ok_or_else(|| format!("Unknown button name '{}' in input script", s))
+        }
+        _ => Err("Input script button must be a string name or integer 1/2".to_string()),
+    }
+}
+
+pub fn parse_input_script_json(json_str: &str) -> Result<InputScript, String> {
+    let root = save::SaveValue::from_json_str(json_str)?;
+    let (seed, items) = match root {
+        save::SaveValue::Array(arr) => (None, arr),
+        save::SaveValue::Object(obj) => {
+            let seed = match obj.get("seed") {
+                Some(save::SaveValue::Int(n)) if *n >= 0 => Some(*n as u64),
+                Some(_) => return Err("'seed' in input script must be a non-negative integer".to_string()),
+                None => None,
+            };
+            let arr = obj
+                .get("inputs")
+                .or_else(|| obj.get("frames"))
+                .or_else(|| obj.get("events"))
+                .and_then(|v| match v {
+                    save::SaveValue::Array(a) => Some(a.clone()),
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    "Input script object must contain an 'inputs' (or 'frames') array".to_string()
+                })?;
+            (seed, arr)
+        }
+        _ => return Err("Input script JSON root must be an array or object".to_string()),
+    };
+
+    let mut entries = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let save::SaveValue::Object(map) = item else {
+            return Err(format!("Input script entry #{} must be a JSON object", idx));
+        };
+        let (start_frame, end_frame) = if let Some(v) = map.get("frames").or_else(|| map.get("frame")) {
+            parse_input_script_frame_range(v)?
+        } else {
+            return Err(format!(
+                "Input script entry #{} is missing 'frame' or 'frames'",
+                idx
+            ));
+        };
+
+        let mut buttons = Vec::new();
+        if let Some(btns_val) = map.get("btns").or_else(|| map.get("btn")) {
+            match btns_val {
+                save::SaveValue::Array(arr) => {
+                    for b in arr {
+                        let parsed = parse_input_script_button(b)?;
+                        if !buttons.contains(&parsed) {
+                            buttons.push(parsed);
+                        }
+                    }
+                }
+                other => {
+                    let parsed = parse_input_script_button(other)?;
+                    buttons.push(parsed);
+                }
+            }
+        }
+
+        let mouse = if let Some(m_val) = map.get("mouse") {
+            match m_val {
+                save::SaveValue::Array(arr) if arr.len() == 2 => {
+                    let mx = match &arr[0] {
+                        save::SaveValue::Int(n) => *n as i32,
+                        save::SaveValue::Float(f) => *f as i32,
+                        _ => return Err(format!("Entry #{}: mouse[0] must be a number", idx)),
+                    };
+                    let my = match &arr[1] {
+                        save::SaveValue::Int(n) => *n as i32,
+                        save::SaveValue::Float(f) => *f as i32,
+                        _ => return Err(format!("Entry #{}: mouse[1] must be a number", idx)),
+                    };
+                    Some((mx, my))
+                }
+                _ => return Err(format!("Entry #{}: 'mouse' must be [x, y]", idx)),
+            }
+        } else if map.contains_key("mouse_x") || map.contains_key("mouse_y") {
+            let mx = match map.get("mouse_x") {
+                Some(save::SaveValue::Int(n)) => *n as i32,
+                Some(save::SaveValue::Float(f)) => *f as i32,
+                None => 0,
+                _ => return Err(format!("Entry #{}: 'mouse_x' must be a number", idx)),
+            };
+            let my = match map.get("mouse_y") {
+                Some(save::SaveValue::Int(n)) => *n as i32,
+                Some(save::SaveValue::Float(f)) => *f as i32,
+                None => 0,
+                _ => return Err(format!("Entry #{}: 'mouse_y' must be a number", idx)),
+            };
+            Some((mx, my))
+        } else {
+            None
+        };
+
+        if let Some(click_val) = map.get("click") {
+            let click_btn = match click_val {
+                save::SaveValue::Bool(true) => Some(ButtonId::MouseLeft),
+                save::SaveValue::Bool(false) => None,
+                save::SaveValue::String(s) => match s.trim().trim_start_matches(':').to_lowercase().as_str() {
+                    "left" | "l" | "mouse_l" | "mouse_left" => Some(ButtonId::MouseLeft),
+                    "right" | "r" | "mouse_r" | "mouse_right" => Some(ButtonId::MouseRight),
+                    "middle" | "m" | "mouse_m" | "mouse_middle" => Some(ButtonId::MouseMiddle),
+                    _ => return Err(format!("Entry #{}: unknown click value '{}'", idx, s)),
+                },
+                _ => return Err(format!("Entry #{}: 'click' must be boolean or string", idx)),
+            };
+            if let Some(cb) = click_btn
+                && !buttons.contains(&cb)
+            {
+                buttons.push(cb);
+            }
+        }
+
+        entries.push(InputScriptEntry {
+            start_frame,
+            end_frame,
+            buttons,
+            mouse,
+        });
+    }
+
+    Ok(InputScript { seed, entries })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_input_script_file(path: &std::path::Path) -> Result<InputScript, String> {
+    let content = std::fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read input script '{}': {}", path.display(), e))?;
+    parse_input_script_json(&content)
+}
+
+impl InputScript {
+    pub fn inputs_for_frame(&self, frame: u64) -> (Vec<ButtonId>, Option<(i32, i32)>) {
+        let mut buttons = Vec::new();
+        let mut mouse = None;
+        for entry in &self.entries {
+            if frame >= entry.start_frame && frame <= entry.end_frame {
+                for &b in &entry.buttons {
+                    if !buttons.contains(&b) {
+                        buttons.push(b);
+                    }
+                }
+                if let Some(m) = entry.mouse {
+                    mouse = Some(m);
+                }
+            }
+        }
+        (buttons, mouse)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraceEventEntry {
+    pub name: String,
+    pub data: Option<save::SaveValue>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraceFrameRecord {
+    pub frame: u64,
+    pub inputs: Vec<String>,
+    pub mouse: Option<(i32, i32)>,
+    pub state: Option<std::collections::BTreeMap<String, save::SaveValue>>,
+    pub vars: Option<std::collections::BTreeMap<String, save::SaveValue>>,
+    pub events: Vec<TraceEventEntry>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct TraceState {
+    pub enabled: bool,
+    pub current_frame: u64,
+    pub current_state: Option<std::collections::BTreeMap<String, save::SaveValue>>,
+    pub current_events: Vec<TraceEventEntry>,
+    pub frames: Vec<TraceFrameRecord>,
+}
+
+impl TraceState {
+    pub fn begin_frame(&mut self, frame: u64) {
+        self.current_frame = frame;
+        self.current_state = None;
+        self.current_events.clear();
+    }
+
+    pub fn merge_state(&mut self, map: std::collections::BTreeMap<String, save::SaveValue>) {
+        if !self.enabled {
+            return;
+        }
+        let target = self.current_state.get_or_insert_with(std::collections::BTreeMap::new);
+        for (k, v) in map {
+            target.insert(k, v);
+        }
+    }
+
+    pub fn push_event(&mut self, name: String, data: Option<save::SaveValue>) {
+        if !self.enabled {
+            return;
+        }
+        self.current_events.push(TraceEventEntry { name, data });
+    }
+
+    pub fn end_frame(
+        &mut self,
+        buttons: &[ButtonId],
+        mouse: Option<(i32, i32)>,
+        vars: Option<std::collections::BTreeMap<String, save::SaveValue>>,
+    ) {
+        if !self.enabled {
+            return;
+        }
+        let inputs = buttons.iter().map(|b| b.as_name().to_string()).collect();
+        self.frames.push(TraceFrameRecord {
+            frame: self.current_frame,
+            inputs,
+            mouse,
+            state: self.current_state.take(),
+            vars,
+            events: std::mem::take(&mut self.current_events),
+        });
+    }
+
+    pub fn to_save_value(&self, seed: Option<u64>) -> save::SaveValue {
+        let mut root = std::collections::BTreeMap::new();
+        if let Some(s) = seed {
+            root.insert("seed".to_string(), save::SaveValue::Int(s as i64));
+        }
+        let frame_vals: Vec<save::SaveValue> = self
+            .frames
+            .iter()
+            .map(|rec| {
+                let mut fobj = std::collections::BTreeMap::new();
+                fobj.insert("frame".to_string(), save::SaveValue::Int(rec.frame as i64));
+                fobj.insert(
+                    "inputs".to_string(),
+                    save::SaveValue::Array(
+                        rec.inputs
+                            .iter()
+                            .map(|s| save::SaveValue::String(s.clone()))
+                            .collect(),
+                    ),
+                );
+                if let Some((mx, my)) = rec.mouse {
+                    fobj.insert(
+                        "mouse".to_string(),
+                        save::SaveValue::Array(vec![
+                            save::SaveValue::Int(mx as i64),
+                            save::SaveValue::Int(my as i64),
+                        ]),
+                    );
+                }
+                if let Some(ref st) = rec.state {
+                    fobj.insert("state".to_string(), save::SaveValue::Object(st.clone()));
+                }
+                if let Some(ref vs) = rec.vars
+                    && !vs.is_empty()
+                {
+                    fobj.insert("vars".to_string(), save::SaveValue::Object(vs.clone()));
+                }
+                if !rec.events.is_empty() {
+                    let ev_arr = rec
+                        .events
+                        .iter()
+                        .map(|ev| {
+                            let mut eobj = std::collections::BTreeMap::new();
+                            eobj.insert("name".to_string(), save::SaveValue::String(ev.name.clone()));
+                            if let Some(ref d) = ev.data {
+                                eobj.insert("data".to_string(), d.clone());
+                            }
+                            save::SaveValue::Object(eobj)
+                        })
+                        .collect();
+                    fobj.insert("events".to_string(), save::SaveValue::Array(ev_arr));
+                }
+                save::SaveValue::Object(fobj)
+            })
+            .collect();
+        root.insert("frames".to_string(), save::SaveValue::Array(frame_vals));
+        save::SaveValue::Object(root)
+    }
+}
+
+fn collect_trace_vars_from_vm(
+    vm: &VM,
+    trace_vars: &[String],
+) -> Option<std::collections::BTreeMap<String, save::SaveValue>> {
+    if trace_vars.is_empty() {
+        return None;
+    }
+    let mut map = std::collections::BTreeMap::new();
+    for var_name in trace_vars {
+        let key = var_name.trim_start_matches('$').to_string();
+        let val = vm
+            .globals
+            .get(var_name)
+            .and_then(|obj| robject_to_save_value(obj.as_ref(), 0).ok())
+            .unwrap_or(save::SaveValue::Null);
+        map.insert(key, val);
+    }
+    Some(map)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_trace_json_file(
+    path: &std::path::Path,
+    trace: &TraceState,
+    seed: Option<u64>,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.exists()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create trace dir: {}", e))?;
+    }
+    let json = trace.to_save_value(seed).to_json_string();
+    std::fs::write(path, json)
+        .map_err(|e| format!("Failed to write trace file '{}': {}", path.display(), e))
 }
 
 /// `uk check` 時の静的・実行時診断（レイアウトはみ出し、未使用リソース警告）を保持する
@@ -6616,21 +7010,75 @@ fn mrb_engine_rand(_vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, mr
     }
 }
 
+fn mrb_engine_srand(_vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, mrubyedge::Error> {
+    let seed: u64 = match args.first() {
+        None => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0x1234_5678_9abc_def0)
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                (macroquad::miniquad::date::now() * 1000.0) as u64
+            }
+        }
+        Some(v) => match &v.value {
+            RValue::Nil => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos() as u64)
+                        .unwrap_or(0x1234_5678_9abc_def0)
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    (macroquad::miniquad::date::now() * 1000.0) as u64
+                }
+            }
+            RValue::Integer(n) => *n as u64,
+            RValue::Float(f) => *f as u64,
+            _ => {
+                return Err(mrubyedge::Error::ArgumentError(
+                    "srand seed must be an Integer or nil".to_string(),
+                ));
+            }
+        },
+    };
+    macroquad::rand::srand(seed);
+    Ok(Rc::new(RObject::nil()))
+}
+
 fn register_rand_extension(vm: &mut VM) {
     let obj_class = vm.object_class.clone();
     mrb_define_cmethod(
         vm,
-        obj_class,
+        obj_class.clone(),
         "rand",
         Box::new(mrb_engine_rand),
+    );
+    mrb_define_cmethod(
+        vm,
+        obj_class,
+        "srand",
+        Box::new(mrb_engine_srand),
     );
 
     if let Some(random_obj) = vm.consts.get("Random").cloned() {
         mrb_define_singleton_cmethod(
             vm,
-            random_obj,
+            random_obj.clone(),
             "rand",
             Box::new(mrb_engine_rand),
+        );
+        mrb_define_singleton_cmethod(
+            vm,
+            random_obj,
+            "srand",
+            Box::new(mrb_engine_srand),
         );
     }
 }
@@ -8527,6 +8975,7 @@ fn register_engine_api(
     save_store: Rc<RefCell<save::SaveStore>>,
     surfaces: Rc<RefCell<surface::SurfaceStore>>,
     check_diagnostics: Rc<RefCell<CheckDiagnostics>>,
+    trace_state: Rc<RefCell<TraceState>>,
     headless: bool,
 ) {
     register_numeric_extensions(vm);
@@ -8544,6 +8993,70 @@ fn register_engine_api(
         headless,
     );
     let obj_class = vm.object_class.clone();
+
+    // trace(hash): トレース有効時のみそのフレームの状態を記録（通常時は no-op）
+    let trace_for_state = trace_state.clone();
+    mrb_define_cmethod(
+        vm,
+        obj_class.clone(),
+        "trace",
+        Box::new(move |_vm, args| {
+            if !trace_for_state.borrow().enabled {
+                return Ok(Rc::new(RObject::nil()));
+            }
+            let Some(first) = args.first() else {
+                return Ok(Rc::new(RObject::nil()));
+            };
+            if first.is_nil() {
+                return Ok(Rc::new(RObject::nil()));
+            }
+            if !matches!(first.value, RValue::Hash(_)) {
+                return Err(mrubyedge::Error::ArgumentError(
+                    "trace requires a Hash argument".to_string(),
+                ));
+            }
+            if let save::SaveValue::Object(map) = robject_to_save_value(first.as_ref(), 0)? {
+                trace_for_state.borrow_mut().merge_state(map);
+            }
+            Ok(Rc::new(RObject::nil()))
+        }),
+    );
+
+    // trace_event(name, data = nil): トレース有効時のみイベント発生フレームと付随データを記録（通常時は no-op）
+    let trace_for_event = trace_state;
+    mrb_define_cmethod(
+        vm,
+        obj_class.clone(),
+        "trace_event",
+        Box::new(move |_vm, args| {
+            if !trace_for_event.borrow().enabled {
+                return Ok(Rc::new(RObject::nil()));
+            }
+            let Some(first) = args.first() else {
+                return Err(mrubyedge::Error::ArgumentError(
+                    "trace_event requires an event name".to_string(),
+                ));
+            };
+            let name = match &first.value {
+                RValue::Symbol(sym) => sym.name.trim_start_matches(':').to_string(),
+                RValue::String(_, _) => String::try_from(first.as_ref())
+                    .map_err(|_| mrubyedge::Error::TypeMismatch)?
+                    .trim_start_matches(':')
+                    .to_string(),
+                _ => {
+                    return Err(mrubyedge::Error::ArgumentError(
+                        "trace_event name must be a Symbol or String".to_string(),
+                    ));
+                }
+            };
+            let data = match args.get(1) {
+                Some(v) if !v.is_nil() => Some(robject_to_save_value(v.as_ref(), 0)?),
+                _ => None,
+            };
+            trace_for_event.borrow_mut().push_event(name, data);
+            Ok(Rc::new(RObject::nil()))
+        }),
+    );
 
     // run / scene: オブジェクト指向のシーン管理（遅延切り替え）
     let next_scene_for_run = next_scene.clone();
@@ -11644,17 +12157,33 @@ fn register_engine_api(
                 Ok(Rc::new(RObject::integer(cnt as i64)))
             }),
         );
+        let input_for_headless_mx = input_state.clone();
         mrb_define_cmethod(
             vm,
             obj_class.clone(),
             "mouse_x",
-            Box::new(|_vm, _args| Ok(Rc::new(RObject::integer(0)))),
+            Box::new(move |_vm, _args| {
+                let mx = input_for_headless_mx
+                    .borrow()
+                    .mouse_override
+                    .map(|(x, _)| x as i64)
+                    .unwrap_or(0);
+                Ok(Rc::new(RObject::integer(mx)))
+            }),
         );
+        let input_for_headless_my = input_state.clone();
         mrb_define_cmethod(
             vm,
             obj_class.clone(),
             "mouse_y",
-            Box::new(|_vm, _args| Ok(Rc::new(RObject::integer(0)))),
+            Box::new(move |_vm, _args| {
+                let my = input_for_headless_my
+                    .borrow()
+                    .mouse_override
+                    .map(|(_, y)| y as i64)
+                    .unwrap_or(0);
+                Ok(Rc::new(RObject::integer(my)))
+            }),
         );
         mrb_define_cmethod(
             vm,
@@ -12672,11 +13201,15 @@ fn register_engine_api(
 
     // mouse_x: 仮想スクリーン上のマウス X 座標
     let cfg_for_mouse_x = config.clone();
+    let input_for_mouse_x = input_state.clone();
     mrb_define_cmethod(
         vm,
         obj_class.clone(),
         "mouse_x",
         Box::new(move |_vm, _args| {
+            if let Some((mx, _)) = input_for_mouse_x.borrow().mouse_override {
+                return Ok(Rc::new(RObject::integer(mx as i64)));
+            }
             let cfg = cfg_for_mouse_x.borrow();
             let (mx, _) = virtual_mouse_position_ex(cfg.screen_width as f32, cfg.screen_height as f32);
             Ok(Rc::new(RObject::integer(mx as i64)))
@@ -12685,11 +13218,15 @@ fn register_engine_api(
 
     // mouse_y: 仮想スクリーン上のマウス Y 座標
     let cfg_for_mouse_y = config.clone();
+    let input_for_mouse_y = input_state.clone();
     mrb_define_cmethod(
         vm,
         obj_class.clone(),
         "mouse_y",
         Box::new(move |_vm, _args| {
+            if let Some((_, my)) = input_for_mouse_y.borrow().mouse_override {
+                return Ok(Rc::new(RObject::integer(my as i64)));
+            }
             let cfg = cfg_for_mouse_y.borrow();
             let (_, my) = virtual_mouse_position_ex(cfg.screen_width as f32, cfg.screen_height as f32);
             Ok(Rc::new(RObject::integer(my as i64)))
@@ -13220,6 +13757,7 @@ pub struct GameRuntime {
     pub script_args: Vec<String>,
     pub named_args: std::collections::BTreeMap<String, String>,
     pub check_diagnostics: Rc<RefCell<CheckDiagnostics>>,
+    pub trace_state: Rc<RefCell<TraceState>>,
     initial_globals: HashMap<String, Rc<RObject>>,
     initial_tail_maps: HashMap<String, Tilemap>,
     headless: bool,
@@ -13350,6 +13888,7 @@ impl GameRuntime {
         let next_scene = Rc::new(RefCell::new(None));
         let is_hot_reloading = Rc::new(RefCell::new(false));
         let check_diagnostics = Rc::new(RefCell::new(CheckDiagnostics::default()));
+        let trace_state = Rc::new(RefCell::new(TraceState::default()));
 
         register_engine_api(
             &mut vm,
@@ -13374,6 +13913,7 @@ impl GameRuntime {
             save_store.clone(),
             surfaces.clone(),
             check_diagnostics.clone(),
+            trace_state.clone(),
             headless,
         );
         register_sound_api(&mut vm, sound_bank.clone());
@@ -13445,6 +13985,7 @@ impl GameRuntime {
             script_args: script_args.to_vec(),
             named_args: named_args.clone(),
             check_diagnostics,
+            trace_state,
             initial_globals,
             initial_tail_maps,
             headless,
@@ -13560,6 +14101,7 @@ impl GameRuntime {
             self.save_store.clone(),
             self.surfaces.clone(),
             self.check_diagnostics.clone(),
+            self.trace_state.clone(),
             self.headless,
         );
         register_sound_api(&mut new_vm, self.sound_bank.clone());
@@ -13714,6 +14256,7 @@ impl GameRuntime {
             self.save_store.clone(),
             self.surfaces.clone(),
             self.check_diagnostics.clone(),
+            self.trace_state.clone(),
             self.headless,
         );
         register_save_api(&mut new_vm, self.save_store.clone());
@@ -14739,7 +15282,28 @@ async fn run_native_with_hot_reload(
     start_frame: u32,
     strip_step: u32,
     gacha: bool,
+    inputs_path: Option<PathBuf>,
+    seed: Option<u64>,
+    trace_output: Option<PathBuf>,
+    trace_vars: Vec<String>,
 ) {
+    let input_script: Option<InputScript> = match inputs_path.as_ref() {
+        Some(p) => match load_input_script_file(p) {
+            Ok(s) => Some(s),
+            Err(err) => {
+                eprintln!("[uk run] {}", err);
+                std::process::exit(1);
+            }
+        },
+        None => None,
+    };
+    let effective_seed = seed
+        .or_else(|| input_script.as_ref().and_then(|s| s.seed))
+        .or_else(|| if input_script.is_some() { Some(DEFAULT_REPLAY_SEED) } else { None });
+    if let Some(s) = effective_seed {
+        macroquad::rand::srand(s);
+    }
+    let trace_enabled = trace_output.is_some();
     let ephemeral_save_unless_env = screenshot_output.is_some();
     let mut current_error: Option<ScriptError> = initial_error;
     let mut runtime_opt: Option<Box<GameRuntime>> = None;
@@ -14768,6 +15332,9 @@ async fn run_native_with_hot_reload(
                 }
                 cur_virt_w = rt.config.borrow().screen_width;
                 cur_virt_h = rt.config.borrow().screen_height;
+                if trace_enabled {
+                    rt.trace_state.borrow_mut().enabled = true;
+                }
                 runtime_opt = Some(Box::new(rt));
             }
             Err(e) => {
@@ -14814,6 +15381,9 @@ async fn run_native_with_hot_reload(
             || runtime_opt.as_ref().map_or(false, |rt| rt.is_restart_requested());
 
         if restart_requested {
+            if let Some(s) = effective_seed {
+                macroquad::rand::srand(s);
+            }
             last_snapshot = bundle::get_script_and_resources_snapshot(&script_path);
             match cli::compile_ruby_script_file(&script_path) {
                 Ok((new_source, new_tail, new_mrb)) => {
@@ -14844,6 +15414,13 @@ async fn run_native_with_hot_reload(
                                 let (rt_screen, cam) = create_virtual_screen(cur_virt_w, cur_virt_h);
                                 render_target = rt_screen;
                                 virtual_camera = cam;
+                            }
+                            if trace_enabled {
+                                if let Some(ref prev_rt) = runtime_opt {
+                                    *new_rt.trace_state.borrow_mut() =
+                                        prev_rt.trace_state.borrow().clone();
+                                }
+                                new_rt.trace_state.borrow_mut().enabled = true;
                             }
                             runtime_opt = Some(Box::new(new_rt));
                         }
@@ -14936,7 +15513,14 @@ async fn run_native_with_hot_reload(
                                                 render_target = rt_screen;
                                                 virtual_camera = cam;
                                             }
-                                            runtime_opt = Some(Box::new(new_rt));
+                                            if trace_enabled {
+                                if let Some(ref prev_rt) = runtime_opt {
+                                    *new_rt.trace_state.borrow_mut() =
+                                        prev_rt.trace_state.borrow().clone();
+                                }
+                                new_rt.trace_state.borrow_mut().enabled = true;
+                            }
+                            runtime_opt = Some(Box::new(new_rt));
                                         }
                                         Err(restart_err) => {
                                             eprintln!(
@@ -14979,7 +15563,14 @@ async fn run_native_with_hot_reload(
                                         render_target = rt_screen;
                                         virtual_camera = cam;
                                     }
-                                    runtime_opt = Some(Box::new(new_rt));
+                                    if trace_enabled {
+                                if let Some(ref prev_rt) = runtime_opt {
+                                    *new_rt.trace_state.borrow_mut() =
+                                        prev_rt.trace_state.borrow().clone();
+                                }
+                                new_rt.trace_state.borrow_mut().enabled = true;
+                            }
+                            runtime_opt = Some(Box::new(new_rt));
                                 }
                                 Err(e) => {
                                     eprintln!(
@@ -15022,10 +15613,20 @@ async fn run_native_with_hot_reload(
                 render_error_screen(err);
             }
         } else if let Some(ref mut rt) = runtime_opt {
-            if gacha {
-                let btns = fuzzer.next_frame();
-                rt.input_state.borrow_mut().set_frame_buttons(btns);
+            if trace_enabled {
+                rt.trace_state.borrow_mut().begin_frame(frame_count);
             }
+            let (frame_btns, frame_mouse) = if let Some(ref script) = input_script {
+                let (btns, mouse) = script.inputs_for_frame(frame_count);
+                rt.input_state.borrow_mut().set_frame_inputs(btns.clone(), mouse);
+                (btns, mouse)
+            } else if gacha {
+                let btns = fuzzer.next_frame();
+                rt.input_state.borrow_mut().set_frame_buttons(btns.clone());
+                (btns, None)
+            } else {
+                (Vec::new(), None)
+            };
 
             if let Err(err) = rt.call_update_result() {
                 if current_error.as_ref() != Some(&err) {
@@ -15044,6 +15645,13 @@ async fn run_native_with_hot_reload(
                 }
                 current_error = Some(err);
                 error_overlay_frames = ERROR_OVERLAY_DURATION_FRAMES;
+            }
+
+            if trace_enabled {
+                let vars = collect_trace_vars_from_vm(&rt.vm, &trace_vars);
+                rt.trace_state
+                    .borrow_mut()
+                    .end_frame(&frame_btns, frame_mouse, vars);
             }
 
             let show_fps = rt.config.borrow().show_fps;
@@ -15085,6 +15693,15 @@ async fn run_native_with_hot_reload(
 
             if let Some(ref auto_target) = screenshot_output {
                 if frame_count >= end_frame_u64 {
+                    if let Some(ref tp) = trace_output {
+                        if let Err(err) =
+                            save_trace_json_file(tp, &rt.trace_state.borrow(), effective_seed)
+                        {
+                            eprintln!("[trace] Failed: {}", err);
+                            std::process::exit(1);
+                        }
+                        println!("[trace] Saved to {}", tp.display());
+                    }
                     let scale = rt
                         .config
                         .borrow()
@@ -15405,16 +16022,71 @@ pub fn verify_ruby_script_headless(full_source: &str, frames: u32) -> Result<(),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub struct HeadlessReplayOptions<'a> {
+    pub inputs: Option<&'a InputScript>,
+    pub seed: Option<u64>,
+    pub trace_output: Option<&'a std::path::Path>,
+    pub trace_vars: &'a [String],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn run_headless_check_loop(
     full_source: &str,
     runtime: &mut GameRuntime,
     frames: u32,
     gacha: bool,
 ) -> Result<Vec<String>, String> {
+    run_headless_check_loop_with_replay(
+        full_source,
+        runtime,
+        frames,
+        gacha,
+        &HeadlessReplayOptions::default(),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_headless_check_loop_with_replay(
+    full_source: &str,
+    runtime: &mut GameRuntime,
+    frames: u32,
+    gacha: bool,
+    replay_opts: &HeadlessReplayOptions<'_>,
+) -> Result<Vec<String>, String> {
     runtime.check_diagnostics.borrow_mut().enabled = true;
+    let trace_enabled = replay_opts.trace_output.is_some();
+    runtime.trace_state.borrow_mut().enabled = trace_enabled;
+
+    let effective_seed = replay_opts
+        .seed
+        .or_else(|| replay_opts.inputs.and_then(|s| s.seed))
+        .or_else(|| {
+            if replay_opts.inputs.is_some() {
+                Some(DEFAULT_REPLAY_SEED)
+            } else {
+                None
+            }
+        });
+
     let mut fuzzer = InputFuzzer::new(0xdeadbeef);
     for frame in 1..=frames {
-        let input_desc = if gacha {
+        if trace_enabled {
+            runtime.trace_state.borrow_mut().begin_frame(frame as u64);
+        }
+
+        let (btns, mouse, input_desc) = if let Some(script) = replay_opts.inputs {
+            let (btns, mouse) = script.inputs_for_frame(frame as u64);
+            let desc = format!(
+                "[{}]",
+                btns.iter()
+                    .map(|b| b.as_name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            runtime.input_state.borrow_mut().set_frame_inputs(btns.clone(), mouse);
+            (btns, mouse, desc)
+        } else if gacha {
             let btns = fuzzer.next_frame();
             let desc = format!(
                 "[{}]",
@@ -15423,14 +16095,14 @@ fn run_headless_check_loop(
                     .collect::<Vec<_>>()
                     .join(", ")
             );
-            runtime.input_state.borrow_mut().set_frame_buttons(btns);
-            desc
+            runtime.input_state.borrow_mut().set_frame_buttons(btns.clone());
+            (btns, None, desc)
         } else {
-            "[]".to_string()
+            (Vec::new(), None, "[]".to_string())
         };
 
         runtime.call_update_result().map_err(|e| {
-            if gacha {
+            if gacha || replay_opts.inputs.is_some() {
                 format!(
                     "Runtime error at frame {} in `update` (inputs: {}): {}",
                     frame, input_desc, e.full_message
@@ -15445,6 +16117,18 @@ fn run_headless_check_loop(
         runtime
             .call_draw_result()
             .map_err(|e| format!("Runtime error at frame {} in `draw`: {}", frame, e.full_message))?;
+
+        if trace_enabled {
+            let vars = collect_trace_vars_from_vm(&runtime.vm, replay_opts.trace_vars);
+            runtime
+                .trace_state
+                .borrow_mut()
+                .end_frame(&btns, mouse, vars);
+        }
+    }
+
+    if let Some(trace_path) = replay_opts.trace_output {
+        save_trace_json_file(trace_path, &runtime.trace_state.borrow(), effective_seed)?;
     }
 
     let mut warnings = runtime.check_diagnostics.borrow().warnings.clone();
@@ -15538,8 +16222,40 @@ pub fn verify_ruby_script_file_headless_with_args_and_warnings(
     script_args: &[String],
     named_args: &std::collections::BTreeMap<String, String>,
 ) -> Result<Vec<String>, String> {
+    verify_ruby_script_file_headless_with_replay(
+        path,
+        frames,
+        gacha,
+        script_args,
+        named_args,
+        &HeadlessReplayOptions::default(),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn verify_ruby_script_file_headless_with_replay(
+    path: &Path,
+    frames: u32,
+    gacha: bool,
+    script_args: &[String],
+    named_args: &std::collections::BTreeMap<String, String>,
+    replay_opts: &HeadlessReplayOptions<'_>,
+) -> Result<Vec<String>, String> {
     if !path.exists() {
         return Err(format!("Target script '{}' not found.", path.display()));
+    }
+    let effective_seed = replay_opts
+        .seed
+        .or_else(|| replay_opts.inputs.and_then(|s| s.seed))
+        .or_else(|| {
+            if replay_opts.inputs.is_some() {
+                Some(DEFAULT_REPLAY_SEED)
+            } else {
+                None
+            }
+        });
+    if let Some(s) = effective_seed {
+        macroquad::rand::srand(s);
     }
     let (source, tail_data, mrb_bytes) = cli::compile_ruby_script_file(path)?;
     let mut runtime = GameRuntime::new_with_named_args(
@@ -15553,7 +16269,7 @@ pub fn verify_ruby_script_file_headless_with_args_and_warnings(
     )
     .map_err(|e| e.full_message)?;
     verify_sound_definitions_and_calls(&source, &tail_data, &runtime)?;
-    run_headless_check_loop(&source, &mut runtime, frames, gacha)
+    run_headless_check_loop_with_replay(&source, &mut runtime, frames, gacha, replay_opts)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -15662,13 +16378,34 @@ fn main() {
             frames,
             gacha,
             strict,
+            inputs_path,
+            seed,
+            trace_output,
+            trace_vars,
         } => {
-            match verify_ruby_script_file_headless_with_args_and_warnings(
+            let loaded_inputs = match inputs_path.as_ref() {
+                Some(p) => match load_input_script_file(p) {
+                    Ok(s) => Some(s),
+                    Err(err) => {
+                        eprintln!("✗ [uk check] {}", err);
+                        std::process::exit(1);
+                    }
+                },
+                None => None,
+            };
+            let replay_opts = HeadlessReplayOptions {
+                inputs: loaded_inputs.as_ref(),
+                seed,
+                trace_output: trace_output.as_deref(),
+                trace_vars: &trace_vars,
+            };
+            match verify_ruby_script_file_headless_with_replay(
                 &script_path,
                 frames,
                 gacha,
                 &script_args,
                 &named_args,
+                &replay_opts,
             ) {
                 Ok(warnings) => {
                     for w in &warnings {
@@ -15682,7 +16419,16 @@ fn main() {
                         );
                         std::process::exit(1);
                     }
-                    let mode_str = if gacha { " (gacha-key mash mode)" } else { "" };
+                    let mode_str = if loaded_inputs.is_some() {
+                        " (deterministic input replay)"
+                    } else if gacha {
+                        " (gacha-key mash mode)"
+                    } else {
+                        ""
+                    };
+                    if let Some(ref tp) = trace_output {
+                        println!("[trace] Saved to {}", tp.display());
+                    }
                     println!(
                         "✓ [uk check] '{}': Syntax and {} frame(s) headless execution verified successfully{}.",
                         script_path.display(),
@@ -15894,6 +16640,10 @@ fn main() {
                     1,
                     15,
                     false,
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
                 ),
             );
         }
@@ -15908,6 +16658,10 @@ fn main() {
             start_frame,
             strip_step,
             gacha,
+            inputs_path,
+            seed,
+            trace_output,
+            trace_vars,
         } => {
             let compile_res = cli::compile_ruby_script_file(&script_path);
             let initial_error = match &compile_res {
@@ -15945,6 +16699,10 @@ fn main() {
                     start_frame,
                     strip_step,
                     gacha,
+                    inputs_path,
+                    seed,
+                    trace_output,
+                    trace_vars,
                 ),
             );
         }
