@@ -261,6 +261,7 @@ $init_scene  = arg(:scene, :title)  # => :boss (Symbol)
 * **CLIからの自動撮影**:
   * `uk run game.rb -s [out.png] -f 60` で指定フレーム経過後に PNG スクリーンショットを自動保存して終了します（出力パス省略時は `screenshots/screenshot_001.png` の空き連番へ保存）。
   * `uk run game.rb --gif [out.gif] -f 180 --start-frame 30 -g` で指定フレーム区間（30FPS換算）のアニメーション GIF を自動録画して終了します（パス省略時は `screenshots/screenshot_001.gif` の空き連番へ保存、`-g` でガチャキー自動連打も併用可能）。
+  * `uk run game.rb --strip [out.png] --frames 60..240 --step 15` で指定区間の画面を `--step` フレーム間隔（デフォルト `15`、`--frames` 省略時は `120`）でキャプチャし、各コマにフレーム番号ラベル（`#60`, `#75` 等）を付けたグリッド状のコンタクトシート PNG を 1 枚に合成して終了します（出力パス省略時は `screenshots/<stem>_strip_001.png` の空き連番へ保存）。
 
 ### 2.7 背景描画 API（`bg` / `@BG`）
 

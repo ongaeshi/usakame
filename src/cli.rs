@@ -90,8 +90,10 @@ pub enum CliAction {
         named_args: BTreeMap<String, String>,
         screenshot_output: Option<OutputTarget>,
         screenshot_gif: bool,
+        screenshot_strip: bool,
         screenshot_frames: u32,
         start_frame: u32,
+        strip_step: u32,
         gacha: bool,
     },
     /// `uk run-with-edit [script.rb]` / `uk run --edit [script.rb]` (ゲームとエディタを同時起動)
@@ -232,8 +234,10 @@ USAGE:
         -e, --edit[=spr|map|all]        Launch editor(s) alongside the running game
         -s, --screenshot [out.png|.gif] Auto-save screenshot (PNG) or GIF and exit (auto-numbered if omitted)
         --gif [out.gif]                 Auto-save GIF animation and exit (default: 180 frames = 3s)
-        -f, --frames <N>                Frame count for auto-capture (default: 10 for PNG, 180 for GIF)
-        --start-frame <N>               Frame number to start GIF recording from (default: 1)
+        --strip [out.png]               Auto-save labeled filmstrip contact-sheet PNG and exit
+        -f, --frames <start..end | N>   Frame count or range for capture (default: 10 PNG, 180 GIF, 120 strip)
+        --start-frame <N>               Frame number to start GIF/strip recording from (default: 1)
+        --step <N>                      Frame interval for --strip capture (default: 15)
         -g, --gacha, --mash             Enable random button mashing during auto-capture
     uk run-with-edit [script.rb]        Run game and editors simultaneously with live sync
     uk edit [spr|map|all] [script.rb]   Launch built-in Sprite / Tilemap Editor (default: spr)
@@ -333,8 +337,10 @@ where
                 named_args: BTreeMap::new(),
                 screenshot_output: None,
                 screenshot_gif: false,
+                screenshot_strip: false,
                 screenshot_frames: 10,
                 start_frame: 1,
+                strip_step: 15,
                 gacha: false,
             });
         }
@@ -917,14 +923,42 @@ fn should_treat_output_arg_as_omitted(
     false
 }
 
+fn parse_frames_spec(spec: &str) -> Result<(Option<u32>, u32), String> {
+    if let Some((start_str, end_str)) = spec.split_once("..=").or_else(|| spec.split_once("..")) {
+        let start = start_str
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| format!("Invalid start frame in range: {}", spec))?;
+        let end = end_str
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| format!("Invalid end frame in range: {}", spec))?;
+        if start == 0 || end < start {
+            return Err(format!(
+                "Invalid frame range '{}' (expected 1 <= start <= end)",
+                spec
+            ));
+        }
+        Ok((Some(start), end - start + 1))
+    } else {
+        let parsed = spec
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| format!("Invalid frame count: {}", spec))?;
+        Ok((None, parsed.max(1)))
+    }
+}
+
 fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
     let mut script_path: Option<PathBuf> = None;
     let mut script_args = Vec::new();
     let mut named_args = BTreeMap::new();
     let mut screenshot_output: Option<OutputTarget> = None;
     let mut screenshot_gif: bool = false;
+    let mut screenshot_strip: bool = false;
     let mut frames_opt: Option<u32> = None;
     let mut start_frame: u32 = 1;
+    let mut strip_step: u32 = 15;
     let mut gacha: bool = false;
     let mut with_edit: Option<EditorKind> = None;
 
@@ -967,9 +1001,11 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
                         .unwrap_or(false);
                     screenshot_output = Some(OutputTarget::Path(p));
                     screenshot_gif = is_gif_ext;
+                    screenshot_strip = false;
                 } else {
                     screenshot_output = Some(OutputTarget::Auto);
                     screenshot_gif = false;
+                    screenshot_strip = false;
                 }
             }
             "--gif" => {
@@ -985,20 +1021,41 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
                     }
                     screenshot_output = Some(OutputTarget::Path(p));
                     screenshot_gif = true;
+                    screenshot_strip = false;
                 } else {
                     screenshot_output = Some(OutputTarget::Auto);
                     screenshot_gif = true;
+                    screenshot_strip = false;
                 }
+            }
+            "--strip" => {
+                if let Some(next) = args.get(i + 1)
+                    && !should_treat_output_arg_as_omitted(next, false, false)
+                {
+                    i += 1;
+                    let mut p = PathBuf::from(next);
+                    let is_dir_like =
+                        next.ends_with('/') || next.ends_with('\\') || p.is_dir();
+                    if !is_dir_like && p.extension().is_none() {
+                        p.set_extension("png");
+                    }
+                    screenshot_output = Some(OutputTarget::Path(p));
+                } else {
+                    screenshot_output = Some(OutputTarget::Auto);
+                }
+                screenshot_gif = false;
+                screenshot_strip = true;
             }
             "-f" | "--frames" | "--screenshot-frames" | "--gif-frames" => {
                 i += 1;
                 let f = args
                     .get(i)
                     .ok_or_else(|| "Missing argument for --frames".to_string())?;
-                let parsed = f
-                    .parse::<u32>()
-                    .map_err(|_| format!("Invalid frame count: {}", f))?;
-                frames_opt = Some(parsed.max(1));
+                let (range_start, count) = parse_frames_spec(f)?;
+                if let Some(s) = range_start {
+                    start_frame = s;
+                }
+                frames_opt = Some(count);
             }
             "--start-frame" | "--skip-frames" => {
                 i += 1;
@@ -1009,6 +1066,19 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
                     .parse::<u32>()
                     .map_err(|_| format!("Invalid start frame: {}", f))?;
                 start_frame = parsed.max(1);
+            }
+            "--step" => {
+                i += 1;
+                let s = args
+                    .get(i)
+                    .ok_or_else(|| "Missing argument for --step".to_string())?;
+                let parsed = s
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid step interval: {}", s))?;
+                if parsed == 0 {
+                    return Err("Step interval must be >= 1".to_string());
+                }
+                strip_step = parsed;
             }
             "-g" | "--gacha" | "--mash" | "--fuzz" => {
                 gacha = true;
@@ -1060,7 +1130,13 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
         });
     }
 
-    let screenshot_frames = frames_opt.unwrap_or(if screenshot_gif { 180 } else { 10 });
+    let screenshot_frames = frames_opt.unwrap_or(if screenshot_gif {
+        180
+    } else if screenshot_strip {
+        120
+    } else {
+        10
+    });
 
     Ok(CliAction::Run {
         script_path,
@@ -1068,8 +1144,10 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
         named_args,
         screenshot_output,
         screenshot_gif,
+        screenshot_strip,
         screenshot_frames,
         start_frame,
+        strip_step,
         gacha,
     })
 }

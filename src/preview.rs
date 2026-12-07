@@ -145,7 +145,7 @@ pub fn write_rgba_png(path: &Path, rgba: &[u8], width: usize, height: usize) -> 
     Ok(())
 }
 
-fn fill_rect_rgba(
+pub(crate) fn fill_rect_rgba(
     buf: &mut [u8],
     buf_w: usize,
     buf_h: usize,
@@ -170,7 +170,7 @@ fn fill_rect_rgba(
     }
 }
 
-fn draw_rect_outline_rgba(
+pub(crate) fn draw_rect_outline_rgba(
     buf: &mut [u8],
     buf_w: usize,
     buf_h: usize,
@@ -189,7 +189,7 @@ fn draw_rect_outline_rgba(
     fill_rect_rgba(buf, buf_w, buf_h, x + w - 1, y, 1, h, color);
 }
 
-fn draw_text_rgba(
+pub(crate) fn draw_text_rgba(
     buf: &mut [u8],
     buf_w: usize,
     buf_h: usize,

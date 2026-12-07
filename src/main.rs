@@ -14133,6 +14133,192 @@ pub fn save_screenshot_from_render_target(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn capture_render_target_upright(render_target: &RenderTarget) -> (usize, usize, Vec<u8>) {
+    let image = render_target.texture.get_texture_data();
+    let width = image.width as usize;
+    let height = image.height as usize;
+    let row_bytes = width * 4;
+    let mut upright = vec![0u8; width * height * 4];
+    for y in 0..height {
+        let src_start = (height - 1 - y) * row_bytes;
+        let dst_start = y * row_bytes;
+        upright[dst_start..dst_start + row_bytes]
+            .copy_from_slice(&image.bytes[src_start..src_start + row_bytes]);
+    }
+    (width, height, upright)
+}
+
+/// 正立済み RGBA フレーム列 `(frame_number, rgba)` をグリッド状のコンタクトシート PNG へ合成する
+#[cfg(not(target_arch = "wasm32"))]
+pub fn build_filmstrip_png(
+    frames: &[(u64, Vec<u8>)],
+    frame_w: usize,
+    frame_h: usize,
+    scale: usize,
+) -> Result<(Vec<u8>, usize, usize), String> {
+    if frames.is_empty() {
+        return Err("No frames to encode into filmstrip PNG".to_string());
+    }
+    if frame_w == 0 || frame_h == 0 {
+        return Err("Invalid frame dimensions for filmstrip PNG".to_string());
+    }
+    let expected_len = frame_w * frame_h * 4;
+    for (idx, (_, rgba)) in frames.iter().enumerate() {
+        if rgba.len() != expected_len {
+            return Err(format!(
+                "Filmstrip frame {} length mismatch: expected {} bytes, got {}",
+                idx,
+                expected_len,
+                rgba.len()
+            ));
+        }
+    }
+
+    let s = scale.max(1);
+    let tile_w = frame_w * s;
+    let tile_h = frame_h * s;
+    let n = frames.len();
+    let cols = if n <= 4 {
+        n
+    } else if n <= 12 {
+        4
+    } else if n <= 20 {
+        5
+    } else {
+        6
+    };
+    let rows = (n + cols - 1) / cols;
+
+    let label_h = 18usize;
+    let border = 1usize;
+    let cell_w = tile_w + border * 2;
+    let cell_h = label_h + tile_h + border * 2;
+    let pad = 8usize;
+    let gap = 8usize;
+
+    let canvas_w = pad * 2 + cols * cell_w + cols.saturating_sub(1) * gap;
+    let canvas_h = pad * 2 + rows * cell_h + rows.saturating_sub(1) * gap;
+    let mut canvas = vec![0u8; canvas_w * canvas_h * 4];
+    preview::fill_rect_rgba(
+        &mut canvas,
+        canvas_w,
+        canvas_h,
+        0,
+        0,
+        canvas_w as i32,
+        canvas_h as i32,
+        [24, 24, 30, 255],
+    );
+
+    for (idx, (frame_num, rgba)) in frames.iter().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let cx = pad + col * (cell_w + gap);
+        let cy = pad + row * (cell_h + gap);
+
+        preview::draw_rect_outline_rgba(
+            &mut canvas,
+            canvas_w,
+            canvas_h,
+            cx as i32,
+            cy as i32,
+            cell_w as i32,
+            cell_h as i32,
+            [64, 68, 82, 255],
+        );
+        preview::fill_rect_rgba(
+            &mut canvas,
+            canvas_w,
+            canvas_h,
+            (cx + border) as i32,
+            (cy + border) as i32,
+            tile_w as i32,
+            label_h as i32,
+            [36, 38, 48, 255],
+        );
+        let label = format!("#{}", frame_num);
+        preview::draw_text_rgba(
+            &mut canvas,
+            canvas_w,
+            canvas_h,
+            (cx + border + 4) as i32,
+            (cy + border + 2) as i32,
+            &label,
+            [240, 240, 245, 255],
+            2,
+        );
+
+        let img_x0 = cx + border;
+        let img_y0 = cy + border + label_h;
+        for sy in 0..frame_h {
+            for sx in 0..frame_w {
+                let src_off = (sy * frame_w + sx) * 4;
+                let px_rgba = &rgba[src_off..src_off + 4];
+                for dy in 0..s {
+                    let dst_y = img_y0 + sy * s + dy;
+                    for dx in 0..s {
+                        let dst_x = img_x0 + sx * s + dx;
+                        let dst_off = (dst_y * canvas_w + dst_x) * 4;
+                        canvas[dst_off..dst_off + 4].copy_from_slice(px_rgba);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, canvas_w as u32, canvas_h as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| format!("PNG write_header error: {:?}", e))?;
+        writer
+            .write_image_data(&canvas)
+            .map_err(|e| format!("PNG write_image_data error: {:?}", e))?;
+    }
+
+    Ok((out, canvas_w, canvas_h))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_filmstrip_png(
+    frames: &[(u64, Vec<u8>)],
+    frame_w: usize,
+    frame_h: usize,
+    scale: usize,
+    script_path: &std::path::Path,
+    custom_path: Option<&std::path::Path>,
+) -> Result<(String, usize, usize), String> {
+    let (png_bytes, out_w, out_h) = build_filmstrip_png(frames, frame_w, frame_h, scale)?;
+    let stem = script_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("game");
+    let prefix = format!("{}_strip", stem);
+    let resolved_path = preview::resolve_output_path(
+        custom_path,
+        std::path::Path::new("screenshots"),
+        &prefix,
+        "png",
+    );
+    if let Some(parent) = resolved_path.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.exists()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create strip output dir: {}", e))?;
+    }
+    let filepath = resolved_path.to_string_lossy().into_owned();
+    std::fs::write(&resolved_path, png_bytes)
+        .map_err(|e| format!("Failed to write strip PNG file: {}", e))?;
+    Ok((filepath, out_w, out_h))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub const DEFAULT_GIF_MAX_FRAMES: usize = 300; // 30fps * 10秒 = 300フレーム (60fps換算で600フレーム分)
 #[cfg(not(target_arch = "wasm32"))]
 pub const GIF_CAPTURE_INTERVAL: u64 = 2; // 60fpsの2フレームに1回 (30fps) キャプチャ
@@ -14548,8 +14734,10 @@ async fn run_native_with_hot_reload(
     initial_error: Option<ScriptError>,
     screenshot_output: Option<cli::OutputTarget>,
     screenshot_gif: bool,
+    screenshot_strip: bool,
     screenshot_frames: u32,
     start_frame: u32,
+    strip_step: u32,
     gacha: bool,
 ) {
     let ephemeral_save_unless_env = screenshot_output.is_some();
@@ -14595,6 +14783,7 @@ async fn run_native_with_hot_reload(
     }
 
     let is_auto_gif = screenshot_output.is_some() && screenshot_gif;
+    let is_auto_strip = screenshot_output.is_some() && screenshot_strip;
     let max_gif_frames = if is_auto_gif {
         ((screenshot_frames as usize) / (GIF_CAPTURE_INTERVAL as usize) + 2)
             .max(DEFAULT_GIF_MAX_FRAMES)
@@ -14602,6 +14791,9 @@ async fn run_native_with_hot_reload(
         DEFAULT_GIF_MAX_FRAMES
     };
     let mut gif_recorder = GifRecorder::new(cur_virt_w as usize, cur_virt_h as usize, max_gif_frames);
+    let mut strip_frames: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut strip_dims: (usize, usize) = (cur_virt_w as usize, cur_virt_h as usize);
+    let strip_step_u64 = (strip_step.max(1)) as u64;
     let mut fuzzer = InputFuzzer::new(0xdeadbeef);
     let start_frame_u64 = (start_frame.max(1)) as u64;
     let end_frame_u64 = start_frame_u64
@@ -14878,6 +15070,19 @@ async fn run_native_with_hot_reload(
                 gif_recorder.push_render_target_frame(&render_target);
             }
 
+            if is_auto_strip
+                && frame_count >= start_frame_u64
+                && frame_count <= end_frame_u64
+                && (frame_count - start_frame_u64).is_multiple_of(strip_step_u64)
+            {
+                let (w, h, upright) = capture_render_target_upright(&render_target);
+                if strip_dims != (w, h) {
+                    strip_frames.clear();
+                    strip_dims = (w, h);
+                }
+                strip_frames.push((frame_count, upright));
+            }
+
             if let Some(ref auto_target) = screenshot_output {
                 if frame_count >= end_frame_u64 {
                     let scale = rt
@@ -14887,7 +15092,39 @@ async fn run_native_with_hot_reload(
                         .round()
                         .max(1.0) as usize;
                     let explicit_path = auto_target.as_explicit_path();
-                    if is_auto_gif {
+                    if is_auto_strip {
+                        if strip_frames.is_empty() {
+                            let (w, h, upright) = capture_render_target_upright(&render_target);
+                            strip_dims = (w, h);
+                            strip_frames.push((frame_count, upright));
+                        }
+                        let strip_scale = if strip_dims.0 < 128 && strip_dims.1 < 128 {
+                            2
+                        } else {
+                            1
+                        };
+                        let captured_count = strip_frames.len();
+                        match save_filmstrip_png(
+                            &strip_frames,
+                            strip_dims.0,
+                            strip_dims.1,
+                            strip_scale,
+                            &script_path,
+                            explicit_path,
+                        ) {
+                            Ok((path, out_w, out_h)) => {
+                                println!(
+                                    "[strip] Auto saved to {} ({}x{}, {} frames, step {}) at frame {}",
+                                    path, out_w, out_h, captured_count, strip_step_u64, frame_count
+                                );
+                                std::process::exit(0);
+                            }
+                            Err(err) => {
+                                eprintln!("[strip] Auto filmstrip failed: {}", err);
+                                std::process::exit(1);
+                            }
+                        }
+                    } else if is_auto_gif {
                         if gif_recorder.is_empty() {
                             gif_recorder.push_render_target_frame(&render_target);
                         }
@@ -15652,8 +15889,10 @@ fn main() {
                     initial_error,
                     None,
                     false,
+                    false,
                     10,
                     1,
+                    15,
                     false,
                 ),
             );
@@ -15664,8 +15903,10 @@ fn main() {
             named_args,
             screenshot_output,
             screenshot_gif,
+            screenshot_strip,
             screenshot_frames,
             start_frame,
+            strip_step,
             gacha,
         } => {
             let compile_res = cli::compile_ruby_script_file(&script_path);
@@ -15699,8 +15940,10 @@ fn main() {
                     initial_error,
                     screenshot_output,
                     screenshot_gif,
+                    screenshot_strip,
                     screenshot_frames,
                     start_frame,
+                    strip_step,
                     gacha,
                 ),
             );

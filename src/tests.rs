@@ -516,8 +516,10 @@ fn test_cli_arg_parsing() {
             named_args: std::collections::BTreeMap::new(),
             screenshot_output: None,
             screenshot_gif: false,
+            screenshot_strip: false,
             screenshot_frames: 10,
             start_frame: 1,
+            strip_step: 15,
             gacha: false,
         }
     );
@@ -531,8 +533,10 @@ fn test_cli_arg_parsing() {
             named_args: std::collections::BTreeMap::new(),
             screenshot_output: None,
             screenshot_gif: false,
+            screenshot_strip: false,
             screenshot_frames: 10,
             start_frame: 1,
+            strip_step: 15,
             gacha: false,
         }
     );
@@ -550,8 +554,10 @@ fn test_cli_arg_parsing() {
             named_args: std::collections::BTreeMap::new(),
             screenshot_output: Some(cli::OutputTarget::Path(std::path::PathBuf::from("out.png"))),
             screenshot_gif: false,
+            screenshot_strip: false,
             screenshot_frames: 5,
             start_frame: 1,
+            strip_step: 15,
             gacha: false,
         }
     );
@@ -567,8 +573,10 @@ fn test_cli_arg_parsing() {
             named_args: std::collections::BTreeMap::new(),
             screenshot_output: Some(cli::OutputTarget::Auto),
             screenshot_gif: false,
+            screenshot_strip: false,
             screenshot_frames: 10,
             start_frame: 1,
+            strip_step: 15,
             gacha: false,
         }
     );
@@ -583,8 +591,10 @@ fn test_cli_arg_parsing() {
             named_args: std::collections::BTreeMap::new(),
             screenshot_output: Some(cli::OutputTarget::Auto),
             screenshot_gif: true,
+            screenshot_strip: false,
             screenshot_frames: 180,
             start_frame: 1,
+            strip_step: 15,
             gacha: false,
         }
     );
@@ -602,8 +612,10 @@ fn test_cli_arg_parsing() {
             named_args: std::collections::BTreeMap::new(),
             screenshot_output: Some(cli::OutputTarget::Path(std::path::PathBuf::from("demo.gif"))),
             screenshot_gif: true,
+            screenshot_strip: false,
             screenshot_frames: 180,
             start_frame: 1,
+            strip_step: 15,
             gacha: false,
         }
     );
@@ -633,8 +645,10 @@ fn test_cli_arg_parsing() {
             named_args: std::collections::BTreeMap::new(),
             screenshot_output: Some(cli::OutputTarget::Path(std::path::PathBuf::from("play.gif"))),
             screenshot_gif: true,
+            screenshot_strip: false,
             screenshot_frames: 300,
             start_frame: 60,
+            strip_step: 15,
             gacha: true,
         }
     );
@@ -8778,8 +8792,10 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             named_args: expected_map,
             screenshot_output: None,
             screenshot_gif: false,
+            screenshot_strip: false,
             screenshot_frames: 10,
             start_frame: 1,
+            strip_step: 15,
             gacha: false,
         }
     );
@@ -8800,8 +8816,10 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             named_args: expected_shot_map.clone(),
             screenshot_output: Some(cli::OutputTarget::Auto),
             screenshot_gif: false,
+            screenshot_strip: false,
             screenshot_frames: 10,
             start_frame: 1,
+            strip_step: 15,
             gacha: false,
         }
     );
@@ -8817,8 +8835,10 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             named_args: expected_shot_map.clone(),
             screenshot_output: None,
             screenshot_gif: false,
+            screenshot_strip: false,
             screenshot_frames: 10,
             start_frame: 1,
+            strip_step: 15,
             gacha: false,
         }
     );
@@ -9293,4 +9313,151 @@ __END__
     let clean_warnings = verify_ruby_script_headless_with_warnings(clean_script, 5, false)
         .expect("clean script should succeed");
     assert!(clean_warnings.is_empty(), "Expected no warnings, got: {:?}", clean_warnings);
+}
+
+#[test]
+fn test_phase5_5_step3_cli_strip_and_filmstrip_png() {
+    use std::collections::BTreeMap;
+
+    // 1. CLI parsing: omitted path (`--strip`), default frames=120, step=15
+    let act_auto = cli::parse_cli_args(["uk", "run", "--strip", "game.rb"].map(String::from)).unwrap();
+    assert_eq!(
+        act_auto,
+        cli::CliAction::Run {
+            script_path: PathBuf::from("game.rb"),
+            script_args: Vec::new(),
+            named_args: BTreeMap::new(),
+            screenshot_output: Some(cli::OutputTarget::Auto),
+            screenshot_gif: false,
+            screenshot_strip: true,
+            screenshot_frames: 120,
+            start_frame: 1,
+            strip_step: 15,
+            gacha: false,
+        }
+    );
+
+    // 2. CLI parsing: explicit path + --frames start..end + --step
+    let act_range = cli::parse_cli_args(
+        [
+            "uk",
+            "run",
+            "game.rb",
+            "--strip",
+            "tmp/strip",
+            "--frames",
+            "60..240",
+            "--step",
+            "15",
+            "stage=2",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    let mut expected_map = BTreeMap::new();
+    expected_map.insert("stage".to_string(), "2".to_string());
+    assert_eq!(
+        act_range,
+        cli::CliAction::Run {
+            script_path: PathBuf::from("game.rb"),
+            script_args: vec!["stage=2".to_string()],
+            named_args: expected_map,
+            screenshot_output: Some(cli::OutputTarget::Path(PathBuf::from("tmp/strip.png"))),
+            screenshot_gif: false,
+            screenshot_strip: true,
+            screenshot_frames: 181,
+            start_frame: 60,
+            strip_step: 15,
+            gacha: false,
+        }
+    );
+
+    // 3. CLI parsing: --frames count + --start-frame + --step
+    let act_count = cli::parse_cli_args(
+        [
+            "uk",
+            "run",
+            "game.rb",
+            "--strip",
+            "out.png",
+            "-f",
+            "30",
+            "--start-frame",
+            "10",
+            "--step",
+            "5",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    assert_eq!(
+        act_count,
+        cli::CliAction::Run {
+            script_path: PathBuf::from("game.rb"),
+            script_args: Vec::new(),
+            named_args: BTreeMap::new(),
+            screenshot_output: Some(cli::OutputTarget::Path(PathBuf::from("out.png"))),
+            screenshot_gif: false,
+            screenshot_strip: true,
+            screenshot_frames: 30,
+            start_frame: 10,
+            strip_step: 5,
+            gacha: false,
+        }
+    );
+
+    // 4. CLI parsing error cases
+    assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--frames", "100..50"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--frames", "0..10"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--step", "0"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--step", "abc"].map(String::from)).is_err());
+
+    // 5. build_filmstrip_png validation & contact sheet generation
+    assert!(build_filmstrip_png(&[], 16, 16, 1).is_err());
+    assert!(build_filmstrip_png(&[(1, vec![0u8; 10])], 16, 16, 1).is_err());
+
+    let fw = 32usize;
+    let fh = 24usize;
+    let mut frames = Vec::new();
+    for i in 0..6u64 {
+        let mut buf = vec![0u8; fw * fh * 4];
+        for px in buf.chunks_exact_mut(4) {
+            px[0] = (40 * i as u8).wrapping_add(20);
+            px[1] = 100;
+            px[2] = 200;
+            px[3] = 255;
+        }
+        frames.push((60 + i * 15, buf));
+    }
+
+    let (png_bytes, out_w, out_h) = build_filmstrip_png(&frames, fw, fh, 1).unwrap();
+    // 6 frames -> 4 cols x 2 rows
+    // cell_w = 32 + 2 = 34, cell_h = 18 + 24 + 2 = 44
+    // canvas_w = 8*2 + 4*34 + 3*8 = 176, canvas_h = 8*2 + 2*44 + 1*8 = 112
+    assert_eq!(out_w, 176);
+    assert_eq!(out_h, 112);
+
+    let decoder = png::Decoder::new(std::io::Cursor::new(&png_bytes));
+    let reader = decoder.read_info().expect("valid filmstrip PNG");
+    assert_eq!(reader.info().width, 176);
+    assert_eq!(reader.info().height, 112);
+
+    // 6. save_filmstrip_png to temp file
+    let temp_dir = std::env::temp_dir().join(format!("uk_step3_strip_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let explicit_out = temp_dir.join("test_strip.png");
+    let (saved_path, sw, sh) = save_filmstrip_png(
+        &frames,
+        fw,
+        fh,
+        1,
+        Path::new("game.rb"),
+        Some(&explicit_out),
+    )
+    .unwrap();
+    assert_eq!(sw, 176);
+    assert_eq!(sh, 112);
+    assert!(Path::new(&saved_path).exists());
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }

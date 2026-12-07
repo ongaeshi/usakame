@@ -90,9 +90,10 @@ Ruby コードを生成・修正する前に、必ず以下のドキュメント
   cargo run --bin uk -- sfx game.rb --check-only -q
   cargo run --bin uk -- sfx game.rb :bgm -s
   cargo run --bin uk -- sfx game.rb :bgm --wav
-  # ゲーム実行画面の自動連番スクリーンショット / GIF 撮影（--arg / key=val でステージ直行可）
+  # ゲーム実行画面の自動連番スクリーンショット / GIF / フィルムストリップ PNG 撮影（--arg / key=val でステージ直行可）
   cargo run --bin uk -- run game.rb -s --frames 60
   cargo run --bin uk -- run game.rb stage=4 -s --frames 60
+  cargo run --bin uk -- run game.rb --strip --frames 60..240 --step 15
   ```
 * Rust コアのテスト:
   ```powershell
