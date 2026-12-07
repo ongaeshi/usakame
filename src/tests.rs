@@ -513,6 +513,7 @@ fn test_cli_arg_parsing() {
         cli::CliAction::Run {
             script_path: std::path::PathBuf::from("game.rb"),
             script_args: Vec::new(),
+            named_args: std::collections::BTreeMap::new(),
             screenshot_output: None,
             screenshot_gif: false,
             screenshot_frames: 10,
@@ -527,6 +528,7 @@ fn test_cli_arg_parsing() {
         cli::CliAction::Run {
             script_path: std::path::PathBuf::from("editor.rb"),
             script_args: vec!["target.spr".to_string()],
+            named_args: std::collections::BTreeMap::new(),
             screenshot_output: None,
             screenshot_gif: false,
             screenshot_frames: 10,
@@ -545,6 +547,7 @@ fn test_cli_arg_parsing() {
         cli::CliAction::Run {
             script_path: std::path::PathBuf::from("editor.rb"),
             script_args: vec!["target.spr".to_string()],
+            named_args: std::collections::BTreeMap::new(),
             screenshot_output: Some(cli::OutputTarget::Path(std::path::PathBuf::from("out.png"))),
             screenshot_gif: false,
             screenshot_frames: 5,
@@ -561,6 +564,7 @@ fn test_cli_arg_parsing() {
         cli::CliAction::Run {
             script_path: std::path::PathBuf::from("game.rb"),
             script_args: Vec::new(),
+            named_args: std::collections::BTreeMap::new(),
             screenshot_output: Some(cli::OutputTarget::Auto),
             screenshot_gif: false,
             screenshot_frames: 10,
@@ -576,6 +580,7 @@ fn test_cli_arg_parsing() {
         cli::CliAction::Run {
             script_path: std::path::PathBuf::from("game.rb"),
             script_args: Vec::new(),
+            named_args: std::collections::BTreeMap::new(),
             screenshot_output: Some(cli::OutputTarget::Auto),
             screenshot_gif: true,
             screenshot_frames: 180,
@@ -594,6 +599,7 @@ fn test_cli_arg_parsing() {
         cli::CliAction::Run {
             script_path: std::path::PathBuf::from("game.rb"),
             script_args: Vec::new(),
+            named_args: std::collections::BTreeMap::new(),
             screenshot_output: Some(cli::OutputTarget::Path(std::path::PathBuf::from("demo.gif"))),
             screenshot_gif: true,
             screenshot_frames: 180,
@@ -624,6 +630,7 @@ fn test_cli_arg_parsing() {
         cli::CliAction::Run {
             script_path: std::path::PathBuf::from("game.rb"),
             script_args: Vec::new(),
+            named_args: std::collections::BTreeMap::new(),
             screenshot_output: Some(cli::OutputTarget::Path(std::path::PathBuf::from("play.gif"))),
             screenshot_gif: true,
             screenshot_frames: 300,
@@ -4211,6 +4218,7 @@ fn test_cli_parse_new_edit_examples_and_run_with_edit() {
         cli::CliAction::RunWithEdit {
             script_path: std::path::PathBuf::from("my_app.rb"),
             script_args: Vec::new(),
+            named_args: std::collections::BTreeMap::new(),
             editor_kind: cli::EditorKind::All,
         }
     );
@@ -4220,6 +4228,7 @@ fn test_cli_parse_new_edit_examples_and_run_with_edit() {
         cli::CliAction::RunWithEdit {
             script_path: std::path::PathBuf::from("my_app.rb"),
             script_args: Vec::new(),
+            named_args: std::collections::BTreeMap::new(),
             editor_kind: cli::EditorKind::All,
         }
     );
@@ -4229,6 +4238,7 @@ fn test_cli_parse_new_edit_examples_and_run_with_edit() {
         cli::CliAction::RunWithEdit {
             script_path: std::path::PathBuf::from("my_app.rb"),
             script_args: Vec::new(),
+            named_args: std::collections::BTreeMap::new(),
             editor_kind: cli::EditorKind::Sprite,
         }
     );
@@ -4725,8 +4735,11 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
         act1,
         cli::CliAction::Check {
             script_path: std::path::PathBuf::from("game.rb"),
+            script_args: Vec::new(),
+            named_args: std::collections::BTreeMap::new(),
             frames: 60,
             gacha: false,
+            strict: false,
         }
     );
 
@@ -4743,8 +4756,11 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
         act2,
         cli::CliAction::Check {
             script_path: std::path::PathBuf::from("custom.rb"),
+            script_args: Vec::new(),
+            named_args: std::collections::BTreeMap::new(),
             frames: 100,
             gacha: true,
+            strict: false,
         }
     );
 
@@ -4758,8 +4774,11 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
         act3,
         cli::CliAction::Check {
             script_path: std::path::PathBuf::from("game.rb"),
+            script_args: Vec::new(),
+            named_args: std::collections::BTreeMap::new(),
             frames: 60,
             gacha: true,
+            strict: false,
         }
     );
 
@@ -8722,4 +8741,556 @@ end
     assert_eq!(robject_to_bool(rt.vm.globals.get("$sym_to_sym").unwrap()), Some(true));
     assert_eq!(robject_to_bool(rt.vm.globals.get("$sym_intern").unwrap()), Some(true));
     assert_eq!(robject_to_bool(rt.vm.globals.get("$str_to_sym").unwrap()), Some(true));
+}
+
+#[test]
+fn test_phase5_5_step1_cli_arg_parsing() {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    // 1. `uk run` with `-a` / `--arg` (including `=val` omitted -> "1", `--arg=k=v`) and positional `key=val`
+    let act_run = cli::parse_cli_args(
+        [
+            "uk",
+            "run",
+            "game.rb",
+            "stage=2",
+            "--arg",
+            "god",
+            "-a",
+            "stage=4",
+            "--arg=scene=boss",
+            "-a=debug",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    let mut expected_map = BTreeMap::new();
+    expected_map.insert("stage".to_string(), "4".to_string());
+    expected_map.insert("god".to_string(), "1".to_string());
+    expected_map.insert("scene".to_string(), "boss".to_string());
+    expected_map.insert("debug".to_string(), "1".to_string());
+    assert_eq!(
+        act_run,
+        cli::CliAction::Run {
+            script_path: PathBuf::from("game.rb"),
+            script_args: vec!["stage=2".to_string()],
+            named_args: expected_map,
+            screenshot_output: None,
+            screenshot_gif: false,
+            screenshot_frames: 10,
+            start_frame: 1,
+            gacha: false,
+        }
+    );
+
+    // 2. `uk run` with `-s` auto-numbered screenshot followed directly by positional `stage=4`
+    let act_run_auto_shot = cli::parse_cli_args(
+        ["uk", "run", "game.rb", "-s", "stage=4", "god=1"].map(String::from),
+    )
+    .unwrap();
+    let mut expected_shot_map = BTreeMap::new();
+    expected_shot_map.insert("stage".to_string(), "4".to_string());
+    expected_shot_map.insert("god".to_string(), "1".to_string());
+    assert_eq!(
+        act_run_auto_shot,
+        cli::CliAction::Run {
+            script_path: PathBuf::from("game.rb"),
+            script_args: vec!["stage=4".to_string(), "god=1".to_string()],
+            named_args: expected_shot_map.clone(),
+            screenshot_output: Some(cli::OutputTarget::Auto),
+            screenshot_gif: false,
+            screenshot_frames: 10,
+            start_frame: 1,
+            gacha: false,
+        }
+    );
+
+    // 3. `uk run` with omitted script_path (`uk run stage=4 god=1`)
+    let act_run_default_script =
+        cli::parse_cli_args(["uk", "run", "stage=4", "god=1"].map(String::from)).unwrap();
+    assert_eq!(
+        act_run_default_script,
+        cli::CliAction::Run {
+            script_path: PathBuf::from("game.rb"),
+            script_args: vec!["stage=4".to_string(), "god=1".to_string()],
+            named_args: expected_shot_map.clone(),
+            screenshot_output: None,
+            screenshot_gif: false,
+            screenshot_frames: 10,
+            start_frame: 1,
+            gacha: false,
+        }
+    );
+
+    // 4. `uk check` with `--arg`, `-a`, and positional `key=val`
+    let act_check = cli::parse_cli_args(
+        [
+            "uk",
+            "check",
+            "game.rb",
+            "stage=4",
+            "-a",
+            "god",
+            "--arg",
+            "hp=99",
+            "-f",
+            "30",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    let mut expected_check_map = BTreeMap::new();
+    expected_check_map.insert("stage".to_string(), "4".to_string());
+    expected_check_map.insert("god".to_string(), "1".to_string());
+    expected_check_map.insert("hp".to_string(), "99".to_string());
+    assert_eq!(
+        act_check,
+        cli::CliAction::Check {
+            script_path: PathBuf::from("game.rb"),
+            script_args: vec!["stage=4".to_string()],
+            named_args: expected_check_map,
+            frames: 30,
+            gacha: false,
+            strict: false,
+        }
+    );
+
+    // 5. `uk check` with omitted script_path (`uk check stage=3`)
+    let act_check_default =
+        cli::parse_cli_args(["uk", "check", "stage=3"].map(String::from)).unwrap();
+    let mut expected_check_def = BTreeMap::new();
+    expected_check_def.insert("stage".to_string(), "3".to_string());
+    assert_eq!(
+        act_check_default,
+        cli::CliAction::Check {
+            script_path: PathBuf::from("game.rb"),
+            script_args: vec!["stage=3".to_string()],
+            named_args: expected_check_def,
+            frames: 60,
+            gacha: false,
+            strict: false,
+        }
+    );
+
+    // 6. Error cases
+    assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--arg"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "run", "game.rb", "-a", "=4"].map(String::from)).is_err());
+    assert!(
+        cli::parse_cli_args(["uk", "run", "game.rb", "--arg", "-g"].map(String::from)).is_err()
+    );
+    assert!(cli::parse_cli_args(["uk", "check", "game.rb", "--arg"].map(String::from)).is_err());
+    assert!(
+        cli::parse_cli_args(["uk", "check", "game.rb", "not_a_kv_arg"].map(String::from)).is_err()
+    );
+}
+
+#[test]
+fn test_phase5_5_step1_ruby_arg_args_env_and_reload() {
+    use std::collections::BTreeMap;
+
+    let script = r#"
+$stage_sym = arg(:stage, 1)
+$stage_str = arg("stage", 1)
+$missing_int = arg(:missing_int, 7)
+$bad_int = arg(:bad_int, 42)
+$neg_int = arg(:neg_int, 0)
+$underscore_int = arg(:underscore_int, 0)
+
+$speed = arg(:speed, 1.0)
+$bad_float = arg(:bad_float, 2.5)
+$missing_float = arg(:missing_float, 0.75)
+
+$scene_plain = arg(:scene, :title)
+$scene_colon = arg(:scene2, :title)
+$scene_empty = arg(:empty_val, :title)
+$scene_missing = arg(:missing_sym, :opening)
+
+$b_1 = arg(:b_1, false)
+$b_true = arg(:b_true, false)
+$b_yes = arg(:b_yes, false)
+$b_on = arg(:b_on, false)
+$b_0 = arg(:b_0, true)
+$b_false = arg(:b_false, true)
+$b_no = arg(:b_no, true)
+$b_off = arg(:b_off, true)
+$b_empty = arg(:empty_val, true)
+$b_unknown = arg(:b_unknown, true)
+$b_missing = arg(:b_missing, false)
+
+$str_with_def = arg(:player, "guest")
+$str_missing_def = arg(:missing_str, "guest")
+$nil_def_present = arg(:player)
+$nil_def_missing = arg(:missing_nil)
+
+$args_is_hash = ARGS.is_a?(Hash)
+$args_stage = ARGS[:stage]
+$args_god = ARGS[:god]
+$args_has_stage = ARGS.has_key?(:stage)
+$argv0 = ARGV[0]
+$gargv0 = $ARGV[0]
+
+$env_is_hash = ENV.is_a?(Hash)
+$env_pkg = ENV["CARGO_PKG_NAME"]
+
+$err_no_args = false
+begin
+  arg()
+rescue ArgumentError
+  $err_no_args = true
+end
+
+$err_too_many = false
+begin
+  arg(:stage, 1, 2)
+rescue ArgumentError
+  $err_too_many = true
+end
+
+$err_bad_key = false
+begin
+  arg(123, 1)
+rescue ArgumentError
+  $err_bad_key = true
+end
+
+def update
+  $upd_stage = arg(:stage, 1)
+  $upd_god = arg(:god, false)
+end
+
+def draw
+  cls(0)
+end
+"#;
+
+    let (tail, mrb) = cli::compile_ruby_script_str(script).unwrap();
+    let script_args = vec!["stage=4".to_string()];
+    let mut named = BTreeMap::new();
+    named.insert("stage".to_string(), "4".to_string());
+    named.insert("god".to_string(), "1".to_string());
+    named.insert("bad_int".to_string(), "abc".to_string());
+    named.insert("neg_int".to_string(), "-15".to_string());
+    named.insert("underscore_int".to_string(), "1_200".to_string());
+    named.insert("speed".to_string(), "3.25".to_string());
+    named.insert("bad_float".to_string(), "not_a_float".to_string());
+    named.insert("scene".to_string(), "boss".to_string());
+    named.insert("scene2".to_string(), ":ending".to_string());
+    named.insert("empty_val".to_string(), "".to_string());
+    named.insert("b_1".to_string(), "1".to_string());
+    named.insert("b_true".to_string(), "TRUE".to_string());
+    named.insert("b_yes".to_string(), "Yes".to_string());
+    named.insert("b_on".to_string(), "on".to_string());
+    named.insert("b_0".to_string(), "0".to_string());
+    named.insert("b_false".to_string(), "FALSE".to_string());
+    named.insert("b_no".to_string(), "no".to_string());
+    named.insert("b_off".to_string(), "OFF".to_string());
+    named.insert("b_unknown".to_string(), "maybe".to_string());
+    named.insert("player".to_string(), "alice".to_string());
+
+    let mut rt =
+        GameRuntime::new_with_named_args(&tail, &mrb, true, &script_args, &named, None, false)
+            .unwrap();
+    rt.call_update_result().unwrap();
+    rt.call_draw_result().unwrap();
+
+    // Integer conversions
+    assert_eq!(rt.vm.globals.get("$stage_sym").unwrap().as_ref(), &RObject::integer(4));
+    assert_eq!(rt.vm.globals.get("$stage_str").unwrap().as_ref(), &RObject::integer(4));
+    assert_eq!(rt.vm.globals.get("$missing_int").unwrap().as_ref(), &RObject::integer(7));
+    assert_eq!(rt.vm.globals.get("$bad_int").unwrap().as_ref(), &RObject::integer(42));
+    assert_eq!(rt.vm.globals.get("$neg_int").unwrap().as_ref(), &RObject::integer(-15));
+    assert_eq!(rt.vm.globals.get("$underscore_int").unwrap().as_ref(), &RObject::integer(1200));
+
+    // Float conversions
+    assert_eq!(rt.vm.globals.get("$speed").unwrap().as_ref(), &RObject::float(3.25));
+    assert_eq!(rt.vm.globals.get("$bad_float").unwrap().as_ref(), &RObject::float(2.5));
+    assert_eq!(rt.vm.globals.get("$missing_float").unwrap().as_ref(), &RObject::float(0.75));
+
+    // Symbol conversions
+    assert_eq!(rt.vm.globals.get("$scene_plain").unwrap().as_ref(), &RObject::symbol("boss".into()));
+    assert_eq!(rt.vm.globals.get("$scene_colon").unwrap().as_ref(), &RObject::symbol("ending".into()));
+    assert_eq!(rt.vm.globals.get("$scene_empty").unwrap().as_ref(), &RObject::symbol("title".into()));
+    assert_eq!(rt.vm.globals.get("$scene_missing").unwrap().as_ref(), &RObject::symbol("opening".into()));
+
+    // Boolean conversions
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$b_1").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$b_true").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$b_yes").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$b_on").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$b_0").unwrap()), Some(false));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$b_false").unwrap()), Some(false));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$b_no").unwrap()), Some(false));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$b_off").unwrap()), Some(false));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$b_empty").unwrap()), Some(false));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$b_unknown").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$b_missing").unwrap()), Some(false));
+
+    // String / nil conversions
+    let as_str = |name: &str, rt: &GameRuntime| -> String {
+        rt.vm.globals.get(name).unwrap().as_ref().try_into().unwrap()
+    };
+    assert_eq!(as_str("$str_with_def", &rt), "alice");
+    assert_eq!(as_str("$str_missing_def", &rt), "guest");
+    assert_eq!(as_str("$nil_def_present", &rt), "alice");
+    assert!(matches!(rt.vm.globals.get("$nil_def_missing").unwrap().value, RValue::Nil));
+
+    // ARGS, ARGV, ENV
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$args_is_hash").unwrap()), Some(true));
+    assert_eq!(as_str("$args_stage", &rt), "4");
+    assert_eq!(as_str("$args_god", &rt), "1");
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$args_has_stage").unwrap()), Some(true));
+    assert_eq!(as_str("$argv0", &rt), "stage=4");
+    assert_eq!(as_str("$gargv0", &rt), "stage=4");
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$env_is_hash").unwrap()), Some(true));
+    assert_eq!(as_str("$env_pkg", &rt), "usakame");
+
+    // ArgumentError validations
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$err_no_args").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$err_too_many").unwrap()), Some(true));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$err_bad_key").unwrap()), Some(true));
+
+    // Update frame access
+    assert_eq!(rt.vm.globals.get("$upd_stage").unwrap().as_ref(), &RObject::integer(4));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$upd_god").unwrap()), Some(true));
+
+    // Hot-reload preserves arg(), ARGS, ARGV, ENV
+    let reloaded_script = r#"
+def update
+  $reloaded_stage = arg(:stage, 1)
+  $reloaded_scene = arg(:scene, :title)
+  $reloaded_args_god = ARGS[:god]
+  $reloaded_argv0 = ARGV[0]
+  $reloaded_env_pkg = ENV["CARGO_PKG_NAME"]
+end
+def draw
+  cls(0)
+end
+"#;
+    let (tail2, mrb2) = cli::compile_ruby_script_str(reloaded_script).unwrap();
+    rt.hot_reload(&tail2, &mrb2).unwrap();
+    rt.call_update_result().unwrap();
+    assert_eq!(rt.vm.globals.get("$reloaded_stage").unwrap().as_ref(), &RObject::integer(4));
+    assert_eq!(rt.vm.globals.get("$reloaded_scene").unwrap().as_ref(), &RObject::symbol("boss".into()));
+    assert_eq!(as_str("$reloaded_args_god", &rt), "1");
+    assert_eq!(as_str("$reloaded_argv0", &rt), "stage=4");
+    assert_eq!(as_str("$reloaded_env_pkg", &rt), "usakame");
+
+    // Restart preserves arg(), ARGS, ARGV, ENV even at top-level
+    let restarted_script = r#"
+$boot_stage = arg(:stage, 1)
+$boot_god = arg(:god, false)
+$boot_args_player = ARGS[:player]
+def update
+end
+def draw
+end
+"#;
+    let (tail3, mrb3) = cli::compile_ruby_script_str(restarted_script).unwrap();
+    rt.restart(&tail3, &mrb3).unwrap();
+    assert_eq!(rt.vm.globals.get("$boot_stage").unwrap().as_ref(), &RObject::integer(4));
+    assert_eq!(robject_to_bool(rt.vm.globals.get("$boot_god").unwrap()), Some(true));
+    assert_eq!(as_str("$boot_args_player", &rt), "alice");
+
+    // Headless file verification (`uk check` path) with args
+    let temp_dir = std::env::temp_dir().join(format!("uk_step1_check_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let check_script_path = temp_dir.join("stage_jump.rb");
+    std::fs::write(
+        &check_script_path,
+        r#"
+$st = arg(:stage, 1)
+$god = arg(:god, false)
+raise "expected stage 4" unless $st == 4
+raise "expected god true" unless $god == true
+raise "expected ARGV[0]" unless ARGV[0] == "stage=4"
+
+def update
+  raise "lost arg in update" unless arg(:stage, 1) == 4
+end
+
+def draw
+  cls(0)
+end
+"#,
+    )
+    .unwrap();
+
+    let mut check_named = BTreeMap::new();
+    check_named.insert("stage".to_string(), "4".to_string());
+    check_named.insert("god".to_string(), "1".to_string());
+    verify_ruby_script_file_headless_with_args(
+        &check_script_path,
+        10,
+        false,
+        &["stage=4".to_string()],
+        &check_named,
+    )
+    .expect("uk check with stage=4 and --arg god should succeed");
+
+    // Without args, stage defaults to 1 so the assertion fails as expected
+    assert!(verify_ruby_script_file_headless(&check_script_path, 5, false).is_err());
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_phase5_5_step2_cli_strict_and_check_warnings() {
+    use std::collections::BTreeMap;
+
+    // 1. CLI parsing for --strict
+    let act_strict = cli::parse_cli_args(
+        ["uk", "check", "game.rb", "--strict", "-g", "--frames", "10"].map(String::from),
+    )
+    .unwrap();
+    assert_eq!(
+        act_strict,
+        cli::CliAction::Check {
+            script_path: PathBuf::from("game.rb"),
+            script_args: Vec::new(),
+            named_args: BTreeMap::new(),
+            frames: 10,
+            gacha: true,
+            strict: true,
+        }
+    );
+    assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--strict"].map(String::from)).is_err());
+
+    // 2. print_text overflow warnings (HUD, clip, align, deduplication, world-camera exclusion)
+    let overflow_script = r#"
+config(width: 128, height: 128)
+$frame = 0
+def update
+  $frame += 1
+end
+
+def draw
+  cls(0)
+  # Fits cleanly in screen (no warning)
+  print_text("OK", 0, 0, 7)
+  # Alpha 0 is not drawn (no warning)
+  print_text("INVISIBLE", 120, 0, 7, 8, 0.0)
+  # Exceeds right edge of 128px screen every frame (should deduplicate to 1 warning)
+  print_text("OVERFLOW", 100, 10, 7)
+  # Exceeds clip rect even when camera is non-zero
+  camera(20, 20)
+  print_text("WORLD_TEXT_OK", 200, 200, 7)
+  clip(10, 10, 30, 20)
+  print_text("CLIP_OUT", 20, 12, 7)
+  clip()
+  camera()
+end
+"#;
+    let warnings = verify_ruby_script_headless_with_warnings(overflow_script, 15, false)
+        .expect("headless check should succeed with warnings");
+    assert_eq!(
+        warnings.len(),
+        2,
+        "Expected 2 deduplicated overflow warnings, got: {:?}",
+        warnings
+    );
+    assert!(
+        warnings[0].contains("[WARNING] print_text overflow:")
+            && warnings[0].contains("\"OVERFLOW\"")
+            && warnings[0].contains("screen (128x128)")
+            && warnings[0].contains("right +"),
+        "Unexpected screen overflow warning: {}",
+        warnings[0]
+    );
+    assert!(
+        warnings[1].contains("[WARNING] print_text overflow:")
+            && warnings[1].contains("\"CLIP_OUT\"")
+            && warnings[1].contains("clip (10, 10, 30x20)")
+            && warnings[1].contains("right +"),
+        "Unexpected clip overflow warning: {}",
+        warnings[1]
+    );
+
+    // 3. Unused @SPRITE :name and @OBJECTS type warnings
+    let resource_script = r#"
+# Comment mentioning :unused_spr and :unused_obj should NOT count as usage
+$idx = 0
+def update
+  $idx = 0
+end
+
+def draw
+  cls(0)
+  spr(:hero, 10, 10)
+  spr("dyn_#{$idx}", 30, 10)
+  objs = map_objects(:slime)
+  # numeric ID sprite (should never warn)
+  spr(0, 50, 10)
+end
+
+__END__
+@SPRITE 0 2x2
+77
+77
+
+@SPRITE :hero 2x2
+88
+88
+
+@SPRITE :wall 2x2
+55
+55
+
+@SPRITE :dyn_0 2x2
+AA
+AA
+
+@SPRITE :unused_spr 2x2
+99
+99
+
+@MAP
+W = :wall
+W.
+..
+
+@OBJECTS
+slime 10 10
+unused_obj 20 20
+"#;
+    let res_warnings = verify_ruby_script_headless_with_warnings(resource_script, 5, false)
+        .expect("resource check should succeed");
+    assert_eq!(
+        res_warnings.len(),
+        2,
+        "Expected 2 unused resource warnings, got: {:?}",
+        res_warnings
+    );
+    assert!(
+        res_warnings
+            .iter()
+            .any(|w| w.contains("[WARNING] Unused @SPRITE :unused_spr")),
+        "Missing unused sprite warning in {:?}",
+        res_warnings
+    );
+    assert!(
+        res_warnings
+            .iter()
+            .any(|w| w.contains("[WARNING] Unused @OBJECTS type :unused_obj")),
+        "Missing unused object warning in {:?}",
+        res_warnings
+    );
+
+    // 4. Clean script produces zero warnings
+    let clean_script = r#"
+def update; end
+def draw
+  cls(0)
+  print_text("HI", 4, 4, 7)
+  spr(:hero, 16, 16)
+end
+__END__
+@SPRITE :hero 2x2
+77
+77
+"#;
+    let clean_warnings = verify_ruby_script_headless_with_warnings(clean_script, 5, false)
+        .expect("clean script should succeed");
+    assert!(clean_warnings.is_empty(), "Expected no warnings, got: {:?}", clean_warnings);
 }

@@ -72,6 +72,10 @@ Ruby コードを生成・修正する前に、必ず以下のドキュメント
   cargo run --bin uk -- check game.rb
   # ガチャキーモード（方向キー・パッドボタン擬似連打）
   cargo run --bin uk -- check game.rb -g --frames 120
+  # 実行時引数（--arg / key=val）で任意ステージ・状態へ直行して検証
+  cargo run --bin uk -- check game.rb stage=4 --arg god -g
+  # レイアウトはみ出し・未使用リソース等の [WARNING] を失敗扱いにする厳格モード
+  cargo run --bin uk -- check game.rb --strict
   # またはサンプルコードの検証
   cargo run --bin uk -- check examples/<sample>.rb -g
   ```
@@ -86,8 +90,9 @@ Ruby コードを生成・修正する前に、必ず以下のドキュメント
   cargo run --bin uk -- sfx game.rb --check-only -q
   cargo run --bin uk -- sfx game.rb :bgm -s
   cargo run --bin uk -- sfx game.rb :bgm --wav
-  # ゲーム実行画面の自動連番スクリーンショット / GIF 撮影
+  # ゲーム実行画面の自動連番スクリーンショット / GIF 撮影（--arg / key=val でステージ直行可）
   cargo run --bin uk -- run game.rb -s --frames 60
+  cargo run --bin uk -- run game.rb stage=4 -s --frames 60
   ```
 * Rust コアのテスト:
   ```powershell

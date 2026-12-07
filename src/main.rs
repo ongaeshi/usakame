@@ -3898,6 +3898,258 @@ fn draw_bank_rect_ext(
     }
 }
 
+/// `uk check` 時の静的・実行時診断（レイアウトはみ出し、未使用リソース警告）を保持する
+#[derive(Debug, Default)]
+pub struct CheckDiagnostics {
+    pub enabled: bool,
+    pub warnings: Vec<String>,
+    pub seen_overflow_keys: std::collections::HashSet<String>,
+    pub used_sprite_names: std::collections::HashSet<String>,
+    pub used_object_types: std::collections::HashSet<String>,
+}
+
+impl CheckDiagnostics {
+    pub fn record_sprite_use(&mut self, name: &str) {
+        if self.enabled {
+            let clean = name.trim_start_matches(':');
+            if !clean.is_empty() {
+                self.used_sprite_names.insert(clean.to_string());
+            }
+        }
+    }
+
+    pub fn record_object_use(&mut self, obj_type: &str) {
+        if self.enabled {
+            let clean = obj_type.trim_start_matches(':');
+            if !clean.is_empty() {
+                self.used_object_types.insert(clean.to_string());
+            }
+        }
+    }
+
+    pub fn check_print_text_overflow(
+        &mut self,
+        font: &BitmapFont,
+        text: &str,
+        x: f32,
+        y: f32,
+        size: u32,
+        align: TextAlign,
+        state: &DrawState,
+    ) {
+        if !self.enabled || text.is_empty() {
+            return;
+        }
+        let is_hud = state.cam_x.abs() < f32::EPSILON && state.cam_y.abs() < f32::EPSILON;
+        if !is_hud && state.clip.is_none() {
+            return;
+        }
+
+        let line_h = if size == 16 { 16 } else { 8 };
+        let base_y = y.floor() as i32;
+        let mut min_x = i32::MAX;
+        let mut min_y = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut max_y = i32::MIN;
+        let mut has_rect = false;
+
+        for (idx, line) in text.split('\n').enumerate() {
+            let line_w = font.measure_line_width(line, size);
+            if line_w <= 0 {
+                continue;
+            }
+            let lx = if align == TextAlign::Left {
+                x.floor() as i32
+            } else {
+                BitmapFont::aligned_line_x(x, line_w, align) as i32
+            };
+            let ly = base_y + (idx as i32) * line_h;
+            min_x = min_x.min(lx);
+            min_y = min_y.min(ly);
+            max_x = max_x.max(lx + line_w);
+            max_y = max_y.max(ly + line_h);
+            has_rect = true;
+        }
+
+        if !has_rect {
+            return;
+        }
+
+        let (bx0, by0, bx1, by1, bound_label) = if let Some(c) = state.clip {
+            (
+                c.x,
+                c.y,
+                c.x + c.w,
+                c.y + c.h,
+                format!("clip ({}, {}, {}x{})", c.x, c.y, c.w, c.h),
+            )
+        } else {
+            (
+                0,
+                0,
+                state.screen_w,
+                state.screen_h,
+                format!("screen ({}x{})", state.screen_w, state.screen_h),
+            )
+        };
+
+        let over_l = (bx0 - min_x).max(0);
+        let over_t = (by0 - min_y).max(0);
+        let over_r = (max_x - bx1).max(0);
+        let over_b = (max_y - by1).max(0);
+
+        if over_l == 0 && over_t == 0 && over_r == 0 && over_b == 0 {
+            return;
+        }
+
+        let mut parts = Vec::new();
+        if over_l > 0 {
+            parts.push(format!("left +{}px", over_l));
+        }
+        if over_t > 0 {
+            parts.push(format!("top +{}px", over_t));
+        }
+        if over_r > 0 {
+            parts.push(format!("right +{}px", over_r));
+        }
+        if over_b > 0 {
+            parts.push(format!("bottom +{}px", over_b));
+        }
+
+        let dedup_key = format!("{}@{}x{}@{}", text, min_x, min_y, bound_label);
+        if self.seen_overflow_keys.insert(dedup_key) {
+            self.warnings.push(format!(
+                "[WARNING] print_text overflow: {:?} at ({}, {}) exceeds {} [{}]",
+                text,
+                min_x,
+                min_y,
+                bound_label,
+                parts.join(", ")
+            ));
+        }
+    }
+}
+
+/// Ruby コード本文からシンボルリテラル（`:name`）の識別子集合を抽出する（コメント・文字列リテラル内を除外）
+fn collect_ruby_symbol_literals(ruby_code: &str) -> std::collections::HashSet<String> {
+    let mut syms = std::collections::HashSet::new();
+    let bytes = ruby_code.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    while i < len {
+        let b = bytes[i];
+        // 行コメントをスキップ
+        if b == b'#' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // シングルクォート / ダブルクォート文字列をスキップ
+        if b == b'\'' || b == b'"' {
+            let quote = b;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        // `:ident` を検出（`::ident` や `foo:bar` は除外）
+        if b == b':' {
+            let prev_ok = if i == 0 {
+                true
+            } else {
+                let p = bytes[i - 1];
+                p != b':' && !p.is_ascii_alphanumeric() && p != b'_'
+            };
+            if prev_ok && i + 1 < len {
+                let first = bytes[i + 1];
+                if first.is_ascii_alphabetic() || first == b'_' {
+                    let start = i + 1;
+                    let mut end = start + 1;
+                    while end < len && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+                        end += 1;
+                    }
+                    if end < len && (bytes[end] == b'!' || bytes[end] == b'?') {
+                        end += 1;
+                    }
+                    if let Ok(name) = std::str::from_utf8(&bytes[start..end]) {
+                        syms.insert(name.to_string());
+                    }
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    syms
+}
+
+/// `@SPRITE :name` および `@OBJECTS` の未使用リソースを検知して `[WARNING]` を生成する
+#[cfg(not(target_arch = "wasm32"))]
+fn collect_unused_resource_warnings(full_source: &str, runtime: &GameRuntime) -> Vec<String> {
+    let (ruby_code, _) = bundle::split_ruby_source_and_tail(full_source);
+    let code_symbols = collect_ruby_symbol_literals(ruby_code);
+    let diag = runtime.check_diagnostics.borrow();
+    let alias_ids: std::collections::HashSet<i32> =
+        runtime.map_aliases.borrow().values().copied().collect();
+
+    let mut warnings = Vec::new();
+
+    // 1. 未使用の名前付きスプライト (@SPRITE :name)
+    let mut named_sprites: std::collections::BTreeMap<String, Vec<i32>> =
+        std::collections::BTreeMap::new();
+    for (k, ids) in runtime.sprite_names.borrow().iter() {
+        if !k.starts_with(':') {
+            named_sprites.insert(k.clone(), ids.clone());
+        }
+    }
+    for (name, ids) in named_sprites {
+        let used_in_alias = ids.iter().any(|id| alias_ids.contains(id));
+        let used_in_code = code_symbols.contains(&name);
+        let used_at_runtime = diag.used_sprite_names.contains(&name);
+        if !used_in_alias && !used_in_code && !used_at_runtime {
+            warnings.push(format!(
+                "[WARNING] Unused @SPRITE :{} (defined but never referenced in @MAP aliases, script symbols, or runtime draw/tile calls)",
+                name
+            ));
+        }
+    }
+
+    // 2. 未使用のオブジェクト種別 (@OBJECTS)
+    let mut obj_types: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for list in runtime.tilemap_store.borrow().objects_by_map.values() {
+        for obj in list {
+            if !obj.obj_type.is_empty() {
+                obj_types.insert(obj.obj_type.clone());
+            }
+        }
+    }
+    for obj_type in obj_types {
+        let used_in_code = code_symbols.contains(&obj_type);
+        let used_at_runtime = diag.used_object_types.contains(&obj_type);
+        if !used_in_code && !used_at_runtime {
+            warnings.push(format!(
+                "[WARNING] Unused @OBJECTS type :{} (defined in @OBJECTS but never referenced in script symbols or map_objects/objects calls)",
+                obj_type
+            ));
+        }
+    }
+
+    warnings
+}
+
 /// 引数（Integer, Float, Symbol, String）から対応するスロットID（0フレーム目）を取得する
 fn resolve_sprite_arg(
     arg: &RObject,
@@ -5069,6 +5321,217 @@ fn save_value_to_robject(val: &save::SaveValue) -> Rc<RObject> {
             Rc::new(RObject::hash(hash))
         }
     }
+}
+
+/// `-a key=val` / `--arg key=val`（`=val` 省略の `--arg god` は `"1"` 扱い）をパースする。
+pub fn parse_cli_kv_flag(spec: &str) -> Result<(String, String), String> {
+    let (raw_key, val) = match spec.split_once('=') {
+        Some((k, v)) => (k, v.to_string()),
+        None => (spec, "1".to_string()),
+    };
+    let key = raw_key.trim().trim_start_matches(':');
+    if key.is_empty()
+        || key.starts_with('-')
+        || key
+            .chars()
+            .any(|c| c.is_whitespace() || c == '/' || c == '\\')
+    {
+        return Err(format!(
+            "Invalid argument `{}` for -a / --arg (expected `key=val` or `key`)",
+            spec
+        ));
+    }
+    Ok((key.to_string(), val))
+}
+
+/// `<script.rb>` より後ろの位置引数（例: `stage=4`, `god=1`）が `key=val` 形式なら `(key, val)` を返す。
+pub fn try_parse_positional_kv(tok: &str) -> Option<(String, String)> {
+    let (raw_key, raw_val) = tok.split_once('=')?;
+    let key = raw_key.trim_start_matches(':');
+    if key.is_empty()
+        || key.starts_with('-')
+        || key
+            .chars()
+            .any(|c| c.is_whitespace() || c == '/' || c == '\\')
+    {
+        return None;
+    }
+    Some((key.to_string(), raw_val.to_string()))
+}
+
+pub fn extract_named_args_from_positional(
+    script_args: &[String],
+) -> std::collections::BTreeMap<String, String> {
+    let mut map = std::collections::BTreeMap::new();
+    for arg in script_args {
+        if let Some((k, v)) = try_parse_positional_kv(arg) {
+            map.insert(k, v);
+        }
+    }
+    map
+}
+
+fn parse_strict_ruby_int(s: &str) -> Option<i64> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(v) = trimmed.parse::<i64>() {
+        return Some(v);
+    }
+    let bytes = trimmed.as_bytes();
+    let start = if bytes[0] == b'+' || bytes[0] == b'-' {
+        1
+    } else {
+        0
+    };
+    let digits_part = &trimmed[start..];
+    if !digits_part.is_empty()
+        && !digits_part.starts_with('_')
+        && !digits_part.ends_with('_')
+        && !digits_part.contains("__")
+        && digits_part
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'_')
+    {
+        let cleaned: String = trimmed.chars().filter(|&c| c != '_').collect();
+        return cleaned.parse::<i64>().ok();
+    }
+    None
+}
+
+fn parse_strict_ruby_float(s: &str) -> Option<f64> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(v) = trimmed.parse::<f64>()
+        && v.is_finite()
+    {
+        return Some(v);
+    }
+    if trimmed.contains('_') && !trimmed.starts_with('_') && !trimmed.ends_with('_') {
+        let cleaned: String = trimmed.chars().filter(|&c| c != '_').collect();
+        if let Ok(v) = cleaned.parse::<f64>()
+            && v.is_finite()
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn convert_arg_value_for_default(raw_val: &str, default_obj: &Rc<RObject>) -> Rc<RObject> {
+    match &default_obj.value {
+        RValue::Integer(_) => match parse_strict_ruby_int(raw_val) {
+            Some(n) => Rc::new(RObject::integer(n)),
+            None => default_obj.clone(),
+        },
+        RValue::Float(_) => match parse_strict_ruby_float(raw_val) {
+            Some(f) => Rc::new(RObject::float(f)),
+            None => default_obj.clone(),
+        },
+        RValue::Symbol(_) => {
+            let sym_str = raw_val.trim().trim_start_matches(':');
+            if sym_str.is_empty() {
+                default_obj.clone()
+            } else {
+                Rc::new(RObject::symbol(mrubyedge::yamrb::value::RSym::new(
+                    sym_str.to_string(),
+                )))
+            }
+        }
+        RValue::Bool(_) => match raw_val.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Rc::new(RObject::boolean(true)),
+            "0" | "false" | "no" | "off" | "" => Rc::new(RObject::boolean(false)),
+            _ => default_obj.clone(),
+        },
+        RValue::String(_, _) | RValue::Nil | _ => Rc::new(RObject::string(raw_val.to_string())),
+    }
+}
+
+fn register_args_and_env_api(
+    vm: &mut VM,
+    script_args: &[String],
+    named_args: &std::collections::BTreeMap<String, String>,
+) {
+    // ARGV および $ARGV の登録（後方互換維持）
+    let argv_elements: Vec<Rc<RObject>> = script_args
+        .iter()
+        .map(|s| Rc::new(RObject::string(s.clone())))
+        .collect();
+    let argv_obj = Rc::new(RObject::array(argv_elements));
+    vm.consts.insert("ARGV".to_string(), argv_obj.clone());
+    vm.globals.insert("$ARGV".to_string(), argv_obj);
+
+    // ARGS 定数の登録（キーは Symbol、値は String）
+    let mut args_hash = mrubyedge::yamrb::value::RHash::default();
+    for (k, v) in named_args {
+        let sym_obj = Rc::new(RObject::symbol(mrubyedge::yamrb::value::RSym::new(
+            k.clone(),
+        )));
+        let val_obj = Rc::new(RObject::string(v.clone()));
+        if let Ok(hkey) = sym_obj.as_hash_key() {
+            args_hash.insert(hkey, (sym_obj, val_obj));
+        }
+    }
+    vm.consts
+        .insert("ARGS".to_string(), Rc::new(RObject::hash(args_hash)));
+
+    // ENV 定数の登録（キー・値ともに String。wasm32 では空 Hash {}）
+    let mut env_hash = mrubyedge::yamrb::value::RHash::default();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        for (k_os, v_os) in std::env::vars_os() {
+            let k = k_os.to_string_lossy().into_owned();
+            let v = v_os.to_string_lossy().into_owned();
+            let key_obj = Rc::new(RObject::string(k));
+            let val_obj = Rc::new(RObject::string(v));
+            if let Ok(hkey) = key_obj.as_hash_key() {
+                env_hash.insert(hkey, (key_obj, val_obj));
+            }
+        }
+    }
+    vm.consts
+        .insert("ENV".to_string(), Rc::new(RObject::hash(env_hash)));
+
+    // arg(key, default = nil) の登録
+    let named_rc = Rc::new(named_args.clone());
+    let obj_class = vm.object_class.clone();
+    mrb_define_cmethod(
+        vm,
+        obj_class,
+        "arg",
+        Box::new(move |_vm, args| {
+            if args.is_empty() || args.len() > 2 {
+                return Err(mrubyedge::Error::ArgumentError(
+                    "arg expects 1 or 2 arguments: arg(key, default = nil)".to_string(),
+                ));
+            }
+            let raw_key = match &args[0].value {
+                RValue::Symbol(sym) => sym.name.clone(),
+                RValue::String(s, _) => String::from_utf8_lossy(&s.borrow()).to_string(),
+                _ => {
+                    return Err(mrubyedge::Error::ArgumentError(
+                        "arg key must be a Symbol or String".to_string(),
+                    ));
+                }
+            };
+            let default_obj = args
+                .get(1)
+                .cloned()
+                .unwrap_or_else(|| Rc::new(RObject::nil()));
+
+            let found = named_rc
+                .get(&raw_key)
+                .or_else(|| named_rc.get(raw_key.trim_start_matches(':')));
+
+            match found {
+                Some(raw_val) => Ok(convert_arg_value_for_default(raw_val, &default_obj)),
+                None => Ok(default_obj),
+            }
+        }),
+    );
 }
 
 /// 永続セーブデータ API (`save_set`, `save_get`, `save_del`, `save_has?`, `save_keys`, `save_clear`) を登録する
@@ -8063,6 +8526,7 @@ fn register_engine_api(
     is_hot_reloading: Rc<RefCell<bool>>,
     save_store: Rc<RefCell<save::SaveStore>>,
     surfaces: Rc<RefCell<surface::SurfaceStore>>,
+    check_diagnostics: Rc<RefCell<CheckDiagnostics>>,
     headless: bool,
 ) {
     register_numeric_extensions(vm);
@@ -8551,6 +9015,7 @@ fn register_engine_api(
     let store_for_mset = tilemap_store.clone();
     let names_for_mset = sprite_names.clone();
     let aliases_for_mset = map_aliases.clone();
+    let diag_for_mset = check_diagnostics.clone();
     mrb_define_cmethod(
         vm,
         obj_class.clone(),
@@ -8566,7 +9031,20 @@ fn register_engine_api(
             let val = {
                 let names_ref = names_for_mset.borrow();
                 let aliases_ref = aliases_for_mset.borrow();
-                parse_tile_id_arg(&args[2], &names_ref, &aliases_ref, "mset")?
+                let id = parse_tile_id_arg(&args[2], &names_ref, &aliases_ref, "mset")?;
+                match &args[2].value {
+                    RValue::Symbol(sym) => diag_for_mset.borrow_mut().record_sprite_use(&sym.name),
+                    RValue::String(_, _) => {
+                        if let Ok(s) = String::try_from(args[2].as_ref()) {
+                            let clean = s.trim_start_matches(':');
+                            if names_ref.contains_key(clean) {
+                                diag_for_mset.borrow_mut().record_sprite_use(clean);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                id
             };
             if val < 0 {
                 return Err(mrubyedge::Error::ArgumentError(format!(
@@ -8665,6 +9143,7 @@ fn register_engine_api(
     let store_for_mfind = tilemap_store.clone();
     let names_for_mfind = sprite_names.clone();
     let aliases_for_mfind = map_aliases.clone();
+    let diag_for_mfind = check_diagnostics.clone();
     mrb_define_cmethod(
         vm,
         obj_class.clone(),
@@ -8683,7 +9162,20 @@ fn register_engine_api(
             let target_id = {
                 let names_ref = names_for_mfind.borrow();
                 let aliases_ref = aliases_for_mfind.borrow();
-                parse_tile_id_arg(first, &names_ref, &aliases_ref, "mfind")?
+                let id = parse_tile_id_arg(first, &names_ref, &aliases_ref, "mfind")?;
+                match &first.value {
+                    RValue::Symbol(sym) => diag_for_mfind.borrow_mut().record_sprite_use(&sym.name),
+                    RValue::String(_, _) => {
+                        if let Ok(s) = String::try_from(first.as_ref()) {
+                            let clean = s.trim_start_matches(':');
+                            if names_ref.contains_key(clean) {
+                                diag_for_mfind.borrow_mut().record_sprite_use(clean);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                id
             };
             let name = parse_map_name_arg(args, 1)?;
             let map_rc = store_for_mfind.borrow().resolve_map(name.as_deref())?;
@@ -9334,6 +9826,7 @@ fn register_engine_api(
     // map_objects(filter_type = nil, name = nil) / objects(filter_type = nil, name = nil):
     // 指定マップ（nil でカレントマップ）に配置されたオブジェクト一覧を取得する。
     let store_for_objects = tilemap_store.clone();
+    let diag_for_objects = check_diagnostics.clone();
     let map_objects_fn = Rc::new(move |_vm: &mut VM, args: &[Rc<RObject>]| {
         let filter_opt: Option<String> = args.first().and_then(|arg| {
             if arg.is_nil() {
@@ -9345,6 +9838,9 @@ fn register_engine_api(
                 _ => None,
             }
         });
+        if let Some(ref filter) = filter_opt {
+            diag_for_objects.borrow_mut().record_object_use(filter);
+        }
         let map_name_opt = parse_map_name_arg(args, 1)?;
         let st = store_for_objects.borrow();
         let target_name = match map_name_opt {
@@ -10320,6 +10816,7 @@ fn register_engine_api(
         let surfs_for_headless_print = surfaces.clone();
         let font_for_headless_print = bitmap_font.clone();
         let cfg_for_headless_print = config.clone();
+        let diag_for_headless_print = check_diagnostics.clone();
         mrb_define_cmethod(
             vm,
             obj_class.clone(),
@@ -10349,7 +10846,7 @@ fn register_engine_api(
                         }
                     }
                     drop(atlas);
-                    emit_text_to_pixel_if_active(
+                    let emitted_to_surface = emit_text_to_pixel_if_active(
                         &surfs_for_headless_print,
                         &font_for_headless_print,
                         &text,
@@ -10363,6 +10860,17 @@ fn register_engine_api(
                         outline,
                         shadow,
                     );
+                    if alpha > 0.0 && !emitted_to_surface {
+                        diag_for_headless_print.borrow_mut().check_print_text_overflow(
+                            &font_for_headless_print,
+                            &text,
+                            x,
+                            y,
+                            size,
+                            align,
+                            &state,
+                        );
+                    }
                 }
                 Ok(Rc::new(RObject::nil()))
             }),
@@ -10372,6 +10880,7 @@ fn register_engine_api(
         let palettes_for_headless_blt = palettes.clone();
         let names_for_headless_blt = sprite_names.clone();
         let surfs_for_headless_blt = surfaces.clone();
+        let diag_for_headless_blt = check_diagnostics.clone();
         mrb_define_cmethod(
             vm,
             obj_class.clone(),
@@ -10390,6 +10899,7 @@ fn register_engine_api(
                             let clean = s.trim_start_matches(':');
                             let names_ref = names_for_headless_blt.borrow();
                             if let Some(ids) = names_ref.get(clean).or_else(|| names_ref.get(&format!(":{}", clean))) {
+                                diag_for_headless_blt.borrow_mut().record_sprite_use(clean);
                                 let slot_id = ids.first().copied().unwrap_or(0);
                                 let sx = ((slot_id % 16) * 16) as f32;
                                 let sy = ((slot_id / 16) * 16) as f32;
@@ -10678,6 +11188,7 @@ fn register_engine_api(
         let names_for_headless_spr = sprite_names.clone();
         let palettes_for_headless_spr = palettes.clone();
         let surfs_for_headless_spr = surfaces.clone();
+        let diag_for_headless_spr = check_diagnostics.clone();
         mrb_define_cmethod(
             vm,
             obj_class.clone(),
@@ -10716,6 +11227,7 @@ fn register_engine_api(
                             let clean = s.trim_start_matches(':');
                             let names_ref = names_for_headless_spr.borrow();
                             if let Some(ids) = names_ref.get(clean).or_else(|| names_ref.get(&format!(":{}", clean))) {
+                                diag_for_headless_spr.borrow_mut().record_sprite_use(clean);
                                 let id = ids.first().copied().unwrap_or(0);
                                 let cur_bank_id = *act_spr_for_headless.borrow();
                                 let banks_ref = banks_for_headless_spr.borrow();
@@ -10761,6 +11273,12 @@ fn register_engine_api(
                 }
 
                 let id = if let Some(first) = args.first() {
+                    if let RValue::Symbol(sym) = &first.value {
+                        let clean = sym.name.trim_start_matches(':');
+                        if names_for_headless_spr.borrow().contains_key(clean) {
+                            diag_for_headless_spr.borrow_mut().record_sprite_use(clean);
+                        }
+                    }
                     resolve_sprite_arg(first, &names_for_headless_spr.borrow()).unwrap_or(0)
                 } else {
                     0
@@ -12700,6 +13218,8 @@ pub struct GameRuntime {
     pub sprite_names: Rc<RefCell<HashMap<String, Vec<i32>>>>,
     pub map_aliases: Rc<RefCell<HashMap<char, i32>>>,
     pub script_args: Vec<String>,
+    pub named_args: std::collections::BTreeMap<String, String>,
+    pub check_diagnostics: Rc<RefCell<CheckDiagnostics>>,
     initial_globals: HashMap<String, Rc<RObject>>,
     initial_tail_maps: HashMap<String, Tilemap>,
     headless: bool,
@@ -12748,6 +13268,27 @@ impl GameRuntime {
         base_dir: Option<&std::path::Path>,
         ephemeral_save_unless_env: bool,
     ) -> Result<Self, ScriptError> {
+        let named_args = extract_named_args_from_positional(script_args);
+        Self::new_with_named_args(
+            tail_data,
+            mrb_bytes,
+            headless,
+            script_args,
+            &named_args,
+            base_dir,
+            ephemeral_save_unless_env,
+        )
+    }
+
+    pub fn new_with_named_args(
+        tail_data: &str,
+        mrb_bytes: &[u8],
+        headless: bool,
+        script_args: &[String],
+        named_args: &std::collections::BTreeMap<String, String>,
+        base_dir: Option<&std::path::Path>,
+        ephemeral_save_unless_env: bool,
+    ) -> Result<Self, ScriptError> {
         let (mut sprites_map, mut banks_map, palettes_map, sprite_names_map) =
             parse_tail_resources_full(tail_data, base_dir);
         let mut bgs_map = bg::parse_tail_bgs(tail_data, base_dir);
@@ -12764,14 +13305,7 @@ impl GameRuntime {
             rite::load(mrb_bytes).map_err(|e| format!("Failed to load RITE(.mrb): {:?}", e))?;
         let mut vm = VM::open(&mut rite);
 
-        // ARGV および $ARGV の登録
-        let argv_elements: Vec<Rc<RObject>> = script_args
-            .iter()
-            .map(|s| Rc::new(RObject::string(s.clone())))
-            .collect();
-        let argv_obj = Rc::new(RObject::array(argv_elements));
-        vm.consts.insert("ARGV".to_string(), argv_obj.clone());
-        vm.globals.insert("$ARGV".to_string(), argv_obj);
+        register_args_and_env_api(&mut vm, script_args, named_args);
 
         if !headless {
             for sprite in sprites_map.values_mut() {
@@ -12815,6 +13349,7 @@ impl GameRuntime {
         let map_aliases = Rc::new(RefCell::new(map_aliases_map));
         let next_scene = Rc::new(RefCell::new(None));
         let is_hot_reloading = Rc::new(RefCell::new(false));
+        let check_diagnostics = Rc::new(RefCell::new(CheckDiagnostics::default()));
 
         register_engine_api(
             &mut vm,
@@ -12838,6 +13373,7 @@ impl GameRuntime {
             is_hot_reloading.clone(),
             save_store.clone(),
             surfaces.clone(),
+            check_diagnostics.clone(),
             headless,
         );
         register_sound_api(&mut vm, sound_bank.clone());
@@ -12907,6 +13443,8 @@ impl GameRuntime {
             sprite_names,
             map_aliases,
             script_args: script_args.to_vec(),
+            named_args: named_args.clone(),
+            check_diagnostics,
             initial_globals,
             initial_tail_maps,
             headless,
@@ -12929,11 +13467,12 @@ impl GameRuntime {
 
     /// ランタイムを初期状態から再生成してリスタートする（トップレベルを再実行し、グローバル変数も初期化）
     pub fn restart(&mut self, tail_data: &str, mrb_bytes: &[u8]) -> Result<(), ScriptError> {
-        let new_rt = Self::new_with_options(
+        let new_rt = Self::new_with_named_args(
             tail_data,
             mrb_bytes,
             self.headless,
             &self.script_args,
+            &self.named_args,
             self.base_dir.as_deref(),
             self.ephemeral_save_unless_env,
         )?;
@@ -12974,15 +13513,7 @@ impl GameRuntime {
             .map_err(|e| format!("Failed to load RITE(.mrb) on reload: {:?}", e))?;
         let mut new_vm = VM::open(&mut new_rite);
 
-        // ARGV および $ARGV の再登録
-        let argv_elements: Vec<Rc<RObject>> = self
-            .script_args
-            .iter()
-            .map(|s| Rc::new(RObject::string(s.clone())))
-            .collect();
-        let argv_obj = Rc::new(RObject::array(argv_elements));
-        new_vm.consts.insert("ARGV".to_string(), argv_obj.clone());
-        new_vm.globals.insert("$ARGV".to_string(), argv_obj);
+        register_args_and_env_api(&mut new_vm, &self.script_args, &self.named_args);
 
         // リロード前に再生中だった BGM を記録（トップレベルの `music(...)` 呼び出しで再スタートさせないため）
         let (prev_music_key, prev_music_spec, prev_pending_len) = {
@@ -13028,6 +13559,7 @@ impl GameRuntime {
             self.is_hot_reloading.clone(),
             self.save_store.clone(),
             self.surfaces.clone(),
+            self.check_diagnostics.clone(),
             self.headless,
         );
         register_sound_api(&mut new_vm, self.sound_bank.clone());
@@ -13181,6 +13713,7 @@ impl GameRuntime {
             self.is_hot_reloading.clone(),
             self.save_store.clone(),
             self.surfaces.clone(),
+            self.check_diagnostics.clone(),
             self.headless,
         );
         register_save_api(&mut new_vm, self.save_store.clone());
@@ -14008,6 +14541,7 @@ pub fn save_gif_from_recorder(
 async fn run_native_with_hot_reload(
     script_path: std::path::PathBuf,
     script_args: Vec<String>,
+    named_args: std::collections::BTreeMap<String, String>,
     initial_source: String,
     initial_tail: String,
     initial_mrb: Vec<u8>,
@@ -14028,11 +14562,12 @@ async fn run_native_with_hot_reload(
 
     if current_error.is_none() {
         let initial_config = parse_config_from_source(&initial_source);
-        match GameRuntime::new_with_options(
+        match GameRuntime::new_with_named_args(
             &initial_tail,
             &initial_mrb,
             false,
             &script_args,
+            &named_args,
             script_path.parent(),
             ephemeral_save_unless_env,
         ) {
@@ -14091,7 +14626,7 @@ async fn run_native_with_hot_reload(
             match cli::compile_ruby_script_file(&script_path) {
                 Ok((new_source, new_tail, new_mrb)) => {
                     let new_parsed_config = parse_config_from_source(&new_source);
-                    match GameRuntime::new_with_options(&new_tail, &new_mrb, false, &script_args, script_path.parent(), ephemeral_save_unless_env) {
+                    match GameRuntime::new_with_named_args(&new_tail, &new_mrb, false, &script_args, &named_args, script_path.parent(), ephemeral_save_unless_env) {
                         Ok(mut new_rt) => {
                             if new_parsed_config != AppConfig::default() {
                                 let mut cfg = new_rt.config.borrow_mut();
@@ -14182,7 +14717,7 @@ async fn run_native_with_hot_reload(
                                 }
                                 Err(_e) => {
                                     // hot_reload に失敗した場合はインスタンス再生成での復帰を試みる
-                                    match GameRuntime::new_with_options(&new_tail, &new_mrb, false, &script_args, script_path.parent(), ephemeral_save_unless_env) {
+                                    match GameRuntime::new_with_named_args(&new_tail, &new_mrb, false, &script_args, &named_args, script_path.parent(), ephemeral_save_unless_env) {
                                         Ok(mut new_rt) => {
                                             if new_parsed_config != AppConfig::default() {
                                                 let mut cfg = new_rt.config.borrow_mut();
@@ -14225,7 +14760,7 @@ async fn run_native_with_hot_reload(
                             }
                         } else {
                             // ランタイムが未初期化だった場合（初回エラー等）は新規生成
-                            match GameRuntime::new_with_options(&new_tail, &new_mrb, false, &script_args, script_path.parent(), ephemeral_save_unless_env) {
+                            match GameRuntime::new_with_named_args(&new_tail, &new_mrb, false, &script_args, &named_args, script_path.parent(), ephemeral_save_unless_env) {
                                 Ok(mut new_rt) => {
                                     if new_parsed_config != AppConfig::default() {
                                         let mut cfg = new_rt.config.borrow_mut();
@@ -14632,83 +15167,14 @@ pub fn verify_ruby_script_headless(full_source: &str, frames: u32) -> Result<(),
     verify_ruby_script_headless_ex(full_source, frames, true)
 }
 
-/// ガチャキー（擬似ボタン連打）の有効・無効を指定可能なヘッドレス検証。
 #[cfg(not(target_arch = "wasm32"))]
-pub fn verify_ruby_script_headless_ex(
+fn run_headless_check_loop(
     full_source: &str,
+    runtime: &mut GameRuntime,
     frames: u32,
     gacha: bool,
-) -> Result<(), String> {
-    let (tail_data, mrb_bytes) =
-        cli::compile_ruby_script_str_with_filename(full_source, Some("game.rb"))?;
-
-    let run_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
-        let mut runtime = GameRuntime::new(&tail_data, &mrb_bytes, true).map_err(|e| e.full_message)?;
-        verify_sound_definitions_and_calls(full_source, &tail_data, &runtime)?;
-        let mut fuzzer = InputFuzzer::new(0xdeadbeef);
-        for frame in 1..=frames {
-            let input_desc = if gacha {
-                let btns = fuzzer.next_frame();
-                let desc = format!(
-                    "[{}]",
-                    btns.iter()
-                        .map(|b| b.as_name())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                );
-                runtime.input_state.borrow_mut().set_frame_buttons(btns);
-                desc
-            } else {
-                "[]".to_string()
-            };
-
-            runtime
-                .call_update_result()
-                .map_err(|e| {
-                    if gacha {
-                        format!(
-                            "Runtime error at frame {} in `update` (inputs: {}): {}",
-                            frame, input_desc, e.full_message
-                        )
-                    } else {
-                        format!("Runtime error at frame {} in `update`: {}", frame, e.full_message)
-                    }
-                })?;
-            runtime
-                .call_draw_result()
-                .map_err(|e| format!("Runtime error at frame {} in `draw`: {}", frame, e.full_message))?;
-        }
-        Ok(())
-    }));
-
-    match run_res {
-        Ok(inner_res) => inner_res,
-        Err(payload) => {
-            let msg = if let Some(s) = payload.downcast_ref::<&str>() {
-                s.to_string()
-            } else if let Some(s) = payload.downcast_ref::<String>() {
-                s.clone()
-            } else {
-                "Internal VM panic occurred during verification".to_string()
-            };
-            Err(format!("Runtime panic in mrubyedge VM: {}", msg))
-        }
-    }
-}
-
-/// 指定ファイルから外部リソース等を含めて読み込み、構文エラーや実行時例外が発生しないかを検証する。
-#[cfg(not(target_arch = "wasm32"))]
-pub fn verify_ruby_script_file_headless(
-    path: &Path,
-    frames: u32,
-    gacha: bool,
-) -> Result<(), String> {
-    if !path.exists() {
-        return Err(format!("Target script '{}' not found.", path.display()));
-    }
-    let (source, tail_data, mrb_bytes) = cli::compile_ruby_script_file(path)?;
-    let mut runtime = GameRuntime::new(&tail_data, &mrb_bytes, true).map_err(|e| e.full_message)?;
-    verify_sound_definitions_and_calls(&source, &tail_data, &runtime)?;
+) -> Result<Vec<String>, String> {
+    runtime.check_diagnostics.borrow_mut().enabled = true;
     let mut fuzzer = InputFuzzer::new(0xdeadbeef);
     for frame in 1..=frames {
         let input_desc = if gacha {
@@ -14726,23 +15192,131 @@ pub fn verify_ruby_script_file_headless(
             "[]".to_string()
         };
 
-        runtime
-            .call_update_result()
-            .map_err(|e| {
-                if gacha {
-                    format!(
-                        "Runtime error at frame {} in `update` (inputs: {}): {}",
-                        frame, input_desc, e.full_message
-                    )
-                } else {
-                    format!("Runtime error at frame {} in `update`: {}", frame, e.full_message)
-                }
-            })?;
+        runtime.call_update_result().map_err(|e| {
+            if gacha {
+                format!(
+                    "Runtime error at frame {} in `update` (inputs: {}): {}",
+                    frame, input_desc, e.full_message
+                )
+            } else {
+                format!(
+                    "Runtime error at frame {} in `update`: {}",
+                    frame, e.full_message
+                )
+            }
+        })?;
         runtime
             .call_draw_result()
             .map_err(|e| format!("Runtime error at frame {} in `draw`: {}", frame, e.full_message))?;
     }
-    Ok(())
+
+    let mut warnings = runtime.check_diagnostics.borrow().warnings.clone();
+    warnings.extend(collect_unused_resource_warnings(full_source, runtime));
+    Ok(warnings)
+}
+
+/// ガチャキー（擬似ボタン連打）の有効・無効を指定可能なヘッドレス検証（警告リスト付き）。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn verify_ruby_script_headless_with_warnings(
+    full_source: &str,
+    frames: u32,
+    gacha: bool,
+) -> Result<Vec<String>, String> {
+    let (tail_data, mrb_bytes) =
+        cli::compile_ruby_script_str_with_filename(full_source, Some("game.rb"))?;
+
+    let run_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        || -> Result<Vec<String>, String> {
+            let mut runtime =
+                GameRuntime::new(&tail_data, &mrb_bytes, true).map_err(|e| e.full_message)?;
+            verify_sound_definitions_and_calls(full_source, &tail_data, &runtime)?;
+            run_headless_check_loop(full_source, &mut runtime, frames, gacha)
+        },
+    ));
+
+    match run_res {
+        Ok(inner_res) => inner_res,
+        Err(payload) => {
+            let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                s.to_string()
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "Internal VM panic occurred during verification".to_string()
+            };
+            Err(format!("Runtime panic in mrubyedge VM: {}", msg))
+        }
+    }
+}
+
+/// ガチャキー（擬似ボタン連打）の有効・無効を指定可能なヘッドレス検証。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn verify_ruby_script_headless_ex(
+    full_source: &str,
+    frames: u32,
+    gacha: bool,
+) -> Result<(), String> {
+    verify_ruby_script_headless_with_warnings(full_source, frames, gacha).map(|_| ())
+}
+
+/// 指定ファイルから外部リソース等を含めて読み込み、構文エラーや実行時例外が発生しないかを検証する。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn verify_ruby_script_file_headless(
+    path: &Path,
+    frames: u32,
+    gacha: bool,
+) -> Result<(), String> {
+    verify_ruby_script_file_headless_with_args(
+        path,
+        frames,
+        gacha,
+        &[],
+        &std::collections::BTreeMap::new(),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn verify_ruby_script_file_headless_with_args(
+    path: &Path,
+    frames: u32,
+    gacha: bool,
+    script_args: &[String],
+    named_args: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    verify_ruby_script_file_headless_with_args_and_warnings(
+        path,
+        frames,
+        gacha,
+        script_args,
+        named_args,
+    )
+    .map(|_| ())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn verify_ruby_script_file_headless_with_args_and_warnings(
+    path: &Path,
+    frames: u32,
+    gacha: bool,
+    script_args: &[String],
+    named_args: &std::collections::BTreeMap<String, String>,
+) -> Result<Vec<String>, String> {
+    if !path.exists() {
+        return Err(format!("Target script '{}' not found.", path.display()));
+    }
+    let (source, tail_data, mrb_bytes) = cli::compile_ruby_script_file(path)?;
+    let mut runtime = GameRuntime::new_with_named_args(
+        &tail_data,
+        &mrb_bytes,
+        true,
+        script_args,
+        named_args,
+        path.parent(),
+        false,
+    )
+    .map_err(|e| e.full_message)?;
+    verify_sound_definitions_and_calls(&source, &tail_data, &runtime)?;
+    run_headless_check_loop(&source, &mut runtime, frames, gacha)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -14846,11 +15420,31 @@ fn main() {
         }
         cli::CliAction::Check {
             script_path,
+            script_args,
+            named_args,
             frames,
             gacha,
+            strict,
         } => {
-            match verify_ruby_script_file_headless(&script_path, frames, gacha) {
-                Ok(()) => {
+            match verify_ruby_script_file_headless_with_args_and_warnings(
+                &script_path,
+                frames,
+                gacha,
+                &script_args,
+                &named_args,
+            ) {
+                Ok(warnings) => {
+                    for w in &warnings {
+                        eprintln!("{}", w);
+                    }
+                    if strict && !warnings.is_empty() {
+                        eprintln!(
+                            "✗ [uk check] Strict mode failed for '{}': {} warning(s) found.",
+                            script_path.display(),
+                            warnings.len()
+                        );
+                        std::process::exit(1);
+                    }
                     let mode_str = if gacha { " (gacha-key mash mode)" } else { "" };
                     println!(
                         "✓ [uk check] '{}': Syntax and {} frame(s) headless execution verified successfully{}.",
@@ -15023,6 +15617,7 @@ fn main() {
         cli::CliAction::RunWithEdit {
             script_path,
             script_args,
+            named_args,
             editor_kind,
         } => {
             let _editor_children = cli::spawn_editor_processes(editor_kind, &script_path);
@@ -15050,6 +15645,7 @@ fn main() {
                 run_native_with_hot_reload(
                     script_path,
                     script_args,
+                    named_args,
                     initial_source,
                     tail_data,
                     mrb_bytes,
@@ -15065,6 +15661,7 @@ fn main() {
         cli::CliAction::Run {
             script_path,
             script_args,
+            named_args,
             screenshot_output,
             screenshot_gif,
             screenshot_frames,
@@ -15095,6 +15692,7 @@ fn main() {
                 run_native_with_hot_reload(
                     script_path,
                     script_args,
+                    named_args,
                     initial_source,
                     tail_data,
                     mrb_bytes,

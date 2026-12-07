@@ -246,7 +246,7 @@ impl BitmapFont {
             || (0x1F3FB..=0x1F3FF).contains(&code)
     }
 
-    fn aligned_line_x(x: f32, line_w: i32, align: TextAlign) -> f32 {
+    pub fn aligned_line_x(x: f32, line_w: i32, align: TextAlign) -> f32 {
         match align {
             TextAlign::Left => x.floor(),
             TextAlign::Center => (x - (line_w as f32) * 0.5).floor(),

@@ -208,12 +208,34 @@ end
 > [!NOTE]
 > 将来 4 ボタンに拡張する際はアクションボタンとして整数 `3`, `4` を追加予定です。現時点では `1`, `2` 以外の整数（`0` や `3` 以上）を渡すと `ArgumentError` が発生します。
 
-### 2.4 システム & リスタートAPI
+### 2.4 システム・実行時引数・リスタートAPI
 
-| メソッド | 引数とデフォルト値 | 戻り値 | 説明 |
+| メソッド / 定数 | 引数とデフォルト値 | 戻り値 / 型 | 説明 |
 | :--- | :--- | :--- | :--- |
 | **`fps`** | `()` | `Integer` | 現在のフレームレート（FPS）を返します。 |
-| **`restart`** / **`reset`** | `()` | `nil` | ゲームを先頭からリスタートし、シーン状態、グローバル変数やタイルマップ、再生音を初期状態に初期化します。 |
+| **`restart`** / **`reset`** | `()` | `nil` | ゲームを先頭からリスタートし、シーン状態、グローバル変数やタイルマップ、再生音を初期状態に初期化します（起動時引数は維持されます）。 |
+| **`arg`** | `(key, default = nil)` | `default` の型に応じた値 | CLI の `-a key=val` / `--arg key=val`（`=val` 省略時は `"1"`）または `<script.rb>` 直後の `key=val` 引数を取得します。`key` は `:stage` / `"stage"` のどちらでも指定でき、未指定時は `default` をそのまま返します。 |
+| **`ARGS`** | 定数 | `Hash` (`Symbol => String`) | パース済み実行時引数の Hash 定数です（例: `{ stage: "4", god: "1" }`）。 |
+| **`ENV`** | 定数 | `Hash` (`String => String`) | OS 環境変数を格納した Hash 定数です（WebAssembly / `wasm32` 環境では空 Hash `{}`）。 |
+| **`ARGV`** / **`$ARGV`** | 定数 / グローバル変数 | `Array<String>` | `<script.rb>` より後ろに渡された位置引数の文字列配列です。 |
+
+#### `arg(key, default = nil)` の自動型変換ルール
+引数が指定されている場合、`default` の型に合わせて自動的に変換して返します（ホットリロードや `restart` 時も引数は維持されます）。
+* `Integer`（例: `arg(:stage, 1)`）→ 整数へ変換（不正数値時は `default` を返す）
+* `Float`（例: `arg(:speed, 1.5)`）→ 浮動小数点数へ変換（不正数値時は `default` を返す）
+* `Symbol`（例: `arg(:scene, :title)`）→ 先頭 `:` を除いて `Symbol` 化（`scene=boss` → `:boss`）
+* `true` / `false`（例: `arg(:god, false)`）→ `"1"`, `"true"`, `"yes"`, `"on"` は `true`、`"0"`, `"false"`, `"no"`, `"off"`, `""` は `false`（それ以外は `default`）
+* `String` または `default == nil`（例: `arg(:name, "P1")`, `arg(:mode)`）→ `String`（未指定時は `default` または `nil`）
+
+```ruby
+# CLI 例:
+#   uk run game.rb --arg stage=4 --arg god
+#   uk run game.rb stage=4 scene=boss -s -f 60
+#   uk check game.rb stage=4 -a god
+$start_stage = arg(:stage, 1)       # => 4 (Integer)
+$god_mode    = arg(:god, false)     # => true (Boolean)
+$init_scene  = arg(:scene, :title)  # => :boss (Symbol)
+```
 
 ### 2.5 ホットリロードとリスタート
 
@@ -595,7 +617,9 @@ WWWWWW
     * `vol:` 音量（`0.0..=1.0`）、`slide:` 周波数変化量 (Hz)
   * **MML 風記法**: `wave=pulse speed=2 c3 e3 g3 c4:fade` 等も引き続き利用可能です。
 * **`@MUSIC <id_or_symbol>`**: 整数 ID（`@MUSIC 0`）またはシンボル名（`@MUSIC :boss_theme`）でマルチトラック BGM（`ch0`..`ch3`）や SFX パターン行を定義できます。
-* `uk check` 実行時は、`@SFX` / `@MUSIC` の構文エラーおよびコード内の未定義シンボル・ID 呼び出し（`sfx(:typo)` 等）が静的に検証されます。
+* `uk check` 実行時は、`@SFX` / `@MUSIC` の構文エラーおよびコード内の未定義シンボル・ID 呼び出し（`sfx(:typo)` 等）が静的に検証されるほか、以下の診断警告（`[WARNING]`）が標準エラーに出力されます（`--strict` 指定時は警告が 1 件でもあれば終了コード `1` で失敗扱いになります）。
+  * **テキストはみ出し検知**: `camera(0, 0)` 時（HUD 等）や `clip` 指定時の `print_text` が画面領域または `clip` 矩形からはみ出した場合、文字列・座標・超過 px 数を警告します（重複警告は抑制）。
+  * **未使用リソース検知**: `@SPRITE :name`（名前付きスプライト）や `@OBJECTS` 内のオブジェクト種別が、`@MAP` エイリアス・スクリプト内のシンボル参照・実行時描画／参照のどれからも使われていない場合に警告します。
 * **アセット確認・ホットリロード付きライブプレビュー CLI（`uk preview [spr|sfx|map] [script.rb]` / `uk spr` / `uk sfx` / `uk map`）**:
   * **モード切り替え規則**:
     * **非対話モード（ウィンドウを開かず即終了）**: `-s` / `-o` / `--output`（パス指定あり・省略とも）、`--wav`（パス指定あり・省略とも）、`--check-only`（`--check`）、または `uk sfx` の `--no-play`（`--headless` / `--silent`）を指定した場合（`uk preview foo.rb -s` のように `<kind>` を省略した場合は `spr` 扱いになります）。

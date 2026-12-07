@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -86,6 +87,7 @@ pub enum CliAction {
     Run {
         script_path: PathBuf,
         script_args: Vec<String>,
+        named_args: BTreeMap<String, String>,
         screenshot_output: Option<OutputTarget>,
         screenshot_gif: bool,
         screenshot_frames: u32,
@@ -96,6 +98,7 @@ pub enum CliAction {
     RunWithEdit {
         script_path: PathBuf,
         script_args: Vec<String>,
+        named_args: BTreeMap<String, String>,
         editor_kind: EditorKind,
     },
     /// 単一バイナリ（末尾にバンドル埋め込み済み）の直接起動、または埋め込みデモ起動
@@ -135,11 +138,14 @@ pub enum CliAction {
         rotate: bool,
         print_only: bool,
     },
-    /// `uk check [script.rb] [--frames <N>] [--gacha]` (ヘッドレス構文・実行検証)
+    /// `uk check [script.rb] [--frames <N>] [--gacha] [--strict] [-a key=val]` (ヘッドレス構文・実行検証)
     Check {
         script_path: PathBuf,
+        script_args: Vec<String>,
+        named_args: BTreeMap<String, String>,
         frames: u32,
         gacha: bool,
+        strict: bool,
     },
     /// `uk preview spr [script.rb] [target] [-s [out.png]] [--scale N] [--check-only] [-q|--quiet]` / `uk spr ...`
     PreviewSpr {
@@ -221,7 +227,8 @@ USAGE:
         --api-key <key>                 LLM API key (or set GEMINI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY)
     uk init [dir] [options]             Initialize Usakame project in current or specified directory
     uk generate <prompt> [-o <file>]    Generate or overwrite script from prompt via LLM API
-    uk run [script.rb] [options]        Run script natively with live hot-reload (default: game.rb)
+    uk run [script.rb] [options] [k=v]  Run script natively with live hot-reload (default: game.rb)
+        -a, --arg <key[=val]>           Pass runtime argument for arg() / ARGS (val defaults to \"1\")
         -e, --edit[=spr|map|all]        Launch editor(s) alongside the running game
         -s, --screenshot [out.png|.gif] Auto-save screenshot (PNG) or GIF and exit (auto-numbered if omitted)
         --gif [out.gif]                 Auto-save GIF animation and exit (default: 180 frames = 3s)
@@ -251,9 +258,11 @@ USAGE:
         -q, --quiet                     Suppress normal summary output (errors/warnings only)
     uk examples [dest_dir]              Extract bundled example scripts (default: ./examples)
     uk update-docs [dir]                Update AGENTS.md and docs/ in current or specified directory
-    uk check [script.rb] [options]      Headless syntax and runtime verification (default: game.rb)
+    uk check [script.rb] [options] [k=v] Headless syntax and runtime verification (default: game.rb)
+        -a, --arg <key[=val]>           Pass runtime argument for arg() / ARGS (val defaults to \"1\")
         -f, --frames <N>                Simulated frame count to verify (default: 60)
         -g, --gacha, --mash             Enable random button mashing (d-pad & action keys)
+        --strict                        Treat [WARNING] diagnostics as failure (exit 1)
     uk build [script.rb] [-o <output>]  Build a standalone single binary from script
     uk browser [script.rb] [-p <port>]  Run script in the browser with live hot-reload
     uk pack [script.rb] [-o <output>]   Pack external resources into single standalone script
@@ -321,6 +330,7 @@ where
             return Ok(CliAction::Run {
                 script_path: default_script,
                 script_args: Vec::new(),
+                named_args: BTreeMap::new(),
                 screenshot_output: None,
                 screenshot_gif: false,
                 screenshot_frames: 10,
@@ -747,6 +757,7 @@ fn parse_edit_args(args: &[String], default_kind: EditorKind) -> Result<CliActio
 fn parse_run_with_edit_args(args: &[String]) -> Result<CliAction, String> {
     let mut script_path: Option<PathBuf> = None;
     let mut script_args = Vec::new();
+    let mut named_args = BTreeMap::new();
     let mut editor_kind = EditorKind::All;
     let mut kind_specified = false;
 
@@ -765,9 +776,25 @@ fn parse_run_with_edit_args(args: &[String]) -> Result<CliAction, String> {
                 editor_kind = EditorKind::All;
                 kind_specified = true;
             }
+            "--arg" => {
+                i += 1;
+                let spec = args
+                    .get(i)
+                    .ok_or_else(|| "Missing argument for --arg".to_string())?;
+                let (k, v) = crate::parse_cli_kv_flag(spec)?;
+                named_args.insert(k, v);
+            }
+            arg if arg.starts_with("--arg=") => {
+                let spec = &arg["--arg=".len()..];
+                let (k, v) = crate::parse_cli_kv_flag(spec)?;
+                named_args.insert(k, v);
+            }
             "--" => {
                 i += 1;
                 while i < args.len() {
+                    if let Some((k, v)) = crate::try_parse_positional_kv(&args[i]) {
+                        named_args.insert(k, v);
+                    }
                     script_args.push(args[i].clone());
                     i += 1;
                 }
@@ -784,9 +811,21 @@ fn parse_run_with_edit_args(args: &[String]) -> Result<CliAction, String> {
                     editor_kind = parsed_kind;
                     kind_specified = true;
                 } else if script_path.is_none() {
-                    script_path = Some(PathBuf::from(arg));
+                    if !has_source_or_resource_extension(arg)
+                        && !Path::new(arg).exists()
+                        && let Some((k, v)) = crate::try_parse_positional_kv(arg)
+                    {
+                        script_path = Some(PathBuf::from("game.rb"));
+                        script_args.push(arg.to_string());
+                        named_args.insert(k, v);
+                    } else {
+                        script_path = Some(PathBuf::from(arg));
+                    }
                 } else {
                     script_args.push(arg.to_string());
+                    if let Some((k, v)) = crate::try_parse_positional_kv(arg) {
+                        named_args.insert(k, v);
+                    }
                 }
             }
         }
@@ -796,6 +835,7 @@ fn parse_run_with_edit_args(args: &[String]) -> Result<CliAction, String> {
     Ok(CliAction::RunWithEdit {
         script_path: script_path.unwrap_or_else(|| PathBuf::from("game.rb")),
         script_args,
+        named_args,
         editor_kind,
     })
 }
@@ -829,6 +869,17 @@ fn should_treat_output_arg_as_omitted(
         return true;
     }
     if has_source_or_resource_extension(trimmed) {
+        return true;
+    }
+    let lower_trimmed = trimmed.to_ascii_lowercase();
+    let has_media_ext = lower_trimmed.ends_with(".png")
+        || lower_trimmed.ends_with(".gif")
+        || lower_trimmed.ends_with(".wav");
+    if !has_media_ext
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && crate::try_parse_positional_kv(trimmed).is_some()
+    {
         return true;
     }
     if is_preview_target_context {
@@ -869,6 +920,7 @@ fn should_treat_output_arg_as_omitted(
 fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
     let mut script_path: Option<PathBuf> = None;
     let mut script_args = Vec::new();
+    let mut named_args = BTreeMap::new();
     let mut screenshot_output: Option<OutputTarget> = None;
     let mut screenshot_gif: bool = false;
     let mut frames_opt: Option<u32> = None;
@@ -879,6 +931,19 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "-a" | "--arg" => {
+                i += 1;
+                let spec = args
+                    .get(i)
+                    .ok_or_else(|| "Missing argument for -a / --arg".to_string())?;
+                let (k, v) = crate::parse_cli_kv_flag(spec)?;
+                named_args.insert(k, v);
+            }
+            arg if arg.starts_with("--arg=") || arg.starts_with("-a=") => {
+                let (_, spec) = arg.split_once('=').unwrap();
+                let (k, v) = crate::parse_cli_kv_flag(spec)?;
+                named_args.insert(k, v);
+            }
             "--edit" | "-e" => {
                 with_edit = Some(EditorKind::All);
             }
@@ -951,6 +1016,9 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
             "--" => {
                 i += 1;
                 while i < args.len() {
+                    if let Some((k, v)) = crate::try_parse_positional_kv(&args[i]) {
+                        named_args.insert(k, v);
+                    }
                     script_args.push(args[i].clone());
                     i += 1;
                 }
@@ -961,9 +1029,21 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
             }
             arg => {
                 if script_path.is_none() {
-                    script_path = Some(PathBuf::from(arg));
+                    if !has_source_or_resource_extension(arg)
+                        && !Path::new(arg).exists()
+                        && let Some((k, v)) = crate::try_parse_positional_kv(arg)
+                    {
+                        script_path = Some(PathBuf::from("game.rb"));
+                        script_args.push(arg.to_string());
+                        named_args.insert(k, v);
+                    } else {
+                        script_path = Some(PathBuf::from(arg));
+                    }
                 } else {
                     script_args.push(arg.to_string());
+                    if let Some((k, v)) = crate::try_parse_positional_kv(arg) {
+                        named_args.insert(k, v);
+                    }
                 }
             }
         }
@@ -975,6 +1055,7 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
         return Ok(CliAction::RunWithEdit {
             script_path,
             script_args,
+            named_args,
             editor_kind,
         });
     }
@@ -984,6 +1065,7 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
     Ok(CliAction::Run {
         script_path,
         script_args,
+        named_args,
         screenshot_output,
         screenshot_gif,
         screenshot_frames,
@@ -994,12 +1076,28 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
 
 fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
     let mut script_path: Option<PathBuf> = None;
+    let mut script_args = Vec::new();
+    let mut named_args = BTreeMap::new();
     let mut frames: u32 = 60;
     let mut gacha: bool = false;
+    let mut strict: bool = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "-a" | "--arg" => {
+                i += 1;
+                let spec = args
+                    .get(i)
+                    .ok_or_else(|| "Missing argument for -a / --arg".to_string())?;
+                let (k, v) = crate::parse_cli_kv_flag(spec)?;
+                named_args.insert(k, v);
+            }
+            arg if arg.starts_with("--arg=") || arg.starts_with("-a=") => {
+                let (_, spec) = arg.split_once('=').unwrap();
+                let (k, v) = crate::parse_cli_kv_flag(spec)?;
+                named_args.insert(k, v);
+            }
             "-f" | "--frames" => {
                 i += 1;
                 let f = args
@@ -1012,12 +1110,38 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
             "-g" | "--gacha" | "--mash" | "--fuzz" => {
                 gacha = true;
             }
+            "--strict" => {
+                strict = true;
+            }
+            "--" => {
+                i += 1;
+                while i < args.len() {
+                    if let Some((k, v)) = crate::try_parse_positional_kv(&args[i]) {
+                        named_args.insert(k, v);
+                    }
+                    script_args.push(args[i].clone());
+                    i += 1;
+                }
+                break;
+            }
             arg if arg.starts_with('-') => {
                 return Err(format!("Unknown option for `uk check`: {}", arg));
             }
             arg => {
                 if script_path.is_none() {
-                    script_path = Some(PathBuf::from(arg));
+                    if !has_source_or_resource_extension(arg)
+                        && !Path::new(arg).exists()
+                        && let Some((k, v)) = crate::try_parse_positional_kv(arg)
+                    {
+                        script_path = Some(PathBuf::from("game.rb"));
+                        script_args.push(arg.to_string());
+                        named_args.insert(k, v);
+                    } else {
+                        script_path = Some(PathBuf::from(arg));
+                    }
+                } else if let Some((k, v)) = crate::try_parse_positional_kv(arg) {
+                    script_args.push(arg.to_string());
+                    named_args.insert(k, v);
                 } else {
                     return Err(format!("Unexpected extra argument for `uk check`: {}", arg));
                 }
@@ -1028,8 +1152,11 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
 
     Ok(CliAction::Check {
         script_path: script_path.unwrap_or_else(|| PathBuf::from("game.rb")),
+        script_args,
+        named_args,
         frames,
         gacha,
+        strict,
     })
 }
 
@@ -2280,6 +2407,10 @@ Usakame のスクリプト実行環境は軽量 Ruby VM **mrubyedge** です。�
   uk check game.rb
   # ガチャキーモード（方向キー・パッドボタンの擬似連打テスト）
   uk check game.rb -g --frames 120
+  # 実行時引数（--arg / key=val）で後半ステージやボス戦へ直行して検証
+  uk check game.rb stage=4 --arg god -g
+  # レイアウトはみ出し・未使用リソース等の [WARNING] を失敗扱いにする厳格モード
+  uk check game.rb --strict
   ```
   コードを生成・編集した直後は、まずこのコマンドを実行してクラッシュしないことを確認してください。
 * **ゲームの起動（ホットリロード対応）**:
