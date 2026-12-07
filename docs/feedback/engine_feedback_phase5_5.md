@@ -21,8 +21,9 @@ Phase 5（[`engine_feedback_phase5.md`](engine_feedback_phase5.md)）までの�
 - **改善要望**: `uk run game.rb --arg stage=4` のようにスクリプト側から参照可能な実行時引数／環境変数を渡せると、コードを汚さずに全ステージ・全ボス・特殊状態を順番に起動してバランス調整やスクリーンショット検証を回せる。
 - **対応内容**: `uk run` および `uk check`（`uk run-with-edit` 含む）に `-a key=val` / `--arg key=val`（`=val` 省略時は `"1"`）および `<script.rb>` 直後の `key=val` 位置引数取り込み（既存の `ARGV` / `$ARGV` 後方互換維持、`-s stage=4` 等の自動連番出力との併用、ホットリロード／`restart` 時の引数保持）を追加した。Ruby 側には `default` の型（`Integer` / `Float` / `Symbol` / `Boolean` / `String` / `nil`）に合わせて自動変換する `arg(key, default = nil)`、パース済み引数定数 `ARGS`（`Symbol => String`）、OS 環境変数定数 `ENV`（`String => String`、`wasm32` では空 Hash `{}`）を実装し、テストおよび仕様書を更新した（`src/cli.rs`, `src/main.rs`, `src/tests.rs`, `docs/api.md`, `AGENTS.md`）。
 
-### ④ プレイ統計・メトリクス集計とバランス診断
+### ④ プレイ統計・メトリクス集計とバランス診断 【対応済み（Step 5）】
 - **改善要望**: ヘッドレス実行やボットプレイ時に「1ステージあたりの所要フレーム数・被弾回数・リトライ回数」「画面上に敵やギミックが存在しない空白時間（Idle率）」「パズル面における最短手数ソルバー検証フック」等を標準出力へダンプできると、「3面だけ難しすぎる」「ボスのHPが低すぎて10秒で終わる」といった偏りをデータから機械的に補正できる。
+- **対応内容**: `uk check --stats`（`--gacha` / `--inputs` / `--arg` と併用可）を追加し、`StatsCollector` と `SoundBank::total_sfx_triggers` によりシーン／ステージ別の滞在フレーム数、`trace_event` 発生回数（`hit`, `dead`, `retry`, `clear` 等）、フレームあたりの `spr` 描画数・SFX 発火数・Idle 率を標準出力へサマリ出力するようにした。あわせて、`uk check` 時にスクリプト側の検証フック（`def uk_verify` / `def check_balance`）を自動実行し、例外送出または `false` 返却時に失敗させる仕組みを実装した（`src/cli.rs`, `src/sound.rs`, `src/main.rs`, `src/tests.rs`, `docs/api.md`, `AGENTS.md`）。
 
 ### ⑤ レイアウトはみ出し・未使用リソースの自動警告（`uk check` 拡張） 【対応済み（Step 2）】
 - **背景**: Phase 5 では「`map_objects` の `:type` が `String` だったため敵が生成されていなかった（66番）」「テキストが枠を数pxはみ出していた（68番）」といった問題を PNG の目視確認で発見した。

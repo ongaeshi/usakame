@@ -4782,6 +4782,7 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             frames: 60,
             gacha: false,
             strict: false,
+            stats: false,
             inputs_path: None,
             seed: None,
             trace_output: None,
@@ -4807,6 +4808,7 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             frames: 100,
             gacha: true,
             strict: false,
+            stats: false,
             inputs_path: None,
             seed: None,
             trace_output: None,
@@ -4829,6 +4831,7 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             frames: 60,
             gacha: true,
             strict: false,
+            stats: false,
             inputs_path: None,
             seed: None,
             trace_output: None,
@@ -8925,6 +8928,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             frames: 30,
             gacha: false,
             strict: false,
+            stats: false,
             inputs_path: None,
             seed: None,
             trace_output: None,
@@ -8946,6 +8950,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             frames: 60,
             gacha: false,
             strict: false,
+            stats: false,
             inputs_path: None,
             seed: None,
             trace_output: None,
@@ -9233,6 +9238,7 @@ fn test_phase5_5_step2_cli_strict_and_check_warnings() {
             frames: 10,
             gacha: true,
             strict: true,
+            stats: false,
             inputs_path: None,
             seed: None,
             trace_output: None,
@@ -9604,6 +9610,7 @@ fn test_phase5_5_step4_deterministic_replay_and_trace() {
             frames: 60,
             gacha: false,
             strict: false,
+            stats: false,
             inputs_path: Some(PathBuf::from("play.json")),
             seed: Some(99),
             trace_output: Some(PathBuf::from("out/trace.json")),
@@ -9709,6 +9716,7 @@ end
         seed: None,
         trace_output: Some(&trace_path_1),
         trace_vars: &trace_vars,
+        stats: false,
     };
     verify_ruby_script_file_headless_with_replay(
         &game_path,
@@ -9726,6 +9734,7 @@ end
         seed: None,
         trace_output: Some(&trace_path_2),
         trace_vars: &trace_vars,
+        stats: false,
     };
     verify_ruby_script_file_headless_with_replay(
         &game_path,
@@ -9775,6 +9784,179 @@ end
     // 4. Without --trace, trace/trace_event are safe no-ops
     verify_ruby_script_file_headless(&game_path, 4, false)
         .expect("normal headless check with trace() calls should be safe no-op");
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_phase5_5_step5_stats_and_verification_hooks() {
+    use std::collections::BTreeMap;
+
+    // 1. CLI parsing for --stats with --gacha, --inputs, --arg
+    let act_stats = cli::parse_cli_args(
+        [
+            "uk",
+            "check",
+            "game.rb",
+            "--stats",
+            "-g",
+            "--inputs",
+            "play.json",
+            "--arg",
+            "stage=2",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    let mut expected_args = BTreeMap::new();
+    expected_args.insert("stage".to_string(), "2".to_string());
+    assert_eq!(
+        act_stats,
+        cli::CliAction::Check {
+            script_path: PathBuf::from("game.rb"),
+            script_args: Vec::new(),
+            named_args: expected_args,
+            frames: 60,
+            gacha: true,
+            strict: false,
+            stats: true,
+            inputs_path: Some(PathBuf::from("play.json")),
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
+        }
+    );
+
+    // 2. Stats aggregation (scene frames, trace_event counts, spr_draws, sfx_triggers, idle rate, hooks)
+    let temp_dir = std::env::temp_dir().join(format!("uk_step5_stats_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let stats_game_path = temp_dir.join("stats_game.rb");
+    std::fs::write(
+        &stats_game_path,
+        r#"
+class TitleScene
+  def initialize
+    @f = 0
+  end
+  def update
+    @f += 1
+    if @f >= 3
+      scene(PlayScene.new)
+    end
+  end
+  def draw
+    cls(0)
+  end
+end
+
+class PlayScene
+  def initialize
+    @f = 0
+  end
+  def update
+    @f += 1
+    if @f == 2
+      sfx(:jump)
+      trace_event(:hit)
+    elsif @f == 5
+      sfx(:jump)
+      trace_event(:clear, { time: @f })
+    end
+  end
+  def draw
+    cls(0)
+    spr(:hero, 10, 10)
+    spr(:hero, 30, 10)
+  end
+end
+
+def uk_verify
+  { solver: "ok", min_steps: 4 }
+end
+
+def check_balance
+  true
+end
+
+scene(TitleScene.new)
+
+__END__
+@SPRITE :hero 2x2
+77
+77
+"#,
+    )
+    .unwrap();
+
+    let report = verify_ruby_script_file_headless_with_report(
+        &stats_game_path,
+        10,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions {
+            inputs: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: &[],
+            stats: true,
+        },
+    )
+    .expect("stats check should succeed");
+
+    let stats = report.stats.expect("stats must be present");
+    assert_eq!(stats.total_frames, 10);
+    assert_eq!(stats.scene_frames.get("TitleScene"), Some(&3));
+    assert_eq!(stats.scene_frames.get("PlayScene"), Some(&7));
+    assert_eq!(stats.spr_draws_total, 14);
+    assert_eq!(stats.sfx_triggers_total, 2);
+    assert_eq!(stats.idle_frames, 3);
+    assert!((stats.idle_rate_percent() - 30.0).abs() < 0.01);
+    assert_eq!(stats.event_counts.get("hit"), Some(&1));
+    assert_eq!(stats.event_counts.get("clear"), Some(&1));
+    assert_eq!(stats.verify_hook_results.len(), 2);
+
+    let summary = stats.format_summary("stats_game.rb");
+    assert!(summary.contains("[uk check --stats] Summary for 'stats_game.rb' (10 frames):"));
+    assert!(summary.contains("\"TitleScene\":3"));
+    assert!(summary.contains("\"PlayScene\":7"));
+    assert!(summary.contains("spr_draws: total=14, avg_per_frame=1.40"));
+    assert!(summary.contains("sfx_triggers: total=2, avg_per_frame=0.20"));
+    assert!(summary.contains("idle_frames: 3 / 10 (30.0%)"));
+    assert!(summary.contains("verify_hooks:"));
+
+    // 3. Failing verification hooks (raise or returning false)
+    let fail_raise_path = temp_dir.join("fail_raise.rb");
+    std::fs::write(
+        &fail_raise_path,
+        r#"
+def update; end
+def draw; cls(0); end
+def uk_verify
+  raise "unsolvable puzzle"
+end
+"#,
+    )
+    .unwrap();
+    let err_raise = verify_ruby_script_file_headless(&fail_raise_path, 2, false).unwrap_err();
+    assert!(err_raise.contains("uk_verify") && err_raise.contains("unsolvable puzzle"));
+
+    let fail_false_path = temp_dir.join("fail_false.rb");
+    std::fs::write(
+        &fail_false_path,
+        r#"
+def update; end
+def draw; cls(0); end
+def check_balance
+  false
+end
+"#,
+    )
+    .unwrap();
+    let err_false = verify_ruby_script_file_headless(&fail_false_path, 2, false).unwrap_err();
+    assert!(err_false.contains("check_balance") && err_false.contains("false"));
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }

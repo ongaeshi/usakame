@@ -78,6 +78,8 @@ Ruby コードを生成・修正する前に、必ず以下のドキュメント
   cargo run --bin uk -- check game.rb --strict
   # 決定論的な入力スクリプト再生・乱数シード固定・状態トレース出力
   cargo run --bin uk -- check game.rb --inputs play.json --seed 42 --trace trace.json --trace-vars px,py,hp
+  # プレイ統計・アクティビティ計測（spr/SFX/Idle率）・検証フック (uk_verify/check_balance) 実行
+  cargo run --bin uk -- check game.rb --stats -g
   # またはサンプルコードの検証
   cargo run --bin uk -- check examples/<sample>.rb -g
   ```

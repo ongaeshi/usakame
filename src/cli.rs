@@ -144,7 +144,7 @@ pub enum CliAction {
         rotate: bool,
         print_only: bool,
     },
-    /// `uk check [script.rb] [--frames <N>] [--gacha] [--strict] [-a key=val]` (ヘッドレス構文・実行検証)
+    /// `uk check [script.rb] [--frames <N>] [--gacha] [--strict] [--stats] [-a key=val]` (ヘッドレス構文・実行検証)
     Check {
         script_path: PathBuf,
         script_args: Vec<String>,
@@ -152,6 +152,7 @@ pub enum CliAction {
         frames: u32,
         gacha: bool,
         strict: bool,
+        stats: bool,
         inputs_path: Option<PathBuf>,
         seed: Option<u64>,
         trace_output: Option<PathBuf>,
@@ -279,6 +280,7 @@ USAGE:
         -f, --frames <N>                Simulated frame count to verify (default: 60)
         -g, --gacha, --mash             Enable random button mashing (d-pad & action keys)
         --strict                        Treat [WARNING] diagnostics as failure (exit 1)
+        --stats                         Print gameplay metrics, activity stats, and hook results
         --inputs <play.json>            Replay deterministic input sequence from JSON file
         --seed <N>                      Fix random seed for deterministic verification
         --trace <trace.json>            Record per-frame inputs, states, and events to JSON
@@ -1288,6 +1290,7 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
     let mut frames: u32 = 60;
     let mut gacha: bool = false;
     let mut strict: bool = false;
+    let mut stats: bool = false;
     let mut replay_opts = ReplayTraceCliOpts::default();
 
     let mut i = 0;
@@ -1324,6 +1327,9 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
             }
             "--strict" => {
                 strict = true;
+            }
+            "--stats" => {
+                stats = true;
             }
             "--" => {
                 i += 1;
@@ -1369,6 +1375,7 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
         frames,
         gacha,
         strict,
+        stats,
         inputs_path: replay_opts.inputs_path,
         seed: replay_opts.seed,
         trace_output: replay_opts.trace_output,

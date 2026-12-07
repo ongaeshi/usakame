@@ -4292,6 +4292,129 @@ pub fn save_trace_json_file(
         .map_err(|e| format!("Failed to write trace file '{}': {}", path.display(), e))
 }
 
+#[derive(Debug, Default, Clone)]
+pub struct StatsCollector {
+    pub enabled: bool,
+    pub total_frames: u64,
+    pub frame_spr_count: u64,
+    pub frame_draw_ops: u64,
+    pub spr_draws_total: u64,
+    pub sfx_triggers_total: u64,
+    pub idle_frames: u64,
+    pub scene_frames: std::collections::BTreeMap<String, u64>,
+    pub event_counts: std::collections::BTreeMap<String, u64>,
+    pub verify_hook_results: Vec<(String, Option<save::SaveValue>)>,
+}
+
+impl StatsCollector {
+    pub fn begin_frame(&mut self) {
+        self.frame_spr_count = 0;
+        self.frame_draw_ops = 0;
+    }
+
+    pub fn record_spr(&mut self) {
+        if self.enabled {
+            self.frame_spr_count += 1;
+        }
+    }
+
+    pub fn record_draw_op(&mut self) {
+        if self.enabled {
+            self.frame_draw_ops += 1;
+        }
+    }
+
+    pub fn end_frame(
+        &mut self,
+        scene_name: &str,
+        frame_sfx: u64,
+        events: &[TraceEventEntry],
+    ) {
+        if !self.enabled {
+            return;
+        }
+        self.total_frames += 1;
+        self.spr_draws_total += self.frame_spr_count;
+        self.sfx_triggers_total += frame_sfx;
+        if self.frame_spr_count == 0 && self.frame_draw_ops == 0 && frame_sfx == 0 {
+            self.idle_frames += 1;
+        }
+        *self
+            .scene_frames
+            .entry(scene_name.to_string())
+            .or_insert(0) += 1;
+        for ev in events {
+            *self.event_counts.entry(ev.name.clone()).or_insert(0) += 1;
+        }
+    }
+
+    pub fn idle_rate_percent(&self) -> f64 {
+        if self.total_frames == 0 {
+            0.0
+        } else {
+            (self.idle_frames as f64) * 100.0 / (self.total_frames as f64)
+        }
+    }
+
+    pub fn format_summary(&self, script_label: &str) -> String {
+        let frames_f = self.total_frames.max(1) as f64;
+        let avg_spr = (self.spr_draws_total as f64) / frames_f;
+        let avg_sfx = (self.sfx_triggers_total as f64) / frames_f;
+
+        let scenes_json = save::SaveValue::Object(
+            self.scene_frames
+                .iter()
+                .map(|(k, &v)| (k.clone(), save::SaveValue::Int(v as i64)))
+                .collect(),
+        )
+        .to_json_string();
+        let events_json = save::SaveValue::Object(
+            self.event_counts
+                .iter()
+                .map(|(k, &v)| (k.clone(), save::SaveValue::Int(v as i64)))
+                .collect(),
+        )
+        .to_json_string();
+
+        let mut lines = vec![
+            format!(
+                "[uk check --stats] Summary for '{}' ({} frames):",
+                script_label, self.total_frames
+            ),
+            format!("  scenes_frames: {}", scenes_json),
+            format!("  events: {}", events_json),
+            format!(
+                "  spr_draws: total={}, avg_per_frame={:.2}",
+                self.spr_draws_total, avg_spr
+            ),
+            format!(
+                "  sfx_triggers: total={}, avg_per_frame={:.2}",
+                self.sfx_triggers_total, avg_sfx
+            ),
+            format!(
+                "  idle_frames: {} / {} ({:.1}%)",
+                self.idle_frames,
+                self.total_frames,
+                self.idle_rate_percent()
+            ),
+        ];
+
+        if !self.verify_hook_results.is_empty() {
+            let hooks_desc: Vec<String> = self
+                .verify_hook_results
+                .iter()
+                .map(|(name, val_opt)| match val_opt {
+                    Some(v) => format!("{}={}", name, v.to_json_string()),
+                    None => format!("{}=ok", name),
+                })
+                .collect();
+            lines.push(format!("  verify_hooks: [{}]", hooks_desc.join(", ")));
+        }
+
+        lines.join("\n")
+    }
+}
+
 /// `uk check` 時の静的・実行時診断（レイアウトはみ出し、未使用リソース警告）を保持する
 #[derive(Debug, Default)]
 pub struct CheckDiagnostics {
@@ -8976,6 +9099,7 @@ fn register_engine_api(
     surfaces: Rc<RefCell<surface::SurfaceStore>>,
     check_diagnostics: Rc<RefCell<CheckDiagnostics>>,
     trace_state: Rc<RefCell<TraceState>>,
+    stats_collector: Rc<RefCell<StatsCollector>>,
     headless: bool,
 ) {
     register_numeric_extensions(vm);
@@ -11330,6 +11454,7 @@ fn register_engine_api(
         let font_for_headless_print = bitmap_font.clone();
         let cfg_for_headless_print = config.clone();
         let diag_for_headless_print = check_diagnostics.clone();
+        let stats_for_headless_print = stats_collector.clone();
         mrb_define_cmethod(
             vm,
             obj_class.clone(),
@@ -11374,6 +11499,7 @@ fn register_engine_api(
                         shadow,
                     );
                     if alpha > 0.0 && !emitted_to_surface {
+                        stats_for_headless_print.borrow_mut().record_draw_op();
                         diag_for_headless_print.borrow_mut().check_print_text_overflow(
                             &font_for_headless_print,
                             &text,
@@ -11394,6 +11520,7 @@ fn register_engine_api(
         let names_for_headless_blt = sprite_names.clone();
         let surfs_for_headless_blt = surfaces.clone();
         let diag_for_headless_blt = check_diagnostics.clone();
+        let stats_for_headless_blt = stats_collector.clone();
         mrb_define_cmethod(
             vm,
             obj_class.clone(),
@@ -11403,6 +11530,7 @@ fn register_engine_api(
                 if state.is_clip_empty() {
                     return Ok(Rc::new(RObject::nil()));
                 }
+                stats_for_headless_blt.borrow_mut().record_draw_op();
                 let x = arg_f32(args, 0, 0.0) - state.cam_x as f32;
                 let y = arg_f32(args, 1, 0.0) - state.cam_y as f32;
                 let (bank_id, offset_u, offset_v) = if let Some(arg_bank) = args.get(2) {
@@ -11702,6 +11830,7 @@ fn register_engine_api(
         let palettes_for_headless_spr = palettes.clone();
         let surfs_for_headless_spr = surfaces.clone();
         let diag_for_headless_spr = check_diagnostics.clone();
+        let stats_for_headless_spr = stats_collector.clone();
         mrb_define_cmethod(
             vm,
             obj_class.clone(),
@@ -11724,6 +11853,7 @@ fn register_engine_api(
                 if alpha <= 0.0 {
                     return Ok(Rc::new(RObject::nil()));
                 }
+                stats_for_headless_spr.borrow_mut().record_spr();
 
                 if let Some(pid) = pal_override {
                     if let Some(target_pal) = palettes_for_headless_spr.borrow().get(&pid) {
@@ -13758,6 +13888,7 @@ pub struct GameRuntime {
     pub named_args: std::collections::BTreeMap<String, String>,
     pub check_diagnostics: Rc<RefCell<CheckDiagnostics>>,
     pub trace_state: Rc<RefCell<TraceState>>,
+    pub stats_collector: Rc<RefCell<StatsCollector>>,
     initial_globals: HashMap<String, Rc<RObject>>,
     initial_tail_maps: HashMap<String, Tilemap>,
     headless: bool,
@@ -13889,6 +14020,7 @@ impl GameRuntime {
         let is_hot_reloading = Rc::new(RefCell::new(false));
         let check_diagnostics = Rc::new(RefCell::new(CheckDiagnostics::default()));
         let trace_state = Rc::new(RefCell::new(TraceState::default()));
+        let stats_collector = Rc::new(RefCell::new(StatsCollector::default()));
 
         register_engine_api(
             &mut vm,
@@ -13914,6 +14046,7 @@ impl GameRuntime {
             surfaces.clone(),
             check_diagnostics.clone(),
             trace_state.clone(),
+            stats_collector.clone(),
             headless,
         );
         register_sound_api(&mut vm, sound_bank.clone());
@@ -13986,6 +14119,7 @@ impl GameRuntime {
             named_args: named_args.clone(),
             check_diagnostics,
             trace_state,
+            stats_collector,
             initial_globals,
             initial_tail_maps,
             headless,
@@ -14102,6 +14236,7 @@ impl GameRuntime {
             self.surfaces.clone(),
             self.check_diagnostics.clone(),
             self.trace_state.clone(),
+            self.stats_collector.clone(),
             self.headless,
         );
         register_sound_api(&mut new_vm, self.sound_bank.clone());
@@ -14257,6 +14392,7 @@ impl GameRuntime {
             self.surfaces.clone(),
             self.check_diagnostics.clone(),
             self.trace_state.clone(),
+            self.stats_collector.clone(),
             self.headless,
         );
         register_save_api(&mut new_vm, self.save_store.clone());
@@ -16028,22 +16164,81 @@ pub struct HeadlessReplayOptions<'a> {
     pub seed: Option<u64>,
     pub trace_output: Option<&'a std::path::Path>,
     pub trace_vars: &'a [String],
+    pub stats: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_headless_check_loop(
-    full_source: &str,
+#[derive(Debug, Clone)]
+pub struct HeadlessCheckReport {
+    pub warnings: Vec<String>,
+    pub stats: Option<StatsCollector>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_stats_scene_name(runtime: &GameRuntime) -> String {
+    if let Some(ref scene_obj) = runtime.current_scene
+        && let RValue::Instance(ref inst) = scene_obj.value
+    {
+        return inst.class.module.sym_id.name.clone();
+    }
+    if let Some(ref st) = runtime.trace_state.borrow().current_state {
+        if let Some(save::SaveValue::String(s)) = st.get("scene")
+            && !s.is_empty()
+        {
+            return s.clone();
+        }
+        if let Some(val) = st.get("stage") {
+            return match val {
+                save::SaveValue::String(s) if !s.is_empty() => s.clone(),
+                save::SaveValue::Int(n) => format!("stage:{}", n),
+                _ => "default".to_string(),
+            };
+        }
+    }
+    for key in ["$scene", "$stage"] {
+        if let Some(obj) = runtime.vm.globals.get(key) {
+            match &obj.value {
+                RValue::Symbol(sym) => return sym.name.trim_start_matches(':').to_string(),
+                RValue::String(s, _) => {
+                    let st = String::from_utf8_lossy(&s.borrow()).to_string();
+                    if !st.is_empty() {
+                        return st;
+                    }
+                }
+                RValue::Integer(n) if key == "$stage" => return format!("stage:{}", n),
+                _ => {}
+            }
+        }
+    }
+    "default".to_string()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_verification_hooks(
     runtime: &mut GameRuntime,
-    frames: u32,
-    gacha: bool,
-) -> Result<Vec<String>, String> {
-    run_headless_check_loop_with_replay(
-        full_source,
-        runtime,
-        frames,
-        gacha,
-        &HeadlessReplayOptions::default(),
-    )
+) -> Result<Vec<(String, Option<save::SaveValue>)>, String> {
+    const HOOK_NAMES: [&str; 2] = ["uk_verify", "check_balance"];
+    let mut results = Vec::new();
+    for hook_name in HOOK_NAMES {
+        if class_has_method(&runtime.vm.object_class, hook_name) {
+            let val = mrb_funcall(&mut runtime.vm, None, hook_name, &[]).map_err(|_| {
+                let err = ScriptError::from_vm(&mut runtime.vm, hook_name);
+                format!(
+                    "Verification hook `{}` failed: {}",
+                    hook_name, err.full_message
+                )
+            })?;
+            if matches!(val.value, RValue::Bool(false)) {
+                return Err(format!("Verification hook `{}` returned false", hook_name));
+            }
+            let summary_val = match val.value {
+                RValue::Nil | RValue::Bool(true) => None,
+                _ => robject_to_save_value(val.as_ref(), 0).ok(),
+            };
+            results.push((hook_name.to_string(), summary_val));
+        }
+    }
+    Ok(results)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -16053,10 +16248,12 @@ fn run_headless_check_loop_with_replay(
     frames: u32,
     gacha: bool,
     replay_opts: &HeadlessReplayOptions<'_>,
-) -> Result<Vec<String>, String> {
+) -> Result<HeadlessCheckReport, String> {
     runtime.check_diagnostics.borrow_mut().enabled = true;
-    let trace_enabled = replay_opts.trace_output.is_some();
-    runtime.trace_state.borrow_mut().enabled = trace_enabled;
+    let trace_file_enabled = replay_opts.trace_output.is_some();
+    let stats_enabled = replay_opts.stats;
+    runtime.trace_state.borrow_mut().enabled = trace_file_enabled || stats_enabled;
+    runtime.stats_collector.borrow_mut().enabled = stats_enabled;
 
     let effective_seed = replay_opts
         .seed
@@ -16071,9 +16268,17 @@ fn run_headless_check_loop_with_replay(
 
     let mut fuzzer = InputFuzzer::new(0xdeadbeef);
     for frame in 1..=frames {
-        if trace_enabled {
+        if trace_file_enabled || stats_enabled {
             runtime.trace_state.borrow_mut().begin_frame(frame as u64);
         }
+        if stats_enabled {
+            runtime.stats_collector.borrow_mut().begin_frame();
+        }
+        let sfx_before = if stats_enabled {
+            runtime.sound_bank.borrow().total_sfx_triggers
+        } else {
+            0
+        };
 
         let (btns, mouse, input_desc) = if let Some(script) = replay_opts.inputs {
             let (btns, mouse) = script.inputs_for_frame(frame as u64);
@@ -16118,7 +16323,18 @@ fn run_headless_check_loop_with_replay(
             .call_draw_result()
             .map_err(|e| format!("Runtime error at frame {} in `draw`: {}", frame, e.full_message))?;
 
-        if trace_enabled {
+        if stats_enabled {
+            let sfx_after = runtime.sound_bank.borrow().total_sfx_triggers;
+            let frame_sfx = sfx_after.saturating_sub(sfx_before);
+            let scene_name = resolve_stats_scene_name(runtime);
+            let events = runtime.trace_state.borrow().current_events.clone();
+            runtime
+                .stats_collector
+                .borrow_mut()
+                .end_frame(&scene_name, frame_sfx, &events);
+        }
+
+        if trace_file_enabled {
             let vars = collect_trace_vars_from_vm(&runtime.vm, replay_opts.trace_vars);
             runtime
                 .trace_state
@@ -16127,13 +16343,23 @@ fn run_headless_check_loop_with_replay(
         }
     }
 
+    let hook_results = run_verification_hooks(runtime)?;
+    if stats_enabled {
+        runtime.stats_collector.borrow_mut().verify_hook_results = hook_results;
+    }
+
     if let Some(trace_path) = replay_opts.trace_output {
         save_trace_json_file(trace_path, &runtime.trace_state.borrow(), effective_seed)?;
     }
 
     let mut warnings = runtime.check_diagnostics.borrow().warnings.clone();
     warnings.extend(collect_unused_resource_warnings(full_source, runtime));
-    Ok(warnings)
+    let stats = if stats_enabled {
+        Some(runtime.stats_collector.borrow().clone())
+    } else {
+        None
+    };
+    Ok(HeadlessCheckReport { warnings, stats })
 }
 
 /// ガチャキー（擬似ボタン連打）の有効・無効を指定可能なヘッドレス検証（警告リスト付き）。
@@ -16151,7 +16377,14 @@ pub fn verify_ruby_script_headless_with_warnings(
             let mut runtime =
                 GameRuntime::new(&tail_data, &mrb_bytes, true).map_err(|e| e.full_message)?;
             verify_sound_definitions_and_calls(full_source, &tail_data, &runtime)?;
-            run_headless_check_loop(full_source, &mut runtime, frames, gacha)
+            run_headless_check_loop_with_replay(
+                full_source,
+                &mut runtime,
+                frames,
+                gacha,
+                &HeadlessReplayOptions::default(),
+            )
+            .map(|r| r.warnings)
         },
     ));
 
@@ -16241,6 +16474,26 @@ pub fn verify_ruby_script_file_headless_with_replay(
     named_args: &std::collections::BTreeMap<String, String>,
     replay_opts: &HeadlessReplayOptions<'_>,
 ) -> Result<Vec<String>, String> {
+    verify_ruby_script_file_headless_with_report(
+        path,
+        frames,
+        gacha,
+        script_args,
+        named_args,
+        replay_opts,
+    )
+    .map(|r| r.warnings)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn verify_ruby_script_file_headless_with_report(
+    path: &Path,
+    frames: u32,
+    gacha: bool,
+    script_args: &[String],
+    named_args: &std::collections::BTreeMap<String, String>,
+    replay_opts: &HeadlessReplayOptions<'_>,
+) -> Result<HeadlessCheckReport, String> {
     if !path.exists() {
         return Err(format!("Target script '{}' not found.", path.display()));
     }
@@ -16378,6 +16631,7 @@ fn main() {
             frames,
             gacha,
             strict,
+            stats,
             inputs_path,
             seed,
             trace_output,
@@ -16398,8 +16652,9 @@ fn main() {
                 seed,
                 trace_output: trace_output.as_deref(),
                 trace_vars: &trace_vars,
+                stats,
             };
-            match verify_ruby_script_file_headless_with_replay(
+            match verify_ruby_script_file_headless_with_report(
                 &script_path,
                 frames,
                 gacha,
@@ -16407,15 +16662,15 @@ fn main() {
                 &named_args,
                 &replay_opts,
             ) {
-                Ok(warnings) => {
-                    for w in &warnings {
+                Ok(report) => {
+                    for w in &report.warnings {
                         eprintln!("{}", w);
                     }
-                    if strict && !warnings.is_empty() {
+                    if strict && !report.warnings.is_empty() {
                         eprintln!(
                             "✗ [uk check] Strict mode failed for '{}': {} warning(s) found.",
                             script_path.display(),
-                            warnings.len()
+                            report.warnings.len()
                         );
                         std::process::exit(1);
                     }
@@ -16428,6 +16683,9 @@ fn main() {
                     };
                     if let Some(ref tp) = trace_output {
                         println!("[trace] Saved to {}", tp.display());
+                    }
+                    if let Some(ref st) = report.stats {
+                        println!("{}", st.format_summary(&script_path.display().to_string()));
                     }
                     println!(
                         "✓ [uk check] '{}': Syntax and {} frame(s) headless execution verified successfully{}.",

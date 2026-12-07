@@ -2186,6 +2186,7 @@ pub struct SoundBank {
     pub sfx_volume: f32,
     pub music_volume: f32,
     pub frame_counter: u64,
+    pub total_sfx_triggers: u64,
     loaded_sfx_sounds: HashMap<String, Sound>,
     loaded_music_sounds: HashMap<String, Sound>,
     active_channel_keys: [Option<String>; NUM_SFX_CHANNELS],
@@ -2213,6 +2214,7 @@ impl SoundBank {
             sfx_volume: 1.0,
             music_volume: 1.0,
             frame_counter: 0,
+            total_sfx_triggers: 0,
             loaded_sfx_sounds: HashMap::new(),
             loaded_music_sounds: HashMap::new(),
             active_channel_keys: Default::default(),
@@ -2347,6 +2349,7 @@ impl SoundBank {
         } else {
             1.0
         };
+        self.total_sfx_triggers += 1;
         self.pending_commands.push(AudioCommand::PlaySfxKey {
             key,
             channel,
@@ -2390,6 +2393,7 @@ impl SoundBank {
         } else {
             1.0
         };
+        self.total_sfx_triggers += 1;
         self.pending_commands.push(AudioCommand::PlaySfxInline {
             spec: key,
             channel,
@@ -2431,6 +2435,7 @@ impl SoundBank {
             }
         }
         self.last_played_inline = Some(key.clone());
+        self.total_sfx_triggers += 1;
         self.pending_commands.push(AudioCommand::PlaySfxInline {
             spec: key,
             channel: -1,
