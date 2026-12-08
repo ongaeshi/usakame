@@ -76,3 +76,46 @@ Phase 5.5 の全5項目が完了したことで、ゲーム本体のコードを
 - **背景**: 現在 `.agents/skills/PROJECT_SKILLS` 経由で `uk new` / `uk update-docs` 時にユーザープロジェクトへ配布されるスキルは `usakame-sprite` と `usakame-sprite-fast` の 2 つのみであり、Phase 5.5 で整備された検証・調整機能（`--seed`, `--inputs`, `--trace`, `--stats`, `uk_verify` / `check_balance`, `--strict`, `--strip`）を使いこなす自律開発手順自体はまだスキル化されていない。
 - **改善要望**: `abagames/agentic-gamedev-skills` 等の知見を Usakame の仕様（`256×256` 解像度、方向＋2ボタン、mrubyedge 制約、`@PALETTE`、`@SFX` シンセレシピ）に最適化したワークフロースキル（例: コンセプト発散＆不変条件設計、人間風ボット＆`--stats` による要素の足し引き調整、`--strip` による手触り・視認性仕上げ）を `.agents/skills/` に追加し、`PROJECT_SKILLS` に登録して新規プロジェクトから即座に利用できるようにする。
 - **対応内容**: `.agents/skills/usakame-gamedev/`（`SKILL.md`、`references/design-and-invariants.md`、`references/refinement-and-tuning.md`、`references/feel-visuals-and-sound.md`、および `abagames/agentic-gamedev-skills` の MIT License 全文を記載した `LICENSE`）を作成して `.agents/skills/PROJECT_SKILLS` へ登録し、`README.md` のライセンス表記・`PROJECT_AGENTS_MD`・`AGENTS.md`・`docs/api.md` を更新のうえ同梱展開テストを追加した。
+
+---
+
+## Phase 6 への引き継ぎメモ：自律的ゲーム作成・反復チューニングフロー
+
+本ドキュメント（Phase 5.5）の全 8 項目が完了したことで、AI エージェントが「作って終わり」にせず、設計・定量シミュレーション調整・手触り仕上げを自律的に何周も回す基盤が整った。Phase 6 では従来の「一発実装中心の量産」から切り替え、この新基盤を用いた**自律反復チューニングフロー**で制作を行う。
+
+### ① Phase 6 開始前の環境同期（`usakame-games` 等の制作リポジトリ側）
+- 作業開始前に **`uk update-docs`** を実行し、最新の `AGENTS.md`、`docs/api.md`、`docs/mrubyedge_api.md`、および新設された自律開発スキル **`.agents/skills/usakame-gamedev/`**（`SKILL.md` と `references/` 3 種）を制作リポジトリへ展開すること。
+- エージェントは各タイトルの制作開始時に必ず `usakame-gamedev` スキルを読み込んでから設計に入ること。
+
+### ② Phase 6 で全面活用する新機能セット（Phase 5.5 実装分）
+1. **任意ステージ・ボットへの直行（`arg` / `ARGS` / `ENV`）**: `uk check game.rb scene=play stage=4 bot=human` のようにコードを書き換えずに任意のシーン・ステージ・ボット・要素 ON/OFF フラグへ直行する。
+2. **決定論的シードと複数シード高速統計（`srand` / `--seed` / `--seeds` / `--no-draw`）**: `uk check ... --seeds 1..20 --frames 1800 --no-draw --stats` で 20 シード分の平均・最小・最大・中央値を単一プロセスで高速集計する。
+3. **確定入力再生・人間プレイ録画・状態トレース（`--inputs` / `--record` / `--trace` / `--trace-vars` / `trace` / `trace_event`）**: 確定入力 JSON での再現テストとフレーム単位の数値トレースに加え、`uk run game.rb --record play.json`（終了時または `F10` 保存）で人間のテストプレイをそのまま `--inputs` 互換 JSON として録画・ボット較正に利用する。
+4. **プレイ統計と不変条件フック（`--stats` / `def uk_verify` / `def check_balance`）**: シーン滞在時間・イベント回数・`spr` 描画数・SFX 発火数・Idle 率（空白時間）を自動計測し、スクリプト内の `uk_verify` / `check_balance` でパズル可解性やバランス閾値の違反を機械的に失敗判定・集計する。
+5. **レイアウト・未使用リソース厳格検査（`--strict`）**: `print_text` の画面外／`clip` 外はみ出しや未使用の `@SPRITE` / `@OBJECTS` を `[WARNING]` → 終了コード `1` として自動検出する。
+6. **連続フレームのフィルムストリップ目視（`uk run --strip`）**: `--strip --frames 60..240 --step 12` でフレーム番号ラベル付きのコンタクトシート PNG 1 枚を出力し、ジャンプ軌道・ノックバック・ヒットストップ・混戦時の視認性を時系列で目視検査する。
+
+### ③ Phase 6 における 1 本あたりの標準制作プロトコル（`usakame-gamedev` 準拠）
+1. **Phase 1（発散 ＆ 不変条件設計）**:
+   - 実装前に複数案を比較して「面白さの源泉（快感のコア）」を言語化し、放置・1 ボタン連打・端待ちなどの退屈な最適解を潰すルールと不変条件（`uk_verify` / `check_balance`）を先に設計する。
+2. **Phase 2（コア実装 ＆ ボット・複数シード統計による足し引き調整）**:
+   - `arg(:scene)` / `arg(:stage)` / `arg(:bot)` と `trace` / `trace_event` を最初から組み込む。
+   - `bot=idle`（放置）・`bot=mash`（連打）・`bot=human`（反応遅延 10〜18F・視野制限・狙いブレを持つ人間風ボット）を用意し、`--seeds 1..20 --no-draw --stats` で「`human` が `idle` / `mash` を明確に上回ること」「Idle 率が過大でないこと」を確認する。
+   - 敵やギミックは一度に全部盛らず **1 要素ずつ足し引き（アブレーション検証）** して統計の変化を計測し、立ち回りや面白さに寄与しない要素は削る。
+   - 人間の試遊時は `--record` で録画を取り、ボットの生存時間・スコア分布と人間のプレイ感の乖離を較正して難易度を追い込む。
+3. **Phase 3（手触り・視認性・サウンド仕上げ ＆ 完了ゲート）**:
+   - ヒットストップ・画面揺れ・先行入力／コヨーテタイム・明度階層パレット・`@SFX` / `@MUSIC` を仕上げる。
+   - 完了前に以下の検証ゲートをすべて通過させること：
+     - `uk check <game.rb> -g --frames 300 --strict --stats`（エラー・レイアウトはみ出し・未使用リソース・`uk_verify` 違反ゼロ）
+     - `uk check <game.rb> scene=play bot=human --seeds 1..20 --frames 1800 --no-draw --stats`（バランス統計・不変条件クリア）
+     - `uk spr <game.rb> -s` / `uk map <game.rb> -s` / `uk sfx <game.rb> --check-only -q`（全アセット整合・音割れ／無音ゼロ）
+     - `uk run <game.rb> scene=play ... --strip` による連続フレーム PNG の目視確認
+
+### ④ Phase 6 の制作本数とジャンル構成の方針
+- **本数の目安（従来の 10 本から 3〜5 本へ絞り込み）**:
+  - 自律反復フローでは 1 本あたり「複数案設計 → ボット実装 → 複数シードでの要素の足し引き（数周） → `--strip` 手触り修正 → 人間プレイ録画と較正」を行うため、10 本目標にすると後半が形骸化しやすい。Phase 6 は **「量より反復密度と完成度」を重視し、3〜5 本（例: No.71〜74 または No.71〜75）** に絞る。
+- **検証価値の高いジャンル配分案**:
+  1. **1 画面アーケードアクション**（反応遅延ボット＋要素の足し引き＋連打耐性・Idle 率チューニングの王道検証）
+  2. **ステージ制アクション／プラットフォーマー**（`stage=N` 直行＋`--inputs` クリア軌道検証＋`--strip` によるジャンプ・ヒットストップ手触り検証）
+  3. **ターン制パズル／タクティクス**（`uk_verify` への最短手数ソルバー・全ステージ可解性保証の組み込み検証）
+  4. **過去作のリファイン（DX 版）または複合メカニクス作**（過去 70 本から惜しかった 1 本を選び、自律チューニングフローでどこまで面白さが化けるかを比較検証）
