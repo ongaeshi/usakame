@@ -61,6 +61,7 @@ Ruby コードを生成・修正する前に、必ず以下のドキュメント
 用途に応じて以下の2つのスキルを使い分けてください。
 * **高品質・リッチなスプライト（`/usakame-sprite`）**: 主人公やボスなど、標準16色だけでは表現しきれない固有色や滑らかな3〜4段階グラデーションが必要な場合は、**`@PALETTE <id>`（`id >= 1`、ベースパレットからのピンポイント差分定義）** と **`@SPRITE :name [WxH] pal:<id>`** をセットで定義してください（詳細は [.agents/skills/usakame-sprite/SKILL.md](.agents/skills/usakame-sprite/SKILL.md) を参照）。
 * **高速・大量生成（`/usakame-sprite-fast`）**: プロトタイプ作成や雑魚敵・アイテム・弾・タイル等の大量生成で速度を重視する場合は、`@PALETTE` 設計を省略して標準パレット（`pal:0`）＋フラット2〜3色塗り・`:name` 自動配置・`8x8` 小型サイズ・内蔵絵文字を活用してください（詳細は [.agents/skills/usakame-sprite-fast/SKILL.md](.agents/skills/usakame-sprite-fast/SKILL.md) を参照）。
+* **自律ゲーム開発ワークフロー（`/usakame-gamedev`）**: コンセプト発散・不変条件（`uk_verify` / `check_balance`）設計・複数シード統計チューニング・`--strip` による手触り仕上げまでを一貫して行う場合は [.agents/skills/usakame-gamedev/SKILL.md](.agents/skills/usakame-gamedev/SKILL.md) を参照してください。
 
 ---
 
@@ -80,6 +81,8 @@ Ruby コードを生成・修正する前に、必ず以下のドキュメント
   cargo run --bin uk -- check game.rb --inputs play.json --seed 42 --trace trace.json --trace-vars px,py,hp
   # プレイ統計・アクティビティ計測（spr/SFX/Idle率）・検証フック (uk_verify/check_balance) 実行
   cargo run --bin uk -- check game.rb --stats -g
+  # 複数シード一括シミュレーション（--no-draw で draw をスキップして mean/min/max/median を集計）
+  cargo run --bin uk -- check game.rb scene=play --seeds 1..20 --frames 600 --no-draw --stats
   # またはサンプルコードの検証
   cargo run --bin uk -- check examples/<sample>.rb -g
   ```
@@ -98,6 +101,8 @@ Ruby コードを生成・修正する前に、必ず以下のドキュメント
   cargo run --bin uk -- run game.rb -s --frames 60
   cargo run --bin uk -- run game.rb stage=4 -s --frames 60
   cargo run --bin uk -- run game.rb --strip --frames 60..240 --step 15
+  # 人間プレイの入力を --inputs 互換 JSON（シード付き・RLE圧縮）へ録画（終了時または F10 で保存）
+  cargo run --bin uk -- run game.rb --record play.json
   ```
 * Rust コアのテスト:
   ```powershell

@@ -522,6 +522,7 @@ fn test_cli_arg_parsing() {
             strip_step: 15,
             gacha: false,
             inputs_path: None,
+            record_output: None,
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
@@ -543,6 +544,7 @@ fn test_cli_arg_parsing() {
             strip_step: 15,
             gacha: false,
             inputs_path: None,
+            record_output: None,
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
@@ -568,6 +570,7 @@ fn test_cli_arg_parsing() {
             strip_step: 15,
             gacha: false,
             inputs_path: None,
+            record_output: None,
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
@@ -591,6 +594,7 @@ fn test_cli_arg_parsing() {
             strip_step: 15,
             gacha: false,
             inputs_path: None,
+            record_output: None,
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
@@ -613,6 +617,7 @@ fn test_cli_arg_parsing() {
             strip_step: 15,
             gacha: false,
             inputs_path: None,
+            record_output: None,
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
@@ -638,6 +643,7 @@ fn test_cli_arg_parsing() {
             strip_step: 15,
             gacha: false,
             inputs_path: None,
+            record_output: None,
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
@@ -675,6 +681,7 @@ fn test_cli_arg_parsing() {
             strip_step: 15,
             gacha: true,
             inputs_path: None,
+            record_output: None,
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
@@ -4490,24 +4497,28 @@ fn test_cmd_update_docs_workflow() {
 
     // .agents/skills/PROJECT_SKILLS に記載されたスキルのみがコピーされることを検証
     let skill_names = cli::parse_project_skills_manifest(cli::EMBEDDED_PROJECT_SKILLS_MANIFEST);
-    assert_eq!(skill_names, vec!["usakame-sprite", "usakame-sprite-fast"]);
+    assert_eq!(
+        skill_names,
+        vec!["usakame-sprite", "usakame-sprite-fast", "usakame-gamedev"]
+    );
     let skill_dirs: Vec<_> = std::fs::read_dir(project_dir.join(".agents").join("skills"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(skill_dirs.len(), 2);
+    assert_eq!(skill_dirs.len(), 3);
 
     let agents_text = std::fs::read_to_string(&agents_path).unwrap();
     assert!(agents_text.contains("MY_EXISTING_SKETCHBOOK"));
     assert!(agents_text.contains("docs/mrubyedge_api.md"));
     assert!(agents_text.contains("docs/api.md"));
     assert!(agents_text.contains(".agents/skills/usakame-sprite/SKILL.md"));
+    assert!(agents_text.contains(".agents/skills/usakame-gamedev/SKILL.md"));
 
-    assert_eq!(updated_files.len(), 5);
+    assert_eq!(updated_files.len(), 10);
 
     // 再度実行してもエラーにならず上書き更新できること
     let updated_files2 = cli::cmd_update_docs(&project_dir).expect("second cmd_update_docs should succeed");
-    assert_eq!(updated_files2.len(), 5);
+    assert_eq!(updated_files2.len(), 10);
     assert_eq!(
         std::fs::read_to_string(&game_rb_path).unwrap(),
         existing_game_rb
@@ -4783,8 +4794,10 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             gacha: false,
             strict: false,
             stats: false,
+            no_draw: false,
             inputs_path: None,
             seed: None,
+            seeds: None,
             trace_output: None,
             trace_vars: Vec::new(),
         }
@@ -4809,8 +4822,10 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             gacha: true,
             strict: false,
             stats: false,
+            no_draw: false,
             inputs_path: None,
             seed: None,
+            seeds: None,
             trace_output: None,
             trace_vars: Vec::new(),
         }
@@ -4832,8 +4847,10 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             gacha: true,
             strict: false,
             stats: false,
+            no_draw: false,
             inputs_path: None,
             seed: None,
+            seeds: None,
             trace_output: None,
             trace_vars: Vec::new(),
         }
@@ -8841,6 +8858,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             strip_step: 15,
             gacha: false,
             inputs_path: None,
+            record_output: None,
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
@@ -8869,6 +8887,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             strip_step: 15,
             gacha: false,
             inputs_path: None,
+            record_output: None,
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
@@ -8892,6 +8911,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             strip_step: 15,
             gacha: false,
             inputs_path: None,
+            record_output: None,
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
@@ -8929,8 +8949,10 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             gacha: false,
             strict: false,
             stats: false,
+            no_draw: false,
             inputs_path: None,
             seed: None,
+            seeds: None,
             trace_output: None,
             trace_vars: Vec::new(),
         }
@@ -8951,8 +8973,10 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             gacha: false,
             strict: false,
             stats: false,
+            no_draw: false,
             inputs_path: None,
             seed: None,
+            seeds: None,
             trace_output: None,
             trace_vars: Vec::new(),
         }
@@ -9239,8 +9263,10 @@ fn test_phase5_5_step2_cli_strict_and_check_warnings() {
             gacha: true,
             strict: true,
             stats: false,
+            no_draw: false,
             inputs_path: None,
             seed: None,
+            seeds: None,
             trace_output: None,
             trace_vars: Vec::new(),
         }
@@ -9405,6 +9431,7 @@ fn test_phase5_5_step3_cli_strip_and_filmstrip_png() {
             strip_step: 15,
             gacha: false,
             inputs_path: None,
+            record_output: None,
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
@@ -9444,6 +9471,7 @@ fn test_phase5_5_step3_cli_strip_and_filmstrip_png() {
             strip_step: 15,
             gacha: false,
             inputs_path: None,
+            record_output: None,
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
@@ -9482,6 +9510,7 @@ fn test_phase5_5_step3_cli_strip_and_filmstrip_png() {
             strip_step: 5,
             gacha: false,
             inputs_path: None,
+            record_output: None,
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
@@ -9544,8 +9573,11 @@ fn test_phase5_5_step3_cli_strip_and_filmstrip_png() {
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
+static GLOBAL_RNG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn test_phase5_5_step4_deterministic_replay_and_trace() {
+    let _rng_guard = GLOBAL_RNG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use std::collections::BTreeMap;
 
     // 1. CLI parsing for uk run and uk check
@@ -9582,6 +9614,7 @@ fn test_phase5_5_step4_deterministic_replay_and_trace() {
             strip_step: 15,
             gacha: false,
             inputs_path: Some(PathBuf::from("play.json")),
+            record_output: None,
             seed: Some(42),
             trace_output: Some(PathBuf::from("trace.json")),
             trace_vars: vec!["$px".to_string(), "$py".to_string(), "$hp".to_string()],
@@ -9611,8 +9644,10 @@ fn test_phase5_5_step4_deterministic_replay_and_trace() {
             gacha: false,
             strict: false,
             stats: false,
+            no_draw: false,
             inputs_path: Some(PathBuf::from("play.json")),
             seed: Some(99),
+            seeds: None,
             trace_output: Some(PathBuf::from("out/trace.json")),
             trace_vars: vec!["$score".to_string(), "$scene".to_string()],
         }
@@ -9717,6 +9752,7 @@ end
         trace_output: Some(&trace_path_1),
         trace_vars: &trace_vars,
         stats: false,
+        no_draw: false,
     };
     verify_ruby_script_file_headless_with_replay(
         &game_path,
@@ -9735,6 +9771,7 @@ end
         trace_output: Some(&trace_path_2),
         trace_vars: &trace_vars,
         stats: false,
+        no_draw: false,
     };
     verify_ruby_script_file_headless_with_replay(
         &game_path,
@@ -9820,8 +9857,10 @@ fn test_phase5_5_step5_stats_and_verification_hooks() {
             gacha: true,
             strict: false,
             stats: true,
+            no_draw: false,
             inputs_path: Some(PathBuf::from("play.json")),
             seed: None,
+            seeds: None,
             trace_output: None,
             trace_vars: Vec::new(),
         }
@@ -9902,6 +9941,7 @@ __END__
             trace_output: None,
             trace_vars: &[],
             stats: true,
+            no_draw: false,
         },
     )
     .expect("stats check should succeed");
@@ -9957,6 +9997,505 @@ end
     .unwrap();
     let err_false = verify_ruby_script_file_headless(&fail_false_path, 2, false).unwrap_err();
     assert!(err_false.contains("check_balance") && err_false.contains("false"));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_phase5_5_step7_multi_seed_and_no_draw() {
+    let _rng_guard = GLOBAL_RNG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    // 1. parse_seeds_spec & CLI parsing
+    assert_eq!(cli::parse_seeds_spec("1..5").unwrap(), vec![1, 2, 3, 4, 5]);
+    assert_eq!(cli::parse_seeds_spec("1..=5").unwrap(), vec![1, 2, 3, 4, 5]);
+    assert_eq!(cli::parse_seeds_spec("1,2,5").unwrap(), vec![1, 2, 5]);
+    assert_eq!(
+        cli::parse_seeds_spec("1..3, 10, 20..=21").unwrap(),
+        vec![1, 2, 3, 10, 20, 21]
+    );
+    assert!(cli::parse_seeds_spec("").is_err());
+    assert!(cli::parse_seeds_spec("10..5").is_err());
+    assert!(cli::parse_seeds_spec("abc").is_err());
+
+    let act = cli::parse_cli_args(
+        [
+            "uk",
+            "check",
+            "game.rb",
+            "--seeds",
+            "1..3",
+            "--no-draw",
+            "--stats",
+            "--frames",
+            "120",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    assert_eq!(
+        act,
+        cli::CliAction::Check {
+            script_path: PathBuf::from("game.rb"),
+            script_args: Vec::new(),
+            named_args: BTreeMap::new(),
+            frames: 120,
+            gacha: false,
+            strict: false,
+            stats: true,
+            no_draw: true,
+            inputs_path: None,
+            seed: None,
+            seeds: Some(vec![1, 2, 3]),
+            trace_output: None,
+            trace_vars: Vec::new(),
+        }
+    );
+
+    // --seed と --seeds の同時指定はエラー
+    assert!(
+        cli::parse_cli_args(
+            ["uk", "check", "game.rb", "--seed", "1", "--seeds", "1..3"].map(String::from)
+        )
+        .is_err()
+    );
+
+    // 2. --no-draw skips draw(), avoids false unused-sprite warnings, reports N/A (no-draw)
+    let temp_dir = std::env::temp_dir().join(format!("uk_step7_seeds_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let no_draw_path = temp_dir.join("no_draw_game.rb");
+    std::fs::write(
+        &no_draw_path,
+        r#"
+$scene = :play
+$score = 0
+def update
+  $score += rand(10)
+  if rand(4) == 0
+    trace_event(:coin)
+  end
+end
+def draw
+  raise "draw must not be called in --no-draw mode"
+  spr(:hero, 0, 0)
+  spr("enemy", 16, 0)
+end
+def check_balance
+  { score: $score, bonus: $score * 0.5 }
+end
+__END__
+@SPRITE :hero 2x2
+77
+77
+@SPRITE :enemy 2x2
+88
+88
+@SPRITE :truly_unused 2x2
+99
+99
+"#,
+    )
+    .unwrap();
+
+    let single_report = verify_ruby_script_file_headless_with_report(
+        &no_draw_path,
+        20,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions {
+            inputs: None,
+            seed: Some(1),
+            trace_output: None,
+            trace_vars: &[],
+            stats: true,
+            no_draw: true,
+        },
+    )
+    .expect("--no-draw should skip draw() without error");
+
+    // :hero と "enemy" は静的参照ありで警告されないが、:truly_unused は警告される
+    assert!(
+        !single_report
+            .warnings
+            .iter()
+            .any(|w| w.contains(":hero") || w.contains(":enemy")),
+        "unexpected false warning: {:?}",
+        single_report.warnings
+    );
+    assert!(
+        single_report
+            .warnings
+            .iter()
+            .any(|w| w.contains(":truly_unused")),
+        "expected unused warning for :truly_unused, got {:?}",
+        single_report.warnings
+    );
+
+    let single_summary = single_report
+        .stats
+        .as_ref()
+        .unwrap()
+        .format_summary("no_draw_game.rb");
+    assert!(single_summary.contains("spr_draws: N/A (no-draw)"));
+    assert!(single_summary.contains("idle_frames: N/A (no-draw)"));
+
+    // 3. Multi-seed batch aggregation (mean/min/max/median)
+    let seeds = vec![1, 2, 3, 4, 5];
+    let multi_report = verify_ruby_script_file_headless_multi_seed(
+        &no_draw_path,
+        20,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &seeds,
+        &HeadlessReplayOptions {
+            inputs: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: &[],
+            stats: true,
+            no_draw: true,
+        },
+    )
+    .expect("multi-seed verification should succeed");
+
+    assert_eq!(multi_report.seed_reports.len(), 5);
+    assert_eq!(multi_report.summary.seed_count, 5);
+    assert_eq!(multi_report.summary.frames_per_seed, 20);
+    assert!(multi_report.summary.idle_rate_pct.is_none());
+    assert!(multi_report.summary.spr_draws_per_frame.is_none());
+
+    let score_metric = multi_report
+        .summary
+        .hook_numeric_metrics
+        .get("check_balance.score")
+        .expect("check_balance.score metric must be aggregated");
+    assert_eq!(score_metric.count, 5);
+    assert!(score_metric.min <= score_metric.median && score_metric.median <= score_metric.max);
+    assert!(score_metric.max > score_metric.min);
+
+    let bonus_metric = multi_report
+        .summary
+        .hook_numeric_metrics
+        .get("check_balance.bonus")
+        .expect("check_balance.bonus (Float) metric must be aggregated");
+    assert!((bonus_metric.mean - score_metric.mean * 0.5).abs() < 0.01);
+
+    let multi_summary_str = multi_report.summary.format_summary("no_draw_game.rb");
+    assert!(multi_summary_str.contains("[uk check --seeds] Multi-seed summary"));
+    assert!(multi_summary_str.contains("idle_rate(%): N/A (no-draw)"));
+    assert!(multi_summary_str.contains("check_balance.score:"));
+    assert!(multi_summary_str.contains("median="));
+
+    // 4. Error on a specific seed reports seed number
+    let fail_seed_path = temp_dir.join("fail_seed_game.rb");
+    std::fs::write(
+        &fail_seed_path,
+        r#"
+$r = rand(1000)
+def update; end
+def draw; cls(0); end
+def check_balance
+  $r % 2 == 0
+end
+"#,
+    )
+    .unwrap();
+    let err = verify_ruby_script_file_headless_multi_seed(
+        &fail_seed_path,
+        5,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &(1..=20).collect::<Vec<u64>>(),
+        &HeadlessReplayOptions::default(),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("[seed=") && err.contains("check_balance"),
+        "expected seed number in error, got: {}",
+        err
+    );
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_phase5_5_step6_input_recording_roundtrip() {
+    let _rng_guard = GLOBAL_RNG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    // 1. CLI parsing for --record (explicit path, omitted path, --record=..., conflict with --inputs)
+    let act_auto =
+        cli::parse_cli_args(["uk", "run", "game.rb", "--record"].map(String::from)).unwrap();
+    assert_eq!(
+        act_auto,
+        cli::CliAction::Run {
+            script_path: PathBuf::from("game.rb"),
+            script_args: Vec::new(),
+            named_args: BTreeMap::new(),
+            screenshot_output: None,
+            screenshot_gif: false,
+            screenshot_strip: false,
+            screenshot_frames: 10,
+            start_frame: 1,
+            strip_step: 15,
+            gacha: false,
+            inputs_path: None,
+            record_output: Some(cli::OutputTarget::Auto),
+            seed: None,
+            trace_output: None,
+            trace_vars: Vec::new(),
+        }
+    );
+
+    let act_explicit = cli::parse_cli_args(
+        ["uk", "run", "game.rb", "--record", "tmp/play", "--seed", "42"].map(String::from),
+    )
+    .unwrap();
+    assert_eq!(
+        act_explicit,
+        cli::CliAction::Run {
+            script_path: PathBuf::from("game.rb"),
+            script_args: Vec::new(),
+            named_args: BTreeMap::new(),
+            screenshot_output: None,
+            screenshot_gif: false,
+            screenshot_strip: false,
+            screenshot_frames: 10,
+            start_frame: 1,
+            strip_step: 15,
+            gacha: false,
+            inputs_path: None,
+            record_output: Some(cli::OutputTarget::Path(PathBuf::from("tmp/play.json"))),
+            seed: Some(42),
+            trace_output: None,
+            trace_vars: Vec::new(),
+        }
+    );
+
+    // --inputs と --record の同時指定はエラー
+    assert!(
+        cli::parse_cli_args(
+            [
+                "uk",
+                "run",
+                "game.rb",
+                "--inputs",
+                "in.json",
+                "--record",
+                "out.json"
+            ]
+            .map(String::from)
+        )
+        .is_err()
+    );
+
+    // 2. InputRecorder RLE compression + JSON flush + parse_input_script_json roundtrip
+    let temp_dir = std::env::temp_dir().join(format!("uk_step6_record_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let rec_path = temp_dir.join("recorded_play.json");
+    let mut recorder = InputRecorder::new(12345, rec_path.clone());
+    // Frame 1: idle (should be omitted)
+    recorder.record_frame(1, Vec::new(), None);
+    // Frames 2..4: Right held continuously -> RLE "2..4"
+    recorder.record_frame(2, vec![ButtonId::Right], None);
+    recorder.record_frame(3, vec![ButtonId::Right], None);
+    recorder.record_frame(4, vec![ButtonId::Right], None);
+    // Frame 5: single-frame B1 + Right -> "frame": 5
+    recorder.record_frame(5, vec![ButtonId::Right, ButtonId::B1], None);
+    // Frame 6: idle (should be omitted)
+    recorder.record_frame(6, Vec::new(), None);
+    // Frames 7..8: mouse left click at (80, 64) -> RLE "7..8"
+    recorder.record_frame(7, vec![ButtonId::MouseLeft], Some((80, 64)));
+    recorder.record_frame(8, vec![ButtonId::MouseLeft], Some((80, 64)));
+
+    assert_eq!(recorder.run_count(), 3);
+    recorder.flush_to_file().expect("flush should succeed");
+
+    let json_text = std::fs::read_to_string(&rec_path).unwrap();
+    assert!(json_text.contains("\"seed\":12345"));
+    assert!(json_text.contains("\"frames\":\"2..4\""));
+    assert!(json_text.contains("\"frame\":5"));
+    assert!(json_text.contains("\"frames\":\"7..8\""));
+
+    let parsed = parse_input_script_json(&json_text).expect("recorded JSON must be parseable");
+    assert_eq!(parsed.seed, Some(12345));
+    assert_eq!(parsed.inputs_for_frame(1), (Vec::new(), None));
+    assert_eq!(parsed.inputs_for_frame(2), (vec![ButtonId::Right], None));
+    assert_eq!(parsed.inputs_for_frame(4), (vec![ButtonId::Right], None));
+    assert_eq!(
+        parsed.inputs_for_frame(5),
+        (vec![ButtonId::Right, ButtonId::B1], None)
+    );
+    assert_eq!(parsed.inputs_for_frame(6), (Vec::new(), None));
+    assert_eq!(
+        parsed.inputs_for_frame(7),
+        (vec![ButtonId::MouseLeft], Some((80, 64)))
+    );
+    assert_eq!(
+        parsed.inputs_for_frame(8),
+        (vec![ButtonId::MouseLeft], Some((80, 64)))
+    );
+
+    // 3. Roundtrip verification: replaying recorded JSON twice produces byte-identical trace JSON
+    let game_path = temp_dir.join("roundtrip_game.rb");
+    std::fs::write(
+        &game_path,
+        r#"
+$px = 0
+$py = 0
+$jumps = 0
+$clicks = 0
+
+def update
+  $px += 3 if btn(:right)
+  if btnp(1)
+    $jumps += 1
+    trace_event(:jump, { px: $px })
+  end
+  if btn(:mouse_l)
+    $clicks += 1
+    $py = mouse_y
+  end
+  trace({ px: $px, py: $py, jumps: $jumps, clicks: $clicks })
+end
+
+def draw
+  cls(0)
+end
+"#,
+    )
+    .unwrap();
+
+    let trace_1 = temp_dir.join("trace_rec_1.json");
+    let trace_2 = temp_dir.join("trace_rec_2.json");
+    let vars = vec!["$px".to_string(), "$jumps".to_string()];
+
+    // Re-load from disk just like CLI --inputs does
+    let loaded_from_disk = load_input_script_file(&rec_path).unwrap();
+    verify_ruby_script_file_headless_with_replay(
+        &game_path,
+        8,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions {
+            inputs: Some(&loaded_from_disk),
+            seed: None,
+            trace_output: Some(&trace_1),
+            trace_vars: &vars,
+            stats: false,
+            no_draw: false,
+        },
+    )
+    .expect("first replay should succeed");
+
+    verify_ruby_script_file_headless_with_replay(
+        &game_path,
+        8,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions {
+            inputs: Some(&parsed),
+            seed: None,
+            trace_output: Some(&trace_2),
+            trace_vars: &vars,
+            stats: false,
+            no_draw: false,
+        },
+    )
+    .expect("second replay should succeed");
+
+    let t1 = std::fs::read_to_string(&trace_1).unwrap();
+    let t2 = std::fs::read_to_string(&trace_2).unwrap();
+    assert_eq!(t1, t2, "roundtrip replay must be 100% deterministic");
+    assert!(t1.contains("\"seed\":12345"));
+    assert!(t1.contains("\"px\":12")); // 4 frames * 3 px
+    assert!(t1.contains("\"jumps\":1"));
+    assert!(t1.contains("\"py\":64"));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_phase5_5_step8_usakame_gamedev_skill_bundle() {
+    let temp_dir = std::env::temp_dir().join(format!("uk_step8_skill_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    // 1. Direct extract_project_skills_to_dir verification
+    let skills_out = temp_dir.join("skills_only");
+    let extracted = cli::extract_project_skills_to_dir(&skills_out)
+        .expect("extract_project_skills_to_dir should succeed");
+    assert!(!extracted.is_empty());
+
+    let skill_md = skills_out.join("usakame-gamedev").join("SKILL.md");
+    let license_file = skills_out.join("usakame-gamedev").join("LICENSE");
+    let ref_design = skills_out
+        .join("usakame-gamedev")
+        .join("references")
+        .join("design-and-invariants.md");
+    let ref_tuning = skills_out
+        .join("usakame-gamedev")
+        .join("references")
+        .join("refinement-and-tuning.md");
+    let ref_feel = skills_out
+        .join("usakame-gamedev")
+        .join("references")
+        .join("feel-visuals-and-sound.md");
+
+    for p in [&skill_md, &license_file, &ref_design, &ref_tuning, &ref_feel] {
+        assert!(p.is_file(), "expected bundled skill file to exist: {}", p.display());
+    }
+
+    let skill_text = std::fs::read_to_string(&skill_md).unwrap();
+    assert!(skill_text.contains("name: usakame-gamedev"));
+    assert!(skill_text.contains("--seeds"));
+    assert!(skill_text.contains("--no-draw"));
+    assert!(skill_text.contains("--record"));
+    assert!(skill_text.contains("agentic-gamedev-skills"));
+
+    let license_text = std::fs::read_to_string(&license_file).unwrap();
+    assert!(license_text.contains("MIT License"));
+    assert!(license_text.contains("Copyright (c) 2026 abagames"));
+    assert!(license_text.contains("Permission is hereby granted, free of charge"));
+
+    // 2. uk new project creation extracts usakame-gamedev and links it in AGENTS.md
+    let project_dir = temp_dir.join("new_proj");
+    let opts = cli::NewProjectOptions {
+        project_dir: project_dir.clone(),
+        minimal: false,
+        split: false,
+        with_refs: false,
+        template: "default".to_string(),
+        prompt: None,
+        model: None,
+        api_key: None,
+    };
+    cli::cmd_new(&opts).expect("uk new should succeed");
+
+    let proj_skill_root = project_dir.join(".agents").join("skills").join("usakame-gamedev");
+    assert!(proj_skill_root.join("SKILL.md").is_file());
+    assert!(proj_skill_root.join("LICENSE").is_file());
+    assert!(proj_skill_root.join("references").join("design-and-invariants.md").is_file());
+    assert!(proj_skill_root.join("references").join("refinement-and-tuning.md").is_file());
+    assert!(proj_skill_root.join("references").join("feel-visuals-and-sound.md").is_file());
+
+    let agents_md = std::fs::read_to_string(project_dir.join("AGENTS.md")).unwrap();
+    assert!(agents_md.contains(".agents/skills/usakame-gamedev/SKILL.md"));
+    assert!(agents_md.contains("--seeds"));
+    assert!(agents_md.contains("--no-draw"));
+    assert!(agents_md.contains("--record"));
+    assert!(agents_md.contains("--strip"));
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }

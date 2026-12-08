@@ -337,10 +337,11 @@ uk run examples/survivors.rb      # 全方位弾幕サバイバー
 ## 📜 ライセンス
 
 - エンジン本体: MIT License
-- コンパイラ・サードパーティ:
+- コンパイラ・サードパーティ・同梱アセット:
   - [mruby-compiler2](https://github.com/hasumikin/mruby-compiler2) (HASUMI Hitoshi 氏) - MIT License
   - [mruby-compiler2-sys](https://github.com/mruby/mruby-compiler2-sys) (Uchio Kondo 氏) - MIT License
   - [Prism](https://github.com/ruby/prism) (Ruby Core Team) - MIT License
+  - [agentic-gamedev-skills](https://github.com/abagames/agentic-gamedev-skills) (abagames 氏) - MIT License（同梱スキル `usakame-gamedev` のベースとして改変・利用）
 - 内蔵フォント:
   - 美咲ゴシック (8x8): フリーフォント（門真 なほ 氏制作）
   - 東雲ゴシック (16x16 / 8x16): パブリックドメイン（古川 泰之 氏制作）

@@ -4125,6 +4125,257 @@ impl InputScript {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RecordedInputRun {
+    start_frame: u64,
+    end_frame: u64,
+    buttons: Vec<ButtonId>,
+    mouse: Option<(i32, i32)>,
+}
+
+/// 人間プレイの入力列を RLE 圧縮し、`parse_input_script_json` 互換の JSON として保存するレコーダー。
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone)]
+pub struct InputRecorder {
+    pub seed: u64,
+    pub output_path: std::path::PathBuf,
+    pub total_frames: u64,
+    runs: Vec<RecordedInputRun>,
+    flushed: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl InputRecorder {
+    pub fn new(seed: u64, output_path: std::path::PathBuf) -> Self {
+        Self {
+            seed: seed & 0x7fff_ffff_ffff_ffff,
+            output_path,
+            total_frames: 0,
+            runs: Vec::new(),
+            flushed: true,
+        }
+    }
+
+    pub fn reset(&mut self, seed: u64) {
+        self.seed = seed & 0x7fff_ffff_ffff_ffff;
+        self.total_frames = 0;
+        self.runs.clear();
+        self.flushed = false;
+    }
+
+    pub fn record_frame(
+        &mut self,
+        frame: u64,
+        buttons: Vec<ButtonId>,
+        mouse: Option<(i32, i32)>,
+    ) {
+        self.total_frames = self.total_frames.max(frame);
+        if buttons.is_empty() && mouse.is_none() {
+            return;
+        }
+        if let Some(last) = self.runs.last_mut()
+            && last.end_frame + 1 == frame
+            && last.buttons == buttons
+            && last.mouse == mouse
+        {
+            last.end_frame = frame;
+        } else {
+            self.runs.push(RecordedInputRun {
+                start_frame: frame,
+                end_frame: frame,
+                buttons,
+                mouse,
+            });
+        }
+        self.flushed = false;
+    }
+
+    pub fn run_count(&self) -> usize {
+        self.runs.len()
+    }
+
+    pub fn to_save_value(&self) -> save::SaveValue {
+        let mut root = std::collections::BTreeMap::new();
+        root.insert("seed".to_string(), save::SaveValue::Int(self.seed as i64));
+        let entries: Vec<save::SaveValue> = self
+            .runs
+            .iter()
+            .map(|run| {
+                let mut obj = std::collections::BTreeMap::new();
+                if run.start_frame == run.end_frame {
+                    obj.insert(
+                        "frame".to_string(),
+                        save::SaveValue::Int(run.start_frame as i64),
+                    );
+                } else {
+                    obj.insert(
+                        "frames".to_string(),
+                        save::SaveValue::String(format!("{}..{}", run.start_frame, run.end_frame)),
+                    );
+                }
+                if !run.buttons.is_empty() {
+                    let btns: Vec<save::SaveValue> = run
+                        .buttons
+                        .iter()
+                        .filter_map(|b| match b {
+                            ButtonId::Left => Some(save::SaveValue::String("left".to_string())),
+                            ButtonId::Right => Some(save::SaveValue::String("right".to_string())),
+                            ButtonId::Up => Some(save::SaveValue::String("up".to_string())),
+                            ButtonId::Down => Some(save::SaveValue::String("down".to_string())),
+                            ButtonId::B1 => Some(save::SaveValue::Int(1)),
+                            ButtonId::B2 => Some(save::SaveValue::Int(2)),
+                            ButtonId::MouseLeft => {
+                                Some(save::SaveValue::String("mouse_l".to_string()))
+                            }
+                            ButtonId::MouseRight => {
+                                Some(save::SaveValue::String("mouse_r".to_string()))
+                            }
+                            ButtonId::MouseMiddle => {
+                                Some(save::SaveValue::String("mouse_m".to_string()))
+                            }
+                            ButtonId::Key(_) => None,
+                        })
+                        .collect();
+                    if !btns.is_empty() {
+                        obj.insert("btns".to_string(), save::SaveValue::Array(btns));
+                    }
+                }
+                if let Some((mx, my)) = run.mouse {
+                    obj.insert(
+                        "mouse".to_string(),
+                        save::SaveValue::Array(vec![
+                            save::SaveValue::Int(mx as i64),
+                            save::SaveValue::Int(my as i64),
+                        ]),
+                    );
+                }
+                save::SaveValue::Object(obj)
+            })
+            .collect();
+        root.insert("inputs".to_string(), save::SaveValue::Array(entries));
+        save::SaveValue::Object(root)
+    }
+
+    pub fn to_json_string(&self) -> String {
+        self.to_save_value().to_json_string()
+    }
+
+    pub fn flush_to_file(&mut self) -> Result<std::path::PathBuf, String> {
+        if let Some(parent) = self.output_path.parent()
+            && !parent.as_os_str().is_empty()
+            && !parent.exists()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                format!(
+                    "Failed to create record output dir '{}': {}",
+                    parent.display(),
+                    e
+                )
+            })?;
+        }
+        let json = self.to_json_string();
+        std::fs::write(&self.output_path, json).map_err(|e| {
+            format!(
+                "Failed to write input recording '{}': {}",
+                self.output_path.display(),
+                e
+            )
+        })?;
+        self.flushed = true;
+        Ok(self.output_path.clone())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for InputRecorder {
+    fn drop(&mut self) {
+        if !self.flushed && self.total_frames > 0 {
+            if let Ok(path) = self.flush_to_file() {
+                println!(
+                    "[record] Saved to {} ({} frames, {} entries, seed={})",
+                    path.display(),
+                    self.total_frames,
+                    self.runs.len(),
+                    self.seed
+                );
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn generate_recording_seed() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(DEFAULT_REPLAY_SEED);
+    let mixed = nanos ^ (std::process::id() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let positive = mixed & 0x7fff_ffff_ffff_ffff;
+    if positive == 0 { 1 } else { positive }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_record_output_path(
+    script_path: &std::path::Path,
+    target: &cli::OutputTarget,
+) -> std::path::PathBuf {
+    let stem = script_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("game");
+    let prefix = format!("{}_record", stem);
+    preview::resolve_output_path(
+        target.as_explicit_path(),
+        std::path::Path::new("screenshots"),
+        &prefix,
+        "json",
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sample_live_record_inputs(
+    rt: &GameRuntime,
+    cur_virt_w: u32,
+    cur_virt_h: u32,
+    prev_mouse: &mut Option<(i32, i32)>,
+) -> (Vec<ButtonId>, Option<(i32, i32)>) {
+    let mut buttons = Vec::new();
+    {
+        let input_st = rt.input_state.borrow();
+        let gp = input_st.gamepad.borrow();
+        for b in VIRTUAL_PAD_BUTTONS {
+            if is_button_down_for_player(b, 0, &gp) {
+                buttons.push(b);
+            }
+        }
+    }
+    let mut any_mouse_btn = false;
+    for mb in [ButtonId::MouseLeft, ButtonId::MouseRight, ButtonId::MouseMiddle] {
+        if is_button_down(mb) {
+            buttons.push(mb);
+            any_mouse_btn = true;
+        }
+    }
+    let cur_mouse = virtual_mouse_position_ex(cur_virt_w as f32, cur_virt_h as f32);
+    let in_bounds = cur_mouse.0 >= 0
+        && cur_mouse.0 < cur_virt_w as i32
+        && cur_mouse.1 >= 0
+        && cur_mouse.1 < cur_virt_h as i32;
+    let moved = match *prev_mouse {
+        Some(prev) => prev != cur_mouse,
+        None => false,
+    };
+    *prev_mouse = Some(cur_mouse);
+    let recorded_mouse = if any_mouse_btn || (moved && in_bounds) {
+        Some(cur_mouse)
+    } else {
+        None
+    };
+    (buttons, recorded_mouse)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TraceEventEntry {
     pub name: String,
@@ -4295,6 +4546,7 @@ pub fn save_trace_json_file(
 #[derive(Debug, Default, Clone)]
 pub struct StatsCollector {
     pub enabled: bool,
+    pub no_draw: bool,
     pub total_frames: u64,
     pub frame_spr_count: u64,
     pub frame_draw_ops: u64,
@@ -4336,7 +4588,8 @@ impl StatsCollector {
         self.total_frames += 1;
         self.spr_draws_total += self.frame_spr_count;
         self.sfx_triggers_total += frame_sfx;
-        if self.frame_spr_count == 0 && self.frame_draw_ops == 0 && frame_sfx == 0 {
+        if !self.no_draw && self.frame_spr_count == 0 && self.frame_draw_ops == 0 && frame_sfx == 0
+        {
             self.idle_frames += 1;
         }
         *self
@@ -4376,27 +4629,40 @@ impl StatsCollector {
         )
         .to_json_string();
 
-        let mut lines = vec![
-            format!(
-                "[uk check --stats] Summary for '{}' ({} frames):",
-                script_label, self.total_frames
-            ),
-            format!("  scenes_frames: {}", scenes_json),
-            format!("  events: {}", events_json),
+        let spr_line = if self.no_draw {
+            "  spr_draws: N/A (no-draw)".to_string()
+        } else {
             format!(
                 "  spr_draws: total={}, avg_per_frame={:.2}",
                 self.spr_draws_total, avg_spr
-            ),
-            format!(
-                "  sfx_triggers: total={}, avg_per_frame={:.2}",
-                self.sfx_triggers_total, avg_sfx
-            ),
+            )
+        };
+        let idle_line = if self.no_draw {
+            "  idle_frames: N/A (no-draw)".to_string()
+        } else {
             format!(
                 "  idle_frames: {} / {} ({:.1}%)",
                 self.idle_frames,
                 self.total_frames,
                 self.idle_rate_percent()
+            )
+        };
+
+        let mut lines = vec![
+            format!(
+                "[uk check --stats] Summary for '{}' ({} frames{}):",
+                script_label,
+                self.total_frames,
+                if self.no_draw { ", no-draw" } else { "" }
             ),
+            format!("  scenes_frames: {}", scenes_json),
+            format!("  events: {}", events_json),
+            spr_line,
+            format!(
+                "  sfx_triggers: total={}, avg_per_frame={:.2}",
+                self.sfx_triggers_total, avg_sfx
+            ),
+            idle_line,
         ];
 
         if !self.verify_hook_results.is_empty() {
@@ -4411,6 +4677,234 @@ impl StatsCollector {
             lines.push(format!("  verify_hooks: [{}]", hooks_desc.join(", ")));
         }
 
+        lines.join("\n")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetricStats {
+    pub count: usize,
+    pub mean: f64,
+    pub min: f64,
+    pub max: f64,
+    pub median: f64,
+}
+
+impl MetricStats {
+    pub fn from_values(values: &[f64]) -> Option<Self> {
+        if values.is_empty() {
+            return None;
+        }
+        let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+        if sorted.is_empty() {
+            return None;
+        }
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let count = sorted.len();
+        let sum: f64 = sorted.iter().sum();
+        let mean = sum / (count as f64);
+        let min = sorted[0];
+        let max = sorted[count - 1];
+        let median = if count % 2 == 1 {
+            sorted[count / 2]
+        } else {
+            (sorted[count / 2 - 1] + sorted[count / 2]) * 0.5
+        };
+        Some(Self {
+            count,
+            mean,
+            min,
+            max,
+            median,
+        })
+    }
+
+    pub fn format_inline(&self) -> String {
+        format!(
+            "mean={:.2}, min={:.2}, max={:.2}, median={:.2}",
+            self.mean, self.min, self.max, self.median
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MultiSeedStatsSummary {
+    pub seed_count: usize,
+    pub frames_per_seed: u32,
+    pub no_draw: bool,
+    pub total_frames: MetricStats,
+    pub idle_rate_pct: Option<MetricStats>,
+    pub spr_draws_per_frame: Option<MetricStats>,
+    pub sfx_triggers_per_frame: MetricStats,
+    pub scene_frames: std::collections::BTreeMap<String, MetricStats>,
+    pub event_counts: std::collections::BTreeMap<String, MetricStats>,
+    pub hook_numeric_metrics: std::collections::BTreeMap<String, MetricStats>,
+}
+
+impl MultiSeedStatsSummary {
+    pub fn aggregate(
+        per_seed_stats: &[StatsCollector],
+        frames_per_seed: u32,
+        no_draw: bool,
+    ) -> Self {
+        let seed_count = per_seed_stats.len();
+        let frame_vals: Vec<f64> = per_seed_stats.iter().map(|s| s.total_frames as f64).collect();
+        let total_frames = MetricStats::from_values(&frame_vals).unwrap_or(MetricStats {
+            count: 0,
+            mean: 0.0,
+            min: 0.0,
+            max: 0.0,
+            median: 0.0,
+        });
+
+        let idle_rate_pct = if no_draw {
+            None
+        } else {
+            let vals: Vec<f64> = per_seed_stats
+                .iter()
+                .map(|s| s.idle_rate_percent())
+                .collect();
+            MetricStats::from_values(&vals)
+        };
+
+        let spr_draws_per_frame = if no_draw {
+            None
+        } else {
+            let vals: Vec<f64> = per_seed_stats
+                .iter()
+                .map(|s| (s.spr_draws_total as f64) / (s.total_frames.max(1) as f64))
+                .collect();
+            MetricStats::from_values(&vals)
+        };
+
+        let sfx_vals: Vec<f64> = per_seed_stats
+            .iter()
+            .map(|s| (s.sfx_triggers_total as f64) / (s.total_frames.max(1) as f64))
+            .collect();
+        let sfx_triggers_per_frame = MetricStats::from_values(&sfx_vals).unwrap_or(MetricStats {
+            count: 0,
+            mean: 0.0,
+            min: 0.0,
+            max: 0.0,
+            median: 0.0,
+        });
+
+        let mut all_scenes = std::collections::BTreeSet::new();
+        let mut all_events = std::collections::BTreeSet::new();
+        for st in per_seed_stats {
+            for k in st.scene_frames.keys() {
+                all_scenes.insert(k.clone());
+            }
+            for k in st.event_counts.keys() {
+                all_events.insert(k.clone());
+            }
+        }
+
+        let mut scene_frames = std::collections::BTreeMap::new();
+        for scene in all_scenes {
+            let vals: Vec<f64> = per_seed_stats
+                .iter()
+                .map(|s| *s.scene_frames.get(&scene).unwrap_or(&0) as f64)
+                .collect();
+            if let Some(m) = MetricStats::from_values(&vals) {
+                scene_frames.insert(scene, m);
+            }
+        }
+
+        let mut event_counts = std::collections::BTreeMap::new();
+        for ev in all_events {
+            let vals: Vec<f64> = per_seed_stats
+                .iter()
+                .map(|s| *s.event_counts.get(&ev).unwrap_or(&0) as f64)
+                .collect();
+            if let Some(m) = MetricStats::from_values(&vals) {
+                event_counts.insert(ev, m);
+            }
+        }
+
+        let mut hook_samples: std::collections::BTreeMap<String, Vec<f64>> =
+            std::collections::BTreeMap::new();
+        for st in per_seed_stats {
+            for (hook_name, val_opt) in &st.verify_hook_results {
+                if let Some(save::SaveValue::Object(map)) = val_opt {
+                    for (k, v) in map {
+                        let num = match v {
+                            save::SaveValue::Int(n) => Some(*n as f64),
+                            save::SaveValue::Float(f) => Some(*f),
+                            _ => None,
+                        };
+                        if let Some(n) = num {
+                            let metric_key = format!("{}.{}", hook_name, k);
+                            hook_samples.entry(metric_key).or_default().push(n);
+                        }
+                    }
+                }
+            }
+        }
+        let mut hook_numeric_metrics = std::collections::BTreeMap::new();
+        for (k, vals) in hook_samples {
+            if let Some(m) = MetricStats::from_values(&vals) {
+                hook_numeric_metrics.insert(k, m);
+            }
+        }
+
+        Self {
+            seed_count,
+            frames_per_seed,
+            no_draw,
+            total_frames,
+            idle_rate_pct,
+            spr_draws_per_frame,
+            sfx_triggers_per_frame,
+            scene_frames,
+            event_counts,
+            hook_numeric_metrics,
+        }
+    }
+
+    pub fn format_summary(&self, script_label: &str) -> String {
+        let mut lines = vec![
+            format!(
+                "[uk check --seeds] Multi-seed summary for '{}' ({} seeds, {} frames/seed{}):",
+                script_label,
+                self.seed_count,
+                self.frames_per_seed,
+                if self.no_draw { ", no-draw" } else { "" }
+            ),
+            format!("  frames: {}", self.total_frames.format_inline()),
+        ];
+
+        match &self.idle_rate_pct {
+            Some(m) => lines.push(format!("  idle_rate(%): {}", m.format_inline())),
+            None => lines.push("  idle_rate(%): N/A (no-draw)".to_string()),
+        }
+        match &self.spr_draws_per_frame {
+            Some(m) => lines.push(format!("  spr_draws/frame: {}", m.format_inline())),
+            None => lines.push("  spr_draws/frame: N/A (no-draw)".to_string()),
+        }
+        lines.push(format!(
+            "  sfx_triggers/frame: {}",
+            self.sfx_triggers_per_frame.format_inline()
+        ));
+
+        if !self.scene_frames.is_empty() {
+            lines.push("  scenes_frames:".to_string());
+            for (scene, m) in &self.scene_frames {
+                lines.push(format!("    {}: {}", scene, m.format_inline()));
+            }
+        }
+        if !self.event_counts.is_empty() {
+            lines.push("  events:".to_string());
+            for (ev, m) in &self.event_counts {
+                lines.push(format!("    {}: {}", ev, m.format_inline()));
+            }
+        }
+        if !self.hook_numeric_metrics.is_empty() {
+            lines.push("  hook_metrics:".to_string());
+            for (k, m) in &self.hook_numeric_metrics {
+                lines.push(format!("    {}: {}", k, m.format_inline()));
+            }
+        }
         lines.join("\n")
     }
 }
@@ -4615,7 +5109,11 @@ fn collect_ruby_symbol_literals(ruby_code: &str) -> std::collections::HashSet<St
 
 /// `@SPRITE :name` および `@OBJECTS` の未使用リソースを検知して `[WARNING]` を生成する
 #[cfg(not(target_arch = "wasm32"))]
-fn collect_unused_resource_warnings(full_source: &str, runtime: &GameRuntime) -> Vec<String> {
+fn collect_unused_resource_warnings(
+    full_source: &str,
+    runtime: &GameRuntime,
+    no_draw: bool,
+) -> Vec<String> {
     let (ruby_code, _) = bundle::split_ruby_source_and_tail(full_source);
     let code_symbols = collect_ruby_symbol_literals(ruby_code);
     let diag = runtime.check_diagnostics.borrow();
@@ -4635,8 +5133,11 @@ fn collect_unused_resource_warnings(full_source: &str, runtime: &GameRuntime) ->
     for (name, ids) in named_sprites {
         let used_in_alias = ids.iter().any(|id| alias_ids.contains(id));
         let used_in_code = code_symbols.contains(&name);
+        let used_in_string_no_draw = no_draw
+            && (ruby_code.contains(&format!("\"{}\"", name))
+                || ruby_code.contains(&format!("'{}'", name)));
         let used_at_runtime = diag.used_sprite_names.contains(&name);
-        if !used_in_alias && !used_in_code && !used_at_runtime {
+        if !used_in_alias && !used_in_code && !used_in_string_no_draw && !used_at_runtime {
             warnings.push(format!(
                 "[WARNING] Unused @SPRITE :{} (defined but never referenced in @MAP aliases, script symbols, or runtime draw/tile calls)",
                 name
@@ -15419,6 +15920,7 @@ async fn run_native_with_hot_reload(
     strip_step: u32,
     gacha: bool,
     inputs_path: Option<PathBuf>,
+    record_output: Option<cli::OutputTarget>,
     seed: Option<u64>,
     trace_output: Option<PathBuf>,
     trace_vars: Vec<String>,
@@ -15435,10 +15937,30 @@ async fn run_native_with_hot_reload(
     };
     let effective_seed = seed
         .or_else(|| input_script.as_ref().and_then(|s| s.seed))
-        .or_else(|| if input_script.is_some() { Some(DEFAULT_REPLAY_SEED) } else { None });
+        .or_else(|| {
+            if record_output.is_some() {
+                Some(generate_recording_seed())
+            } else if input_script.is_some() {
+                Some(DEFAULT_REPLAY_SEED)
+            } else {
+                None
+            }
+        });
     if let Some(s) = effective_seed {
         macroquad::rand::srand(s);
     }
+    let mut input_recorder: Option<InputRecorder> = record_output.as_ref().map(|target| {
+        let out_path = resolve_record_output_path(&script_path, target);
+        let rec_seed = effective_seed.unwrap_or(DEFAULT_REPLAY_SEED);
+        prevent_quit();
+        println!(
+            "[record] Recording inputs to {} (seed={}, press F10 to save snapshot or close window to finish)",
+            out_path.display(),
+            rec_seed
+        );
+        InputRecorder::new(rec_seed, out_path)
+    });
+    let mut prev_record_mouse: Option<(i32, i32)> = None;
     let trace_enabled = trace_output.is_some();
     let ephemeral_save_unless_env = screenshot_output.is_some();
     let mut current_error: Option<ScriptError> = initial_error;
@@ -15510,6 +16032,37 @@ async fn run_native_with_hot_reload(
     let mut error_overlay_frames: u32 = 0;
 
     loop {
+        if input_recorder.is_some() && is_quit_requested() {
+            if let Some(ref tp) = trace_output
+                && let Some(ref rt) = runtime_opt
+            {
+                if let Err(err) = save_trace_json_file(tp, &rt.trace_state.borrow(), effective_seed)
+                {
+                    eprintln!("[trace] Failed: {}", err);
+                } else {
+                    println!("[trace] Saved to {}", tp.display());
+                }
+            }
+            if let Some(ref mut rec) = input_recorder {
+                match rec.flush_to_file() {
+                    Ok(path) => {
+                        println!(
+                            "[record] Saved to {} ({} frames, {} entries, seed={})",
+                            path.display(),
+                            rec.total_frames,
+                            rec.run_count(),
+                            rec.seed
+                        );
+                    }
+                    Err(err) => {
+                        eprintln!("[record] Failed: {}", err);
+                        std::process::exit(1);
+                    }
+                }
+            }
+            std::process::exit(0);
+        }
+
         frame_count = frame_count.wrapping_add(1);
 
         // リスタート要求判定（ショートカットキー F5 / Ctrl+R / Cmd+R、または Ruby スクリプトからの restart / reset 呼び出し）
@@ -15519,6 +16072,11 @@ async fn run_native_with_hot_reload(
         if restart_requested {
             if let Some(s) = effective_seed {
                 macroquad::rand::srand(s);
+            }
+            if let Some(ref mut rec) = input_recorder {
+                frame_count = 1;
+                rec.reset(effective_seed.unwrap_or(DEFAULT_REPLAY_SEED));
+                prev_record_mouse = None;
             }
             last_snapshot = bundle::get_script_and_resources_snapshot(&script_path);
             match cli::compile_ruby_script_file(&script_path) {
@@ -15759,7 +16317,15 @@ async fn run_native_with_hot_reload(
             } else if gacha {
                 let btns = fuzzer.next_frame();
                 rt.input_state.borrow_mut().set_frame_buttons(btns.clone());
+                if let Some(ref mut rec) = input_recorder {
+                    rec.record_frame(frame_count, btns.clone(), None);
+                }
                 (btns, None)
+            } else if let Some(ref mut rec) = input_recorder {
+                let (btns, mouse) =
+                    sample_live_record_inputs(rt, cur_virt_w, cur_virt_h, &mut prev_record_mouse);
+                rec.record_frame(frame_count, btns.clone(), mouse);
+                (btns, mouse)
             } else {
                 (Vec::new(), None)
             };
@@ -15829,6 +16395,23 @@ async fn run_native_with_hot_reload(
 
             if let Some(ref auto_target) = screenshot_output {
                 if frame_count >= end_frame_u64 {
+                    if let Some(ref mut rec) = input_recorder {
+                        match rec.flush_to_file() {
+                            Ok(path) => {
+                                println!(
+                                    "[record] Saved to {} ({} frames, {} entries, seed={})",
+                                    path.display(),
+                                    rec.total_frames,
+                                    rec.run_count(),
+                                    rec.seed
+                                );
+                            }
+                            Err(err) => {
+                                eprintln!("[record] Failed: {}", err);
+                                std::process::exit(1);
+                            }
+                        }
+                    }
                     if let Some(ref tp) = trace_output {
                         if let Err(err) =
                             save_trace_json_file(tp, &rt.trace_state.borrow(), effective_seed)
@@ -15912,6 +16495,27 @@ async fn run_native_with_hot_reload(
                                 std::process::exit(1);
                             }
                         }
+                    }
+                }
+            }
+
+            if is_key_pressed(KeyCode::F10)
+                && let Some(ref mut rec) = input_recorder
+            {
+                match rec.flush_to_file() {
+                    Ok(path) => {
+                        println!(
+                            "[record] Saved snapshot to {} ({} frames, {} entries, seed={})",
+                            path.display(),
+                            rec.total_frames,
+                            rec.run_count(),
+                            rec.seed
+                        );
+                        reload_banner_text = format!("RECORD SAVED: {}", path.display());
+                        reload_banner_frames = 90;
+                    }
+                    Err(err) => {
+                        eprintln!("[record] Failed: {}", err);
                     }
                 }
             }
@@ -16165,6 +16769,7 @@ pub struct HeadlessReplayOptions<'a> {
     pub trace_output: Option<&'a std::path::Path>,
     pub trace_vars: &'a [String],
     pub stats: bool,
+    pub no_draw: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -16172,6 +16777,13 @@ pub struct HeadlessReplayOptions<'a> {
 pub struct HeadlessCheckReport {
     pub warnings: Vec<String>,
     pub stats: Option<StatsCollector>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone)]
+pub struct MultiSeedCheckReport {
+    pub seed_reports: Vec<(u64, HeadlessCheckReport)>,
+    pub summary: MultiSeedStatsSummary,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -16253,7 +16865,11 @@ fn run_headless_check_loop_with_replay(
     let trace_file_enabled = replay_opts.trace_output.is_some();
     let stats_enabled = replay_opts.stats;
     runtime.trace_state.borrow_mut().enabled = trace_file_enabled || stats_enabled;
-    runtime.stats_collector.borrow_mut().enabled = stats_enabled;
+    {
+        let mut sc = runtime.stats_collector.borrow_mut();
+        sc.enabled = stats_enabled;
+        sc.no_draw = replay_opts.no_draw;
+    }
 
     let effective_seed = replay_opts
         .seed
@@ -16319,9 +16935,11 @@ fn run_headless_check_loop_with_replay(
                 )
             }
         })?;
-        runtime
-            .call_draw_result()
-            .map_err(|e| format!("Runtime error at frame {} in `draw`: {}", frame, e.full_message))?;
+        if !replay_opts.no_draw {
+            runtime
+                .call_draw_result()
+                .map_err(|e| format!("Runtime error at frame {} in `draw`: {}", frame, e.full_message))?;
+        }
 
         if stats_enabled {
             let sfx_after = runtime.sound_bank.borrow().total_sfx_triggers;
@@ -16353,7 +16971,11 @@ fn run_headless_check_loop_with_replay(
     }
 
     let mut warnings = runtime.check_diagnostics.borrow().warnings.clone();
-    warnings.extend(collect_unused_resource_warnings(full_source, runtime));
+    warnings.extend(collect_unused_resource_warnings(
+        full_source,
+        runtime,
+        replay_opts.no_draw,
+    ));
     let stats = if stats_enabled {
         Some(runtime.stats_collector.borrow().clone())
     } else {
@@ -16526,6 +17148,69 @@ pub fn verify_ruby_script_file_headless_with_report(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub fn verify_ruby_script_file_headless_multi_seed(
+    path: &Path,
+    frames: u32,
+    gacha: bool,
+    script_args: &[String],
+    named_args: &std::collections::BTreeMap<String, String>,
+    seeds: &[u64],
+    replay_opts: &HeadlessReplayOptions<'_>,
+) -> Result<MultiSeedCheckReport, String> {
+    if !path.exists() {
+        return Err(format!("Target script '{}' not found.", path.display()));
+    }
+    if seeds.is_empty() {
+        return Err("No seeds provided for multi-seed verification.".to_string());
+    }
+    // コンパイル・末尾リソース解析は最初の 1 回だけ行う
+    let (source, tail_data, mrb_bytes) = cli::compile_ruby_script_file(path)?;
+
+    let mut seed_reports: Vec<(u64, HeadlessCheckReport)> = Vec::with_capacity(seeds.len());
+    let mut per_seed_stats: Vec<StatsCollector> = Vec::with_capacity(seeds.len());
+
+    for (idx, &seed) in seeds.iter().enumerate() {
+        macroquad::rand::srand(seed);
+        let mut runtime = GameRuntime::new_with_named_args(
+            &tail_data,
+            &mrb_bytes,
+            true,
+            script_args,
+            named_args,
+            path.parent(),
+            false,
+        )
+        .map_err(|e| format!("[seed={}] {}", seed, e.full_message))?;
+
+        if idx == 0 {
+            verify_sound_definitions_and_calls(&source, &tail_data, &runtime)?;
+        }
+
+        let per_seed_opts = HeadlessReplayOptions {
+            inputs: replay_opts.inputs,
+            seed: Some(seed),
+            trace_output: replay_opts.trace_output,
+            trace_vars: replay_opts.trace_vars,
+            stats: true,
+            no_draw: replay_opts.no_draw,
+        };
+        let report =
+            run_headless_check_loop_with_replay(&source, &mut runtime, frames, gacha, &per_seed_opts)
+                .map_err(|err| format!("[seed={}] {}", seed, err))?;
+        if let Some(ref st) = report.stats {
+            per_seed_stats.push(st.clone());
+        }
+        seed_reports.push((seed, report));
+    }
+
+    let summary = MultiSeedStatsSummary::aggregate(&per_seed_stats, frames, replay_opts.no_draw);
+    Ok(MultiSeedCheckReport {
+        seed_reports,
+        summary,
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     let action = match cli::parse_cli_args(std::env::args()) {
         Ok(act) => act,
@@ -16632,8 +17317,10 @@ fn main() {
             gacha,
             strict,
             stats,
+            no_draw,
             inputs_path,
             seed,
+            seeds,
             trace_output,
             trace_vars,
         } => {
@@ -16653,54 +17340,138 @@ fn main() {
                 trace_output: trace_output.as_deref(),
                 trace_vars: &trace_vars,
                 stats,
+                no_draw,
             };
-            match verify_ruby_script_file_headless_with_report(
-                &script_path,
-                frames,
-                gacha,
-                &script_args,
-                &named_args,
-                &replay_opts,
-            ) {
-                Ok(report) => {
-                    for w in &report.warnings {
-                        eprintln!("{}", w);
-                    }
-                    if strict && !report.warnings.is_empty() {
-                        eprintln!(
-                            "✗ [uk check] Strict mode failed for '{}': {} warning(s) found.",
+            if let Some(seed_list) = seeds {
+                match verify_ruby_script_file_headless_multi_seed(
+                    &script_path,
+                    frames,
+                    gacha,
+                    &script_args,
+                    &named_args,
+                    &seed_list,
+                    &replay_opts,
+                ) {
+                    Ok(multi_report) => {
+                        let mut first_warn_seed: Option<(u64, usize)> = None;
+                        let mut emitted_warnings = std::collections::HashSet::new();
+                        for (s, rep) in &multi_report.seed_reports {
+                            if !rep.warnings.is_empty() && first_warn_seed.is_none() {
+                                first_warn_seed = Some((*s, rep.warnings.len()));
+                            }
+                            for w in &rep.warnings {
+                                if emitted_warnings.insert(w.clone()) {
+                                    eprintln!("[seed={}] {}", s, w);
+                                }
+                            }
+                        }
+                        if strict
+                            && let Some((warn_seed, warn_count)) = first_warn_seed
+                        {
+                            eprintln!(
+                                "✗ [uk check] Strict mode failed for '{}' at seed {}: {} warning(s) found.",
+                                script_path.display(),
+                                warn_seed,
+                                warn_count
+                            );
+                            std::process::exit(1);
+                        }
+                        if let Some(ref tp) = trace_output {
+                            println!("[trace] Saved to {}", tp.display());
+                        }
+                        println!(
+                            "{}",
+                            multi_report
+                                .summary
+                                .format_summary(&script_path.display().to_string())
+                        );
+                        let mut flags = Vec::new();
+                        if loaded_inputs.is_some() {
+                            flags.push("deterministic input replay");
+                        } else if gacha {
+                            flags.push("gacha-key mash mode");
+                        }
+                        if no_draw {
+                            flags.push("no-draw");
+                        }
+                        let mode_str = if flags.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", flags.join(", "))
+                        };
+                        println!(
+                            "✓ [uk check] '{}': {} seed(s) x {} frame(s) headless verification succeeded{}.",
                             script_path.display(),
-                            report.warnings.len()
+                            seed_list.len(),
+                            frames,
+                            mode_str
+                        );
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "✗ [uk check] Multi-seed verification failed for '{}':\n{}",
+                            script_path.display(),
+                            err
                         );
                         std::process::exit(1);
                     }
-                    let mode_str = if loaded_inputs.is_some() {
-                        " (deterministic input replay)"
-                    } else if gacha {
-                        " (gacha-key mash mode)"
-                    } else {
-                        ""
-                    };
-                    if let Some(ref tp) = trace_output {
-                        println!("[trace] Saved to {}", tp.display());
-                    }
-                    if let Some(ref st) = report.stats {
-                        println!("{}", st.format_summary(&script_path.display().to_string()));
-                    }
-                    println!(
-                        "✓ [uk check] '{}': Syntax and {} frame(s) headless execution verified successfully{}.",
-                        script_path.display(),
-                        frames,
-                        mode_str
-                    );
                 }
-                Err(err) => {
-                    eprintln!(
-                        "✗ [uk check] Verification failed for '{}':\n{}",
-                        script_path.display(),
-                        err
-                    );
-                    std::process::exit(1);
+            } else {
+                match verify_ruby_script_file_headless_with_report(
+                    &script_path,
+                    frames,
+                    gacha,
+                    &script_args,
+                    &named_args,
+                    &replay_opts,
+                ) {
+                    Ok(report) => {
+                        for w in &report.warnings {
+                            eprintln!("{}", w);
+                        }
+                        if strict && !report.warnings.is_empty() {
+                            eprintln!(
+                                "✗ [uk check] Strict mode failed for '{}': {} warning(s) found.",
+                                script_path.display(),
+                                report.warnings.len()
+                            );
+                            std::process::exit(1);
+                        }
+                        let mut flags = Vec::new();
+                        if loaded_inputs.is_some() {
+                            flags.push("deterministic input replay");
+                        } else if gacha {
+                            flags.push("gacha-key mash mode");
+                        }
+                        if no_draw {
+                            flags.push("no-draw");
+                        }
+                        let mode_str = if flags.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", flags.join(", "))
+                        };
+                        if let Some(ref tp) = trace_output {
+                            println!("[trace] Saved to {}", tp.display());
+                        }
+                        if let Some(ref st) = report.stats {
+                            println!("{}", st.format_summary(&script_path.display().to_string()));
+                        }
+                        println!(
+                            "✓ [uk check] '{}': Syntax and {} frame(s) headless execution verified successfully{}.",
+                            script_path.display(),
+                            frames,
+                            mode_str
+                        );
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "✗ [uk check] Verification failed for '{}':\n{}",
+                            script_path.display(),
+                            err
+                        );
+                        std::process::exit(1);
+                    }
                 }
             }
         }
@@ -16901,6 +17672,7 @@ fn main() {
                     None,
                     None,
                     None,
+                    None,
                     Vec::new(),
                 ),
             );
@@ -16917,6 +17689,7 @@ fn main() {
             strip_step,
             gacha,
             inputs_path,
+            record_output,
             seed,
             trace_output,
             trace_vars,
@@ -16958,6 +17731,7 @@ fn main() {
                     strip_step,
                     gacha,
                     inputs_path,
+                    record_output,
                     seed,
                     trace_output,
                     trace_vars,

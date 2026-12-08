@@ -1,0 +1,92 @@
+---
+name: usakame-gamedev
+description: >-
+  Autonomous game development and iterative tuning workflow for the Usakame (uk) game engine.
+  Use when designing, building, playtesting, balancing, or polishing a complete Usakame Ruby game
+  end-to-end using headless verification (--seeds, --no-draw, --stats, --strict, --inputs, --trace,
+  uk_verify / check_balance), human replay recording (--record), and visual inspection (--strip, spr/map/sfx).
+---
+
+# Usakame Autonomous GameDev Workflow
+
+**Usakame (`uk`)** エンジン上で、AI エージェントが「作って終わり」にせず、**設計 → 実装 → 定量シミュレーション調整 → 手触り・視認性・サウンド仕上げ** を自律的に反復するための統合ワークフロースキルです。
+
+---
+
+## 0. Usakame 固有の前提条件
+
+| 項目 | 仕様・制約 |
+| :--- | :--- |
+| **画面解像度** | 標準 `256 × 256`（`config(width:, height:)` で変更可、16×16 基準タイル） |
+| **入力体系** | 方向4キー（`:left`, `:right`, `:up`, `:down`）＋ 2ボタン（`1`, `2`）＋ 任意でマウス（`:mouse_l` 等） |
+| **ファイル構成** | 単一 `.rb` ＋ `__END__` 末尾リソース（`@PALETTE`, `@SPRITE`, `@MAP`, `@OBJECTS`, `@SFX`, `@MUSIC`） |
+| **Ruby 実行環境** | **mrubyedge**（`sample`, `shuffle`, `reverse`, `delete`, `key?`, `gsub`, `sleep`, `Time.now` 等は未実装。`docs/mrubyedge_api.md` 必須確認） |
+| **スプライト生成** | 主人公・ボス等 → `/usakame-sprite`、プロトタイプ・量産 → `/usakame-sprite-fast` |
+
+---
+
+## 1. 3フェーズ自律開発ループ
+
+各フェーズの詳細チェックリストとコードパターンは `references/` 配下を参照してください。
+
+### Phase 1: コンセプト発散 ＆ 不変条件（Invariants）設計
+詳細: [references/design-and-invariants.md](references/design-and-invariants.md)
+
+1. **複数案の発散と比較**: いきなり実装に入らず、方向＋2ボタンで成立するコアメカニクスを 2〜3 案出し、「操作の明快さ」「リスク＆リターン」「退屈な最適解の有無」で比較選定する。
+2. **退屈な最適解の排除**: 放置・1ボタン連打・画面端ガン待ち・安全地帯ループが最適戦略にならないルール（時間圧・前進インセンティブ・弾速/誘導・リソース循環）を設計段階で組み込む。
+3. **不変条件のコード化**: パズル可解性・マップ到達性・パラメータ整合性・バランス閾値を `def uk_verify` / `def check_balance` としてスクリプトに埋め込み、`uk check` で毎回自動検証する。
+
+### Phase 2: ファーストプレイアブル ＆ ボット・複数シード統計による調整
+詳細: [references/refinement-and-tuning.md](references/refinement-and-tuning.md)
+
+1. **テストフックの埋め込み（通常プレイ時はゼロ負荷）**:
+   - `arg(:stage, 1)` / `arg(:scene, :title)` / `arg(:bot, :none)` で任意ステージ・ボット動作へ直行できるようにする。
+   - `update` 内で `trace(...)` / `trace_event(...)` を仕込む（`--trace` / `--stats` 無効時は no-op）。
+2. **人間風ボットと人間プレイ録画による較正**:
+   - `bot=human`（反応遅延 10〜18F、見落とし、操作クールダウンを持つボット）と `bot=idle` / `bot=mash`（放置・連打ボット）を実装し、意図した戦略が放置・連打を明確に上回るか検証する。
+   - 人間のテストプレイがある場合は `uk run game.rb --record play.json` で録画し、`uk check game.rb --inputs play.json --trace trace.json --stats` でボットの成績・生存時間と較正する。
+3. **複数シード高速統計 ＆ アブレーション（要素の足し引き）**:
+   - `uk check game.rb scene=play bot=human --seeds 1..20 --frames 1800 --no-draw --stats` で 20 シード分の生存フレーム・`trace_event`・`check_balance` 返却 Hash の **mean / min / max / median** を取得する。
+   - 敵種別・ギミック・弾速・出現間隔を 1 要素ずつ変更して再計測し、数値で難易度の偏りや空白時間（Idle 率）を補正する。
+
+### Phase 3: 手触り（Game Feel）・視認性・サウンド仕上げ
+詳細: [references/feel-visuals-and-sound.md](references/feel-visuals-and-sound.md)
+
+1. **手触り演出の実装**: ヒットストップ、画面揺れ（`camera` オフセット）、被弾フラッシュ、ノックバック、先行入力、コヨーテタイム、撃破パーティクルを追加する。
+2. **連続フレーム目視確認（`--strip`）**:
+   - `uk run game.rb scene=play --inputs play.json --strip tmp/strip.png --frames 1..120 --step 10` でジャンプ軌道・ノックバック・弾幕視認性・UI 遷移を 1 枚のコンタクトシート PNG で確認する。
+3. **厳格チェックとアセット品質保証**:
+   - `uk check game.rb --strict -g --frames 180` でテキストはみ出し・未使用 `@SPRITE` / `@OBJECTS`・実行時例外をゼロにする。
+   - `uk spr game.rb -s`、`uk map game.rb -s`、`uk sfx game.rb --check-only -q` で全アセットの音割れ・無音・視認性を検証する。
+
+---
+
+## 2. Phase 5.5 CLI クイックリファレンス
+
+```powershell
+# 構文・実行時エラー・テキストはみ出し・未使用リソース・uk_verify を一括厳格チェック
+uk check game.rb -g --frames 180 --strict --stats
+
+# 複数シード一括シミュレーション（draw スキップで高速統計集計）
+uk check game.rb scene=play bot=human --seeds 1..20 --frames 1800 --no-draw --stats
+
+# 人間プレイの入力録画（ウィンドウ終了または F10 で保存、シード自動記録・RLE 圧縮）
+uk run game.rb --record play.json
+
+# 確定入力の再生・状態トレース出力
+uk check game.rb --inputs play.json --trace trace.json --trace-vars px,py,hp --stats
+
+# 同じ確定入力で連続フレームのフィルムストリップ PNG を撮影して目視確認
+uk run game.rb --inputs play.json --strip tmp/strip.png --frames 1..120 --step 10
+
+# アセットのヘッドレス検証・PNG 出力（GUI 待機を防ぐため必ずフラグを付ける）
+uk spr game.rb -s
+uk map game.rb -s
+uk sfx game.rb --check-only -q
+```
+
+---
+
+## 3. クレジット・ライセンス
+
+このスキル（`usakame-gamedev`）は、abagames 氏による **[agentic-gamedev-skills](https://github.com/abagames/agentic-gamedev-skills)**（MIT License）の知見をベースに、Usakame エンジンの仕様および CLI ワークフロー向けに改変・最適化したものです。ライセンス全文は同ディレクトリの [LICENSE](LICENSE) を参照してください。

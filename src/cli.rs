@@ -96,6 +96,7 @@ pub enum CliAction {
         strip_step: u32,
         gacha: bool,
         inputs_path: Option<PathBuf>,
+        record_output: Option<OutputTarget>,
         seed: Option<u64>,
         trace_output: Option<PathBuf>,
         trace_vars: Vec<String>,
@@ -144,7 +145,7 @@ pub enum CliAction {
         rotate: bool,
         print_only: bool,
     },
-    /// `uk check [script.rb] [--frames <N>] [--gacha] [--strict] [--stats] [-a key=val]` (ヘッドレス構文・実行検証)
+    /// `uk check [script.rb] [--frames <N>] [--gacha] [--strict] [--stats] [--seeds <spec>] [--no-draw] [-a key=val]` (ヘッドレス構文・実行検証)
     Check {
         script_path: PathBuf,
         script_args: Vec<String>,
@@ -153,8 +154,10 @@ pub enum CliAction {
         gacha: bool,
         strict: bool,
         stats: bool,
+        no_draw: bool,
         inputs_path: Option<PathBuf>,
         seed: Option<u64>,
+        seeds: Option<Vec<u64>>,
         trace_output: Option<PathBuf>,
         trace_vars: Vec<String>,
     },
@@ -249,6 +252,7 @@ USAGE:
         --step <N>                      Frame interval for --strip capture (default: 15)
         -g, --gacha, --mash             Enable random button mashing during auto-capture
         --inputs <play.json>            Replay deterministic input sequence from JSON file
+        --record [play.json]            Record human gameplay inputs to --inputs-compatible JSON
         --seed <N>                      Fix random seed for deterministic execution
         --trace <trace.json>            Record per-frame inputs, states, and events to JSON
         --trace-vars <v1,v2,...>        Auto-sample global variables each frame into trace JSON
@@ -283,6 +287,8 @@ USAGE:
         --stats                         Print gameplay metrics, activity stats, and hook results
         --inputs <play.json>            Replay deterministic input sequence from JSON file
         --seed <N>                      Fix random seed for deterministic verification
+        --seeds <spec>                  Run batch simulation across multiple seeds (e.g. 1..20, 1..=20, 1,2,5)
+        --no-draw                       Skip draw() calls in headless loop for fast logic simulation
         --trace <trace.json>            Record per-frame inputs, states, and events to JSON
         --trace-vars <v1,v2,...>        Auto-sample global variables each frame into trace JSON
     uk build [script.rb] [-o <output>]  Build a standalone single binary from script
@@ -361,6 +367,7 @@ where
                 strip_step: 15,
                 gacha: false,
                 inputs_path: None,
+                record_output: None,
                 seed: None,
                 trace_output: None,
                 trace_vars: Vec::new(),
@@ -902,7 +909,8 @@ fn should_treat_output_arg_as_omitted(
     let lower_trimmed = trimmed.to_ascii_lowercase();
     let has_media_ext = lower_trimmed.ends_with(".png")
         || lower_trimmed.ends_with(".gif")
-        || lower_trimmed.ends_with(".wav");
+        || lower_trimmed.ends_with(".wav")
+        || lower_trimmed.ends_with(".json");
     if !has_media_ext
         && !trimmed.contains('/')
         && !trimmed.contains('\\')
@@ -1083,6 +1091,7 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
     let mut strip_step: u32 = 15;
     let mut gacha: bool = false;
     let mut with_edit: Option<EditorKind> = None;
+    let mut record_output: Option<OutputTarget> = None;
     let mut replay_opts = ReplayTraceCliOpts::default();
 
     let mut i = 0;
@@ -1210,6 +1219,36 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
             "-g" | "--gacha" | "--mash" | "--fuzz" => {
                 gacha = true;
             }
+            "--record" => {
+                if let Some(next) = args.get(i + 1)
+                    && !should_treat_output_arg_as_omitted(next, false, false)
+                {
+                    i += 1;
+                    let mut p = PathBuf::from(next);
+                    let is_dir_like =
+                        next.ends_with('/') || next.ends_with('\\') || p.is_dir();
+                    if !is_dir_like && p.extension().is_none() {
+                        p.set_extension("json");
+                    }
+                    record_output = Some(OutputTarget::Path(p));
+                } else {
+                    record_output = Some(OutputTarget::Auto);
+                }
+            }
+            arg if arg.starts_with("--record=") => {
+                let val = &arg["--record=".len()..];
+                if val.is_empty() {
+                    record_output = Some(OutputTarget::Auto);
+                } else {
+                    let mut p = PathBuf::from(val);
+                    let is_dir_like =
+                        val.ends_with('/') || val.ends_with('\\') || p.is_dir();
+                    if !is_dir_like && p.extension().is_none() {
+                        p.set_extension("json");
+                    }
+                    record_output = Some(OutputTarget::Path(p));
+                }
+            }
             "--" => {
                 i += 1;
                 while i < args.len() {
@@ -1247,6 +1286,10 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
         i += 1;
     }
 
+    if replay_opts.inputs_path.is_some() && record_output.is_some() {
+        return Err("Cannot specify both --inputs and --record".to_string());
+    }
+
     let script_path = script_path.unwrap_or_else(|| PathBuf::from("game.rb"));
     if let Some(editor_kind) = with_edit {
         return Ok(CliAction::RunWithEdit {
@@ -1277,10 +1320,69 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
         strip_step,
         gacha,
         inputs_path: replay_opts.inputs_path,
+        record_output,
         seed: replay_opts.seed,
         trace_output: replay_opts.trace_output,
         trace_vars: replay_opts.trace_vars,
     })
+}
+
+/// `--seeds <spec>` をパースする。`1..20` / `1..=20`（両端含む範囲指定）および `1,2,5`（カンマ区切り）に対応。
+pub fn parse_seeds_spec(spec: &str) -> Result<Vec<u64>, String> {
+    const MAX_SEEDS_COUNT: usize = 10_000;
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err("Empty seed specification for --seeds".to_string());
+    }
+    let mut seeds = Vec::new();
+    for raw_part in trimmed.split(',') {
+        let part = raw_part.trim();
+        if part.is_empty() {
+            return Err(format!("Invalid seed specification '{}': empty item", spec));
+        }
+        if let Some((start_str, end_str)) = part.split_once("..=").or_else(|| part.split_once(".."))
+        {
+            let start = start_str
+                .trim()
+                .parse::<u64>()
+                .map_err(|_| format!("Invalid start seed in '{}'", spec))?;
+            let end = end_str
+                .trim()
+                .parse::<u64>()
+                .map_err(|_| format!("Invalid end seed in '{}'", spec))?;
+            if end < start {
+                return Err(format!(
+                    "Invalid seed range '{}' (expected start <= end)",
+                    part
+                ));
+            }
+            let count = (end - start).saturating_add(1);
+            if count as usize > MAX_SEEDS_COUNT || seeds.len().saturating_add(count as usize) > MAX_SEEDS_COUNT {
+                return Err(format!(
+                    "Seed range '{}' exceeds maximum allowed count ({})",
+                    spec, MAX_SEEDS_COUNT
+                ));
+            }
+            for s in start..=end {
+                seeds.push(s);
+            }
+        } else {
+            let val = part
+                .parse::<u64>()
+                .map_err(|_| format!("Invalid seed value '{}' in --seeds", part))?;
+            if seeds.len() >= MAX_SEEDS_COUNT {
+                return Err(format!(
+                    "Seed list '{}' exceeds maximum allowed count ({})",
+                    spec, MAX_SEEDS_COUNT
+                ));
+            }
+            seeds.push(val);
+        }
+    }
+    if seeds.is_empty() {
+        return Err(format!("No seeds specified in '{}'", spec));
+    }
+    Ok(seeds)
 }
 
 fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
@@ -1291,6 +1393,8 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
     let mut gacha: bool = false;
     let mut strict: bool = false;
     let mut stats: bool = false;
+    let mut no_draw: bool = false;
+    let mut seeds: Option<Vec<u64>> = None;
     let mut replay_opts = ReplayTraceCliOpts::default();
 
     let mut i = 0;
@@ -1331,6 +1435,20 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
             "--stats" => {
                 stats = true;
             }
+            "--no-draw" => {
+                no_draw = true;
+            }
+            "--seeds" => {
+                i += 1;
+                let spec = args
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --seeds".to_string())?;
+                seeds = Some(parse_seeds_spec(spec)?);
+            }
+            arg if arg.starts_with("--seeds=") => {
+                let spec = &arg["--seeds=".len()..];
+                seeds = Some(parse_seeds_spec(spec)?);
+            }
             "--" => {
                 i += 1;
                 while i < args.len() {
@@ -1368,6 +1486,10 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
         i += 1;
     }
 
+    if replay_opts.seed.is_some() && seeds.is_some() {
+        return Err("Cannot specify both --seed and --seeds".to_string());
+    }
+
     Ok(CliAction::Check {
         script_path: script_path.unwrap_or_else(|| PathBuf::from("game.rb")),
         script_args,
@@ -1376,8 +1498,10 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
         gacha,
         strict,
         stats,
+        no_draw,
         inputs_path: replay_opts.inputs_path,
         seed: replay_opts.seed,
+        seeds,
         trace_output: replay_opts.trace_output,
         trace_vars: replay_opts.trace_vars,
     })
@@ -2592,6 +2716,7 @@ Usakame のスクリプト実行環境は軽量 Ruby VM **mrubyedge** です。�
 
 * **[docs/mrubyedge_api.md](docs/mrubyedge_api.md)**: mrubyedge で利用可能な Ruby 標準クラス・メソッド一覧、および未実装メソッドと代替コード集。
 * **[docs/api.md](docs/api.md)**: Usakame エンジン固有の描画・入力・タイルマップ・バンク・サウンド API（`cls`, `spr`, `blt`, `btn`, `map`, `sfx`, `music` 等）。
+* **[.agents/skills/usakame-gamedev/SKILL.md](.agents/skills/usakame-gamedev/SKILL.md)**: コンセプト設計・不変条件（`uk_verify` / `check_balance`）・複数シード統計調整・手触り仕上げまでを回す自律ゲーム開発ワークフロースキル。
 * **[.agents/skills/usakame-sprite/SKILL.md](.agents/skills/usakame-sprite/SKILL.md)** / **[usakame-sprite-fast](.agents/skills/usakame-sprite-fast/SKILL.md)**: スプライト（`@SPRITE`）やカスタムパレット（`@PALETTE`）生成用のスキルガイド。
 * **`refs/examples/*.rb`**（存在する場合、または `uk examples refs/examples` でいつでも展開可能）: 実践的なサンプルゲーム群（アクション、サバイバー、RPG、エディタ等）。
 
@@ -2634,11 +2759,17 @@ Usakame のスクリプト実行環境は軽量 Ruby VM **mrubyedge** です。�
   uk check game.rb stage=4 --arg god -g
   # レイアウトはみ出し・未使用リソース等の [WARNING] を失敗扱いにする厳格モード
   uk check game.rb --strict
+  # 決定論的な入力スクリプト再生・乱数シード固定・状態トレース・プレイ統計
+  uk check game.rb --inputs play.json --seed 42 --trace trace.json --trace-vars px,py,hp --stats
+  # 複数シード一括シミュレーション（--no-draw で draw をスキップし高速に mean/min/max/median を集計）
+  uk check game.rb scene=play bot=human --seeds 1..20 --frames 1800 --no-draw --stats
   ```
   コードを生成・編集した直後は、まずこのコマンドを実行してクラッシュしないことを確認してください。
-* **ゲームの起動（ホットリロード対応）**:
+* **ゲームの起動（ホットリロード対応）＆ 人間プレイの入力録画**:
   ```bash
   uk run game.rb
+  # 人間プレイの入力を --inputs 互換 JSON（シード付き・RLE圧縮）へ録画（終了時または F10 で保存）
+  uk run game.rb --record play.json
   ```
 * **ゲームとエディタ（スプライト／タイルマップ）の同時起動**:
   ```bash
@@ -2655,6 +2786,8 @@ Usakame のスクリプト実行環境は軽量 Ruby VM **mrubyedge** です。�
   uk run game.rb -s --frames 60
   # 明示パス指定も可能
   uk run game.rb --screenshot screenshots/check.png --frames 60
+  # 連続フレームのフィルムストリップ PNG を 1 枚に合成して動き・手触りを目視確認
+  uk run game.rb --inputs play.json --strip --frames 1..120 --step 10
   ```
   また、スプライト・サウンド・タイルマップ単体をヘッドレス検証・画像出力する場合は、**必ず `-s`（自動連番またはパス指定）、`--wav`、`--no-play`、または `--check-only` を付与してください**（これらのフラグを省略すると人間向けの対話ライブプレビューウィンドウが起動して待機します）：
   ```bash
