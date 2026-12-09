@@ -17594,9 +17594,13 @@ fn main() {
         cli::CliAction::Browser {
             script_path,
             port,
+            host,
+            pad,
             open_browser,
         } => {
-            if let Err(err) = cli::cmd_browser(&script_path, port, open_browser) {
+            if let Err(err) =
+                cli::cmd_browser(&script_path, port, host.as_deref(), pad, open_browser)
+            {
                 eprintln!("Error: {}", err);
                 std::process::exit(1);
             }

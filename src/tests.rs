@@ -709,7 +709,32 @@ fn test_cli_arg_parsing() {
         cli::CliAction::Browser {
             script_path: std::path::PathBuf::from("game.rb"),
             port: Some(3000),
+            host: None,
+            pad: false,
             open_browser: false,
+        }
+    );
+
+    let browser_pad_act = cli::parse_cli_args(
+        [
+            "uk",
+            "browser",
+            "examples/01_hello.rb",
+            "--pad",
+            "--host",
+            "0.0.0.0",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    assert_eq!(
+        browser_pad_act,
+        cli::CliAction::Browser {
+            script_path: std::path::PathBuf::from("examples/01_hello.rb"),
+            port: None,
+            host: Some("0.0.0.0".to_string()),
+            pad: true,
+            open_browser: true,
         }
     );
 

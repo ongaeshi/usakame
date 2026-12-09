@@ -119,10 +119,12 @@ pub enum CliAction {
         script_path: PathBuf,
         output_path: Option<PathBuf>,
     },
-    /// `uk browser <script.rb> [-p <port>] [--no-open]` (ブラウザ実行)
+    /// `uk browser <script.rb> [-p <port>] [--host <addr>] [--pad] [--no-open]` (ブラウザ実行)
     Browser {
         script_path: PathBuf,
         port: Option<u16>,
+        host: Option<String>,
+        pad: bool,
         open_browser: bool,
     },
     /// `uk encode <image.png> [--id <start_id>] [--tile <WxH>]` (PNGをBase64スプライト記法に変換)
@@ -292,7 +294,11 @@ USAGE:
         --trace <trace.json>            Record per-frame inputs, states, and events to JSON
         --trace-vars <v1,v2,...>        Auto-sample global variables each frame into trace JSON
     uk build [script.rb] [-o <output>]  Build a standalone single binary from script
-    uk browser [script.rb] [-p <port>]  Run script in the browser with live hot-reload
+    uk browser [script.rb] [options]    Run script in the browser with live hot-reload
+        -p, --port <port>               Port to bind HTTP server (default: 8080..8099)
+        --host <addr>                   Bind address (e.g. 0.0.0.0 for LAN mobile testing)
+        --pad                           Enable on-screen virtual gamepad (?pad=1)
+        --no-open                       Do not automatically open the browser
     uk pack [script.rb] [-o <output>]   Pack external resources into single standalone script
     uk unpack [script.rb]               Unpack resources from script into .spr, .map, .sfx files
     uk save-init [script.rb] [options]  Initialize or rotate save_id / save_salt in config(...)
@@ -440,6 +446,8 @@ where
         "browser" => {
             let mut script_path: Option<PathBuf> = None;
             let mut port: Option<u16> = None;
+            let mut host: Option<String> = None;
+            let mut pad = false;
             let mut open_browser = true;
             let mut i = 1;
             while i < rest.len() {
@@ -453,6 +461,19 @@ where
                             .parse::<u16>()
                             .map_err(|_| format!("Invalid port number: {}", p_str))?;
                         port = Some(p);
+                    }
+                    "--host" => {
+                        i += 1;
+                        let h_str = rest
+                            .get(i)
+                            .ok_or_else(|| "Missing argument for --host".to_string())?;
+                        if h_str.trim().is_empty() {
+                            return Err("Host address cannot be empty".to_string());
+                        }
+                        host = Some(h_str.clone());
+                    }
+                    "--pad" => {
+                        pad = true;
                     }
                     "--no-open" => {
                         open_browser = false;
@@ -473,6 +494,8 @@ where
             Ok(CliAction::Browser {
                 script_path: script_path.unwrap_or_else(|| PathBuf::from("game.rb")),
                 port,
+                host,
+                pad,
                 open_browser,
             })
         }
@@ -2070,6 +2093,8 @@ fn default_output_binary_path(script_path: &Path) -> PathBuf {
 pub fn cmd_browser(
     script_path: &Path,
     preferred_port: Option<u16>,
+    host: Option<&str>,
+    pad: bool,
     open_browser: bool,
 ) -> Result<(), String> {
     // 1. 初回スクリプトのコンパイル検証
@@ -2080,13 +2105,30 @@ pub fn cmd_browser(
     let wasm_bytes = locate_or_build_wasm()?;
 
     // 3. ローカル HTTP サーバーのバインド
-    let listener = bind_local_server(preferred_port)?;
+    let bind_host = host.unwrap_or("127.0.0.1");
+    let listener = bind_local_server(bind_host, preferred_port)?;
     let local_addr = listener
         .local_addr()
         .map_err(|e| format!("Failed to get local server address: {}", e))?;
-    let url = format!("http://127.0.0.1:{}", local_addr.port());
+    let display_host = if bind_host == "0.0.0.0" || bind_host == "::" {
+        "127.0.0.1"
+    } else {
+        bind_host
+    };
+    let query = if pad { "/?pad=1" } else { "" };
+    let url = format!("http://{}:{}{}", display_host, local_addr.port(), query);
 
-    println!("Running `{}` in browser at {}", script_path.display(), url);
+    if bind_host != "127.0.0.1" {
+        println!(
+            "Running `{}` in browser on {}:{} (local: {})",
+            script_path.display(),
+            bind_host,
+            local_addr.port(),
+            url
+        );
+    } else {
+        println!("Running `{}` in browser at {}", script_path.display(), url);
+    }
     println!("Editing `{}` will automatically hot-reload in the browser.", script_path.display());
     println!("Press Ctrl+C to stop the server.");
 
@@ -2160,19 +2202,20 @@ pub fn cmd_browser(
     Ok(())
 }
 
-fn bind_local_server(preferred_port: Option<u16>) -> Result<TcpListener, String> {
+fn bind_local_server(host: &str, preferred_port: Option<u16>) -> Result<TcpListener, String> {
     if let Some(port) = preferred_port {
-        return TcpListener::bind(("127.0.0.1", port))
-            .map_err(|e| format!("Failed to bind to 127.0.0.1:{}: {}", port, e));
+        return TcpListener::bind((host, port))
+            .map_err(|e| format!("Failed to bind to {}:{}: {}", host, port, e));
     }
 
     for port in 8080..=8099 {
-        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+        if let Ok(listener) = TcpListener::bind((host, port)) {
             return Ok(listener);
         }
     }
 
-    TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("Failed to bind local server: {}", e))
+    TcpListener::bind((host, 0))
+        .map_err(|e| format!("Failed to bind local server on {}: {}", host, e))
 }
 
 fn handle_http_client(
