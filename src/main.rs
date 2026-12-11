@@ -17605,6 +17605,28 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        cli::CliAction::ExportWeb {
+            output_dir,
+            scripts,
+            thumb_mode,
+            thumb_frame,
+            title,
+            pad,
+            release_wasm,
+        } => {
+            if let Err(err) = cli::cmd_export_web(
+                &output_dir,
+                &scripts,
+                thumb_mode,
+                thumb_frame,
+                title.as_deref(),
+                pad,
+                release_wasm,
+            ) {
+                eprintln!("Error: {}", err);
+                std::process::exit(1);
+            }
+        }
         cli::CliAction::Encode {
             image_path,
             start_id,

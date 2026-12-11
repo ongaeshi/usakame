@@ -738,6 +738,58 @@ fn test_cli_arg_parsing() {
         }
     );
 
+    let export_web_default = cli::parse_cli_args(
+        ["uk", "export", "web", "dist/", "a.rb", "b.rb"].map(String::from),
+    )
+    .unwrap();
+    assert_eq!(
+        export_web_default,
+        cli::CliAction::ExportWeb {
+            output_dir: std::path::PathBuf::from("dist/"),
+            scripts: vec![
+                std::path::PathBuf::from("a.rb"),
+                std::path::PathBuf::from("b.rb"),
+            ],
+            thumb_mode: cli::ThumbMode::Auto,
+            thumb_frame: 60,
+            title: None,
+            pad: false,
+            release_wasm: false,
+        }
+    );
+
+    let export_web_opts = cli::parse_cli_args(
+        [
+            "uk",
+            "export",
+            "web",
+            "out",
+            "games/",
+            "--thumb",
+            "manual",
+            "--thumb-frame",
+            "120",
+            "--title",
+            "My Arcade",
+            "--pad",
+            "--release",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    assert_eq!(
+        export_web_opts,
+        cli::CliAction::ExportWeb {
+            output_dir: std::path::PathBuf::from("out"),
+            scripts: vec![std::path::PathBuf::from("games/")],
+            thumb_mode: cli::ThumbMode::Manual,
+            thumb_frame: 120,
+            title: Some("My Arcade".to_string()),
+            pad: true,
+            release_wasm: true,
+        }
+    );
+
     let encode_act = cli::parse_cli_args(
         ["uk", "encode", "sheet.png", "--id", "10", "--tile", "16x16"].map(String::from),
     )
@@ -10521,6 +10573,83 @@ fn test_phase5_5_step8_usakame_gamedev_skill_bundle() {
     assert!(agents_md.contains("--no-draw"));
     assert!(agents_md.contains("--record"));
     assert!(agents_md.contains("--strip"));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_export_web_single_and_multi_portal() {
+    let temp_dir = std::env::temp_dir().join("uk_test_export_web");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    let games_dir = temp_dir.join("games");
+    std::fs::create_dir_all(&games_dir).unwrap();
+
+    let game_a = games_dir.join("alpha.rb");
+    let game_b = games_dir.join("beta.rb");
+    std::fs::write(
+        &game_a,
+        "config(title: \"Alpha Quest\", save_id: \"alpha_1\")\ndef update; end\ndef draw; cls(1); end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &game_b,
+        "config(title: \"Beta Blaster\", save_id: \"beta_1\")\ndef update; end\ndef draw; cls(2); end\n",
+    )
+    .unwrap();
+    // Manual thumbnail override for alpha.rb
+    std::fs::write(games_dir.join("alpha.png"), b"PNG_DUMMY_THUMB").unwrap();
+
+    let dummy_wasm = b"\0asm\x01\0\0\0";
+
+    // 1. Single-game export
+    let single_out = temp_dir.join("dist_single");
+    cli::cmd_export_web_with_wasm(
+        &single_out,
+        &[game_a.clone()],
+        cli::ThumbMode::None,
+        60,
+        None,
+        true,
+        dummy_wasm,
+    )
+    .expect("single export should succeed");
+    assert!(single_out.join("index.html").is_file());
+    assert!(single_out.join("mq_js_bundle.js").is_file());
+    assert!(single_out.join("uk.wasm").is_file());
+    assert!(single_out.join("__uk_bundle.bin").is_file());
+    let single_html = std::fs::read_to_string(single_out.join("index.html")).unwrap();
+    assert!(single_html.contains("data-uk-static=\"1\""));
+    assert!(single_html.contains("data-uk-pad=\"1\""));
+    assert!(single_html.contains("<title>Alpha Quest</title>"));
+
+    // 2. Multi-game directory export with manual thumbnail + text fallback
+    let multi_out = temp_dir.join("dist_multi");
+    cli::cmd_export_web_with_wasm(
+        &multi_out,
+        &[games_dir.clone()],
+        cli::ThumbMode::Manual,
+        60,
+        Some("Usakame Arcade"),
+        false,
+        dummy_wasm,
+    )
+    .expect("multi export should succeed");
+    assert!(multi_out.join("index.html").is_file());
+    assert!(multi_out.join("play.html").is_file());
+    assert!(multi_out.join("mq_js_bundle.js").is_file());
+    assert!(multi_out.join("uk.wasm").is_file());
+    assert!(multi_out.join("games").join("alpha.bin").is_file());
+    assert!(multi_out.join("games").join("beta.bin").is_file());
+    assert!(multi_out.join("thumbs").join("alpha.png").is_file());
+    assert!(!multi_out.join("thumbs").join("beta.png").exists());
+
+    let portal_html = std::fs::read_to_string(multi_out.join("index.html")).unwrap();
+    assert!(portal_html.contains("<title>Usakame Arcade</title>"));
+    assert!(portal_html.contains("2 games"));
+    assert!(portal_html.contains("play.html?game=games/alpha.bin&title=Alpha%20Quest"));
+    assert!(portal_html.contains("play.html?game=games/beta.bin&title=Beta%20Blaster"));
+    assert!(portal_html.contains("thumbs/alpha.png"));
+    assert!(portal_html.contains("card card-text"));
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }

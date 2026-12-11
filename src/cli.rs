@@ -63,6 +63,14 @@ impl OutputTarget {
     }
 }
 
+/// サムネイル生成モード（`uk export web` 用）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThumbMode {
+    Auto,
+    Manual,
+    None,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
     /// `uk new <dir> [--minimal] [--split] [--with-refs] [-t <template>] [-p <prompt>]` (新規プロジェクト作成)
@@ -126,6 +134,16 @@ pub enum CliAction {
         host: Option<String>,
         pad: bool,
         open_browser: bool,
+    },
+    /// `uk export web <out_dir> [scripts...] [--thumb auto|manual|none] [--thumb-frame <N>] [--title <text>] [--pad] [--release]`
+    ExportWeb {
+        output_dir: PathBuf,
+        scripts: Vec<PathBuf>,
+        thumb_mode: ThumbMode,
+        thumb_frame: u32,
+        title: Option<String>,
+        pad: bool,
+        release_wasm: bool,
     },
     /// `uk encode <image.png> [--id <start_id>] [--tile <WxH>]` (PNGをBase64スプライト記法に変換)
     Encode {
@@ -299,6 +317,12 @@ USAGE:
         --host <addr>                   Bind address (e.g. 0.0.0.0 for LAN mobile testing)
         --pad                           Enable on-screen virtual gamepad (?pad=1)
         --no-open                       Do not automatically open the browser
+    uk export web <dir> [scripts...]    Export standalone static HTML/WASM site (single or portal)
+        --thumb <auto|manual|none>      Thumbnail mode (default: auto; prefers <name>.png if present)
+        --thumb-frame <N>               Frame to capture for auto thumbnails (default: 60)
+        --title <text>                  Portal page title for multi-game export (default: Usakame Games)
+        --pad                           Enable on-screen virtual gamepad by default
+        --release                       Prefer/build release uk.wasm for smaller download size
     uk pack [script.rb] [-o <output>]   Pack external resources into single standalone script
     uk unpack [script.rb]               Unpack resources from script into .spr, .map, .sfx files
     uk save-init [script.rb] [options]  Initialize or rotate save_id / save_salt in config(...)
@@ -497,6 +521,89 @@ where
                 host,
                 pad,
                 open_browser,
+            })
+        }
+        "export" => {
+            let target = rest.get(1).map(|s| s.as_str()).unwrap_or("");
+            if target != "web" {
+                return Err(
+                    "Usage: uk export web <out_dir> [script1.rb ...] [--thumb auto|manual|none] [--thumb-frame <N>] [--title <text>] [--pad] [--release]"
+                        .to_string(),
+                );
+            }
+            let mut output_dir: Option<PathBuf> = None;
+            let mut scripts: Vec<PathBuf> = Vec::new();
+            let mut thumb_mode = ThumbMode::Auto;
+            let mut thumb_frame: u32 = 60;
+            let mut title: Option<String> = None;
+            let mut pad = false;
+            let mut release_wasm = false;
+            let mut i = 2;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--thumb" => {
+                        i += 1;
+                        let val = rest
+                            .get(i)
+                            .ok_or_else(|| "Missing argument for --thumb".to_string())?;
+                        thumb_mode = match val.to_ascii_lowercase().as_str() {
+                            "auto" => ThumbMode::Auto,
+                            "manual" => ThumbMode::Manual,
+                            "none" => ThumbMode::None,
+                            _ => {
+                                return Err(format!(
+                                    "Invalid --thumb mode `{}` (expected auto, manual, or none)",
+                                    val
+                                ));
+                            }
+                        };
+                    }
+                    "--thumb-frame" => {
+                        i += 1;
+                        let f_str = rest
+                            .get(i)
+                            .ok_or_else(|| "Missing argument for --thumb-frame".to_string())?;
+                        thumb_frame = f_str
+                            .parse::<u32>()
+                            .map_err(|_| format!("Invalid --thumb-frame value: {}", f_str))?;
+                    }
+                    "--title" => {
+                        i += 1;
+                        let t_str = rest
+                            .get(i)
+                            .ok_or_else(|| "Missing argument for --title".to_string())?;
+                        title = Some(t_str.clone());
+                    }
+                    "--pad" => {
+                        pad = true;
+                    }
+                    "--release" => {
+                        release_wasm = true;
+                    }
+                    arg if arg.starts_with('-') => {
+                        return Err(format!("Unknown option for `uk export web`: {}", arg));
+                    }
+                    arg => {
+                        if output_dir.is_none() {
+                            output_dir = Some(PathBuf::from(arg));
+                        } else {
+                            scripts.push(PathBuf::from(arg));
+                        }
+                    }
+                }
+                i += 1;
+            }
+            let out_dir = output_dir.ok_or_else(|| {
+                "Missing output directory for `uk export web <out_dir> [scripts...]`".to_string()
+            })?;
+            Ok(CliAction::ExportWeb {
+                output_dir: out_dir,
+                scripts,
+                thumb_mode,
+                thumb_frame,
+                title,
+                pad,
+                release_wasm,
             })
         }
         "encode" | "import" => {
@@ -2316,6 +2423,10 @@ fn write_http_response(
 }
 
 fn locate_or_build_wasm() -> Result<Vec<u8>, String> {
+    locate_or_build_wasm_with_mode(false)
+}
+
+fn locate_or_build_wasm_with_mode(prefer_release: bool) -> Result<Vec<u8>, String> {
     if let Ok(custom_path) = std::env::var("UK_WASM_PATH") {
         let p = PathBuf::from(custom_path);
         if p.exists() {
@@ -2325,7 +2436,8 @@ fn locate_or_build_wasm() -> Result<Vec<u8>, String> {
     }
 
     // 実行ファイルと同じディレクトリに uk.wasm がある場合（配布環境など）
-    if let Ok(exe_path) = std::env::current_exe()
+    if !prefer_release
+        && let Ok(exe_path) = std::env::current_exe()
         && let Some(exe_dir) = exe_path.parent()
     {
         let side_by_side = exe_dir.join("uk.wasm");
@@ -2336,12 +2448,14 @@ fn locate_or_build_wasm() -> Result<Vec<u8>, String> {
     }
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let candidates = [
+    let mut candidates = vec![
         PathBuf::from("target/wasm32-unknown-unknown/release/uk.wasm"),
-        PathBuf::from("target/wasm32-unknown-unknown/debug/uk.wasm"),
         manifest_dir.join("target/wasm32-unknown-unknown/release/uk.wasm"),
-        manifest_dir.join("target/wasm32-unknown-unknown/debug/uk.wasm"),
     ];
+    if !prefer_release {
+        candidates.push(PathBuf::from("target/wasm32-unknown-unknown/debug/uk.wasm"));
+        candidates.push(manifest_dir.join("target/wasm32-unknown-unknown/debug/uk.wasm"));
+    }
 
     let src_modified = fs::metadata(manifest_dir.join("src/main.rs"))
         .and_then(|m| m.modified())
@@ -2364,15 +2478,24 @@ fn locate_or_build_wasm() -> Result<Vec<u8>, String> {
     }
 
     // 未ビルドまたはソース更新時は自動で cargo build --target wasm32-unknown-unknown を実行
-    println!("Building WASM runtime (`uk.wasm`)...");
+    if prefer_release {
+        println!("Building WASM runtime (`uk.wasm`, release)...");
+    } else {
+        println!("Building WASM runtime (`uk.wasm`)...");
+    }
     let work_dir = if manifest_dir.join("Cargo.toml").exists() {
         manifest_dir.clone()
     } else {
         PathBuf::from(".")
     };
 
+    let mut args = vec!["build", "--target", "wasm32-unknown-unknown", "--bin", "uk"];
+    if prefer_release {
+        args.push("--release");
+    }
+
     let status = Command::new("cargo")
-        .args(["build", "--target", "wasm32-unknown-unknown", "--bin", "uk"])
+        .args(&args)
         .current_dir(&work_dir)
         .status()
         .map_err(|e| format!("Failed to invoke `cargo build --target wasm32-unknown-unknown`: {}", e))?;
@@ -2384,9 +2507,550 @@ fn locate_or_build_wasm() -> Result<Vec<u8>, String> {
         );
     }
 
-    let built_wasm = work_dir.join("target/wasm32-unknown-unknown/debug/uk.wasm");
+    let profile_dir = if prefer_release { "release" } else { "debug" };
+    let built_wasm = work_dir.join(format!("target/wasm32-unknown-unknown/{}/uk.wasm", profile_dir));
     fs::read(&built_wasm)
         .map_err(|e| format!("Failed to read built WASM `{}`: {}", built_wasm.display(), e))
+}
+
+struct ExportGameEntry {
+    slug: String,
+    title: String,
+    filename: String,
+    thumb_rel: Option<String>,
+}
+
+/// `uk export web <out_dir> [scripts...]` の実装:
+/// 1本または複数本のスクリプトを静的 HTML/WASM サイト（複数時はポータル付き）として書き出す。
+pub fn cmd_export_web(
+    output_dir: &Path,
+    raw_scripts: &[PathBuf],
+    thumb_mode: ThumbMode,
+    thumb_frame: u32,
+    portal_title: Option<&str>,
+    pad: bool,
+    release_wasm: bool,
+) -> Result<(), String> {
+    let wasm_bytes = locate_or_build_wasm_with_mode(release_wasm)?;
+    cmd_export_web_with_wasm(
+        output_dir,
+        raw_scripts,
+        thumb_mode,
+        thumb_frame,
+        portal_title,
+        pad,
+        &wasm_bytes,
+    )
+}
+
+pub(crate) fn cmd_export_web_with_wasm(
+    output_dir: &Path,
+    raw_scripts: &[PathBuf],
+    thumb_mode: ThumbMode,
+    thumb_frame: u32,
+    portal_title: Option<&str>,
+    pad: bool,
+    wasm_bytes: &[u8],
+) -> Result<(), String> {
+    let scripts = expand_export_scripts(raw_scripts)?;
+
+    fs::create_dir_all(output_dir).map_err(|e| {
+        format!(
+            "Failed to create export directory `{}`: {}",
+            output_dir.display(),
+            e
+        )
+    })?;
+
+    fs::write(output_dir.join("mq_js_bundle.js"), WEB_MQ_JS_BUNDLE.as_bytes())
+        .map_err(|e| format!("Failed to write `mq_js_bundle.js`: {}", e))?;
+    fs::write(output_dir.join("uk.wasm"), wasm_bytes)
+        .map_err(|e| format!("Failed to write `uk.wasm`: {}", e))?;
+
+    if scripts.len() == 1 {
+        let script_path = &scripts[0];
+        let (source, tail_data, mrb_bytes) = compile_ruby_script_file(script_path)?;
+        let bundle = pack_bundle(&tail_data, &mrb_bytes);
+        let (title, _save_id) = extract_script_title_and_save_id(&source, script_path);
+
+        fs::write(output_dir.join("__uk_bundle.bin"), &bundle)
+            .map_err(|e| format!("Failed to write `__uk_bundle.bin`: {}", e))?;
+        let html = render_export_player_html(&title, pad);
+        fs::write(output_dir.join("index.html"), html.as_bytes())
+            .map_err(|e| format!("Failed to write `index.html`: {}", e))?;
+
+        println!(
+            "Exported `{}` to `{}/` (standalone static site)",
+            script_path.display(),
+            output_dir.display()
+        );
+        return Ok(());
+    }
+
+    let games_dir = output_dir.join("games");
+    let thumbs_dir = output_dir.join("thumbs");
+    fs::create_dir_all(&games_dir)
+        .map_err(|e| format!("Failed to create `{}`: {}", games_dir.display(), e))?;
+
+    let mut used_slugs = std::collections::HashSet::new();
+    let mut seen_save_ids: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut entries: Vec<ExportGameEntry> = Vec::with_capacity(scripts.len());
+
+    for script_path in &scripts {
+        let (source, tail_data, mrb_bytes) = compile_ruby_script_file(script_path)?;
+        let bundle = pack_bundle(&tail_data, &mrb_bytes);
+        let slug = make_unique_slug(script_path, &mut used_slugs);
+        let (title, save_id) = extract_script_title_and_save_id(&source, script_path);
+
+        if let Some(sid) = save_id {
+            if let Some(prev) = seen_save_ids.insert(sid.clone(), script_path.display().to_string())
+            {
+                eprintln!(
+                    "[WARNING] Duplicate save_id `{}` in `{}` and `{}` (localStorage will collide on same origin).",
+                    sid,
+                    prev,
+                    script_path.display()
+                );
+            }
+        } else {
+            eprintln!(
+                "[WARNING] `{}` has no `save_id:` in config(...); if it uses save_data, localStorage may collide with other games.",
+                script_path.display()
+            );
+        }
+
+        fs::write(games_dir.join(format!("{}.bin", slug)), &bundle)
+            .map_err(|e| format!("Failed to write bundle for `{}`: {}", slug, e))?;
+
+        let thumb_rel =
+            resolve_game_thumbnail(script_path, &slug, &thumbs_dir, thumb_mode, thumb_frame);
+
+        let filename = script_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&slug)
+            .to_string();
+
+        entries.push(ExportGameEntry {
+            slug,
+            title,
+            filename,
+            thumb_rel,
+        });
+    }
+
+    let page_title = portal_title.unwrap_or("Usakame Games");
+    let play_html = render_export_player_html(page_title, pad);
+    fs::write(output_dir.join("play.html"), play_html.as_bytes())
+        .map_err(|e| format!("Failed to write `play.html`: {}", e))?;
+
+    let portal_html = render_export_portal_html(page_title, &entries, pad);
+    fs::write(output_dir.join("index.html"), portal_html.as_bytes())
+        .map_err(|e| format!("Failed to write `index.html`: {}", e))?;
+
+    println!(
+        "Exported {} games to `{}/` (portal + shared WASM runtime)",
+        entries.len(),
+        output_dir.display()
+    );
+    Ok(())
+}
+
+fn expand_export_scripts(raw_scripts: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    if raw_scripts.is_empty() {
+        return Ok(vec![PathBuf::from("game.rb")]);
+    }
+    let mut out = Vec::new();
+    for path in raw_scripts {
+        if path.is_dir() {
+            let mut dir_scripts = Vec::new();
+            let rd = fs::read_dir(path)
+                .map_err(|e| format!("Failed to read directory `{}`: {}", path.display(), e))?;
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("rb"))
+                {
+                    dir_scripts.push(p);
+                }
+            }
+            dir_scripts.sort();
+            if dir_scripts.is_empty() {
+                return Err(format!(
+                    "No .rb scripts found in directory `{}`",
+                    path.display()
+                ));
+            }
+            out.extend(dir_scripts);
+        } else {
+            out.push(path.clone());
+        }
+    }
+    Ok(out)
+}
+
+fn extract_script_title_and_save_id(source: &str, script_path: &Path) -> (String, Option<String>) {
+    let (code, _) = crate::bundle::split_ruby_source_and_tail(source);
+    let title = extract_ruby_kwarg_string(code, "title")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            script_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Usakame Game")
+                .to_string()
+        });
+    let save_id = extract_ruby_kwarg_string(code, "save_id").filter(|s| !s.trim().is_empty());
+    (title, save_id)
+}
+
+fn extract_ruby_kwarg_string(code: &str, key: &str) -> Option<String> {
+    let pattern = format!("{}:", key);
+    let mut search_from = 0;
+    while let Some(rel_idx) = code[search_from..].find(&pattern) {
+        let idx = search_from + rel_idx;
+        let prev_ok = idx == 0
+            || !code[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let after = &code[idx + pattern.len()..];
+        let trimmed = after.trim_start();
+        if prev_ok && (trimmed.starts_with('"') || trimmed.starts_with('\'')) {
+            let quote = trimmed.chars().next()?;
+            let inner = &trimmed[quote.len_utf8()..];
+            if let Some(end_idx) = inner.find(quote) {
+                return Some(inner[..end_idx].to_string());
+            }
+        }
+        search_from = idx + pattern.len();
+    }
+    None
+}
+
+fn make_unique_slug(script_path: &Path, used: &mut std::collections::HashSet<String>) -> String {
+    let stem = script_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("game");
+    let mut base: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if base.is_empty() {
+        base = "game".to_string();
+    }
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{}_{}", base, n);
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn resolve_game_thumbnail(
+    script_path: &Path,
+    slug: &str,
+    thumbs_dir: &Path,
+    mode: ThumbMode,
+    frame: u32,
+) -> Option<String> {
+    if mode == ThumbMode::None {
+        return None;
+    }
+
+    let stem = script_path.file_stem().and_then(|s| s.to_str()).unwrap_or(slug);
+    for ext in ["png", "jpg", "jpeg", "webp"] {
+        let mut candidates = vec![script_path.with_extension(ext)];
+        if let Some(parent) = script_path.parent() {
+            candidates.push(parent.join("thumbs").join(format!("{}.{}", stem, ext)));
+        }
+        for cand in candidates {
+            if cand.is_file() {
+                if let Err(e) = fs::create_dir_all(thumbs_dir) {
+                    eprintln!("[WARNING] Failed to create thumbs dir: {}", e);
+                    return None;
+                }
+                let dest_name = format!("{}.{}", slug, ext);
+                let dest = thumbs_dir.join(&dest_name);
+                if let Err(e) = fs::copy(&cand, &dest) {
+                    eprintln!(
+                        "[WARNING] Failed to copy thumbnail `{}`: {}",
+                        cand.display(),
+                        e
+                    );
+                    return None;
+                }
+                return Some(format!("thumbs/{}", dest_name));
+            }
+        }
+    }
+
+    if mode == ThumbMode::Manual {
+        return None;
+    }
+
+    if let Err(e) = fs::create_dir_all(thumbs_dir) {
+        eprintln!("[WARNING] Failed to create thumbs dir: {}", e);
+        return None;
+    }
+    let out_name = format!("{}.png", slug);
+    let out_png = thumbs_dir.join(&out_name);
+    let Ok(exe) = std::env::current_exe() else {
+        return None;
+    };
+    let status = Command::new(exe)
+        .arg("run")
+        .arg(script_path)
+        .arg("-s")
+        .arg(&out_png)
+        .arg("--frames")
+        .arg(frame.to_string())
+        .status();
+
+    match status {
+        Ok(st) if st.success() && out_png.is_file() => Some(format!("thumbs/{}", out_name)),
+        Ok(_) => {
+            eprintln!(
+                "[WARNING] Failed to auto-capture thumbnail for `{}`; falling back to text card.",
+                script_path.display()
+            );
+            None
+        }
+        Err(e) => {
+            eprintln!(
+                "[WARNING] Failed to run thumbnail capture for `{}`: {}; falling back to text card.",
+                script_path.display(),
+                e
+            );
+            None
+        }
+    }
+}
+
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn url_encode_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+    }
+    out
+}
+
+fn render_export_player_html(title: &str, pad: bool) -> String {
+    let attrs = if pad {
+        r#"<html lang="ja" data-uk-static="1" data-uk-pad="1">"#
+    } else {
+        r#"<html lang="ja" data-uk-static="1">"#
+    };
+    let esc_title = html_escape(title);
+    WEB_INDEX_HTML
+        .replacen(r#"<html lang="ja">"#, attrs, 1)
+        .replacen(
+            "<title>Usakame Retro Engine</title>",
+            &format!("<title>{}</title>", esc_title),
+            1,
+        )
+        .replacen("Usakame Retro Engine (256x256)", &esc_title, 1)
+}
+
+fn render_export_portal_html(
+    portal_title: &str,
+    entries: &[ExportGameEntry],
+    pad: bool,
+) -> String {
+    let esc_portal = html_escape(portal_title);
+    let mut cards = String::new();
+    for entry in entries {
+        let esc_title = html_escape(&entry.title);
+        let esc_file = html_escape(&entry.filename);
+        let pad_q = if pad { "&pad=1" } else { "" };
+        let href = format!(
+            "play.html?game=games/{}.bin&title={}{}",
+            url_encode_component(&entry.slug),
+            url_encode_component(&entry.title),
+            pad_q
+        );
+        let thumb_html = if let Some(ref thumb_rel) = entry.thumb_rel {
+            format!(
+                r#"<div class="thumb-wrap"><img src="{}" alt="{}" loading="lazy"></div>"#,
+                html_escape(thumb_rel),
+                esc_title
+            )
+        } else {
+            String::new()
+        };
+        let card_class = if entry.thumb_rel.is_some() {
+            "card"
+        } else {
+            "card card-text"
+        };
+        cards.push_str(&format!(
+            r#"<a class="{}" href="{}">{}<div class="card-body"><div class="card-title">{}</div><div class="card-meta"><span>{}</span><span class="play-badge">PLAY</span></div></div></a>"#,
+            card_class, href, thumb_html, esc_title, esc_file
+        ));
+    }
+
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>{title}</title>
+    <style>
+        * {{ box-sizing: border-box; }}
+        body {{
+            margin: 0;
+            padding: 20px 16px 40px;
+            background: #0d1117;
+            color: #fff1e8;
+            font-family: monospace;
+            min-height: 100dvh;
+        }}
+        header {{
+            max-width: 1080px;
+            margin: 0 auto 20px;
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 12px;
+            border-bottom: 2px solid #5f574f;
+            padding-bottom: 10px;
+        }}
+        h1 {{
+            margin: 0;
+            font-size: 20px;
+            color: #fff1e8;
+        }}
+        .count {{
+            font-size: 13px;
+            color: #29adff;
+        }}
+        .grid {{
+            max-width: 1080px;
+            margin: 0 auto;
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+            gap: 16px;
+        }}
+        .card {{
+            display: flex;
+            flex-direction: column;
+            text-decoration: none;
+            color: inherit;
+            background: #161b22;
+            border: 2px solid #5f574f;
+            border-radius: 6px;
+            overflow: hidden;
+            transition: transform 0.1s, border-color 0.1s;
+        }}
+        .card:hover, .card:focus-visible {{
+            border-color: #29adff;
+            transform: translateY(-2px);
+            outline: none;
+        }}
+        .thumb-wrap {{
+            width: 100%;
+            aspect-ratio: 1 / 1;
+            background: #000000;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border-bottom: 1px solid #5f574f;
+        }}
+        .thumb-wrap img {{
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            image-rendering: pixelated;
+            image-rendering: crisp-edges;
+        }}
+        .card-body {{
+            padding: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            flex: 1;
+            justify-content: space-between;
+        }}
+        .card-text .card-body {{
+            min-height: 96px;
+        }}
+        .card-title {{
+            font-size: 15px;
+            font-weight: bold;
+            color: #fff1e8;
+            word-break: break-word;
+        }}
+        .card-meta {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            font-size: 11px;
+            color: #c2c3c7;
+        }}
+        .play-badge {{
+            background: #1d2b53;
+            color: #29adff;
+            border: 1px solid #29adff;
+            border-radius: 3px;
+            padding: 2px 6px;
+            font-weight: bold;
+        }}
+    </style>
+</head>
+<body>
+    <header>
+        <h1>{title}</h1>
+        <span class="count">{count} games</span>
+    </header>
+    <main class="grid">
+        {cards}
+    </main>
+</body>
+</html>
+"#,
+        title = esc_portal,
+        count = entries.len(),
+        cards = cards
+    )
 }
 
 fn open_url_in_browser(url: &str) {

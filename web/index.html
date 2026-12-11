@@ -615,10 +615,15 @@
 
             const params = new URLSearchParams(window.location.search);
             const padParam = params.get("pad");
+            const defaultPad = document.documentElement.dataset.ukPad;
             const isTouchDevice =
                 (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ||
                 (navigator.maxTouchPoints && navigator.maxTouchPoints > 0);
-            const initialPadVisible = padParam === "1" ? true : padParam === "0" ? false : Boolean(isTouchDevice);
+            const initialPadVisible =
+                padParam === "1" ? true :
+                padParam === "0" ? false :
+                defaultPad === "1" ? true :
+                Boolean(isTouchDevice);
             setPadVisible(initialPadVisible);
 
             padToggleBtn.addEventListener("click", (e) => {
@@ -628,6 +633,44 @@
         })();
     </script>
     <script>
+        (function () {
+            const params = new URLSearchParams(window.location.search);
+            const customBundle = params.get("game") || params.get("bundle");
+            const customTitle = params.get("title");
+            if (customTitle) {
+                document.title = customTitle;
+                const st = document.getElementById("status");
+                if (st) st.textContent = customTitle;
+            }
+            if (customBundle) {
+                const rewriteBundleUrl = (url) => {
+                    if (typeof url !== "string") return url;
+                    if (url === "__uk_bundle.bin" || url.startsWith("__uk_bundle.bin?")) {
+                        const qIdx = url.indexOf("?");
+                        if (qIdx >= 0) {
+                            const sep = customBundle.includes("?") ? "&" : "?";
+                            return customBundle + sep + url.slice(qIdx + 1);
+                        }
+                        return customBundle;
+                    }
+                    return url;
+                };
+                const origOpen = XMLHttpRequest.prototype.open;
+                XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+                    return origOpen.call(this, method, rewriteBundleUrl(url), ...rest);
+                };
+                if (typeof window.fetch === "function") {
+                    const origFetch = window.fetch;
+                    window.fetch = function (input, init) {
+                        if (typeof input === "string") {
+                            return origFetch.call(this, rewriteBundleUrl(input), init);
+                        }
+                        return origFetch.call(this, input, init);
+                    };
+                }
+            }
+        })();
+
         const canvasEl = document.getElementById("glcanvas");
         const statusEl = document.getElementById("status");
         canvasEl.focus();
@@ -635,8 +678,12 @@
 
         load("uk.wasm");
 
-        // Connect to uk browser hot-reload SSE endpoint if available
-        if (typeof EventSource !== "undefined") {
+        // Connect to uk browser hot-reload SSE endpoint if available (skip in static export mode)
+        const isStaticMode =
+            document.documentElement.dataset.ukStatic === "1" ||
+            new URLSearchParams(window.location.search).has("game") ||
+            new URLSearchParams(window.location.search).has("bundle");
+        if (!isStaticMode && typeof EventSource !== "undefined") {
             const es = new EventSource("/__uk_events");
             es.onmessage = (ev) => {
                 if (ev.data === "reload") {
