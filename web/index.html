@@ -676,7 +676,12 @@
         canvasEl.focus();
         window.addEventListener("click", () => canvasEl.focus());
 
-        load("uk.wasm");
+        if (window.location.protocol === "file:") {
+            statusEl.textContent = "Error: file:// cannot load WASM due to browser CORS. Serve via HTTP (e.g. python -m http.server).";
+            statusEl.style.color = "#ff77a8";
+        } else {
+            load("uk.wasm");
+        }
 
         // Connect to uk browser hot-reload SSE endpoint if available (skip in static export mode)
         const isStaticMode =

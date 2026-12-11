@@ -10634,6 +10634,10 @@ fn test_export_web_single_and_multi_portal() {
         dummy_wasm,
     )
     .expect("multi export should succeed");
+
+    // 2b. Wildcard pattern expansion (Windows PowerShell/cmd passes literal `*.rb`)
+    let expanded = cli::expand_export_scripts(&[games_dir.join("*.rb")]).unwrap();
+    assert_eq!(expanded, vec![game_a.clone(), game_b.clone()]);
     assert!(multi_out.join("index.html").is_file());
     assert!(multi_out.join("play.html").is_file());
     assert!(multi_out.join("mq_js_bundle.js").is_file());
@@ -10650,6 +10654,24 @@ fn test_export_web_single_and_multi_portal() {
     assert!(portal_html.contains("play.html?game=games/beta.bin&title=Beta%20Blaster"));
     assert!(portal_html.contains("thumbs/alpha.png"));
     assert!(portal_html.contains("card card-text"));
+
+    // 3. Static HTTP path resolution (for `uk browser <exported_dir>`)
+    assert_eq!(
+        cli::resolve_static_request_path(&multi_out, "/"),
+        Some(multi_out.join("index.html"))
+    );
+    assert_eq!(
+        cli::resolve_static_request_path(&multi_out, "/play.html?game=games/alpha.bin"),
+        Some(multi_out.join("play.html"))
+    );
+    assert_eq!(
+        cli::resolve_static_request_path(&multi_out, "/games/alpha.bin"),
+        Some(multi_out.join("games").join("alpha.bin"))
+    );
+    assert_eq!(
+        cli::resolve_static_request_path(&multi_out, "/../secret.txt"),
+        None
+    );
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }

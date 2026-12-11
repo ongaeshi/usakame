@@ -312,7 +312,7 @@ USAGE:
         --trace <trace.json>            Record per-frame inputs, states, and events to JSON
         --trace-vars <v1,v2,...>        Auto-sample global variables each frame into trace JSON
     uk build [script.rb] [-o <output>]  Build a standalone single binary from script
-    uk browser [script.rb] [options]    Run script in the browser with live hot-reload
+    uk browser [script.rb|dir] [options] Run script or exported static dir in browser
         -p, --port <port>               Port to bind HTTP server (default: 8080..8099)
         --host <addr>                   Bind address (e.g. 0.0.0.0 for LAN mobile testing)
         --pad                           Enable on-screen virtual gamepad (?pad=1)
@@ -2195,8 +2195,8 @@ fn default_output_binary_path(script_path: &Path) -> PathBuf {
     }
 }
 
-/// `uk browser <script.rb>` の実装:
-/// WASM ランタイム (`uk.wasm`) の準備、ローカル HTTP サーバーの起動、スクリプト監視によるホットリロード配信を行う。
+/// `uk browser <script.rb|dir>` の実装:
+/// `.rb` の場合は WASM ランタイム準備＋ホットリロード配信、ディレクトリ／`.html` の場合は静的サイトを配信する。
 pub fn cmd_browser(
     script_path: &Path,
     preferred_port: Option<u16>,
@@ -2204,6 +2204,14 @@ pub fn cmd_browser(
     pad: bool,
     open_browser: bool,
 ) -> Result<(), String> {
+    if script_path.is_dir()
+        || script_path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
+    {
+        return cmd_browser_static_dir(script_path, preferred_port, host, pad, open_browser);
+    }
+
     // 1. 初回スクリプトのコンパイル検証
     let (_initial_source, tail_data, mrb_bytes) = compile_ruby_script_file(script_path)?;
     let initial_bundle = pack_bundle(&tail_data, &mrb_bytes);
@@ -2307,6 +2315,165 @@ pub fn cmd_browser(
     }
 
     Ok(())
+}
+
+fn cmd_browser_static_dir(
+    target_path: &Path,
+    preferred_port: Option<u16>,
+    host: Option<&str>,
+    pad: bool,
+    open_browser: bool,
+) -> Result<(), String> {
+    let (root_dir, initial_rel) = if target_path.is_dir() {
+        (target_path.to_path_buf(), String::new())
+    } else {
+        let parent = target_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let file = target_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("index.html")
+            .to_string();
+        (parent, file)
+    };
+
+    let check_entry = if initial_rel.is_empty() {
+        root_dir.join("index.html")
+    } else {
+        root_dir.join(&initial_rel)
+    };
+    if !check_entry.is_file() {
+        return Err(format!(
+            "Static entry `{}` not found. Run `uk export web {} ...` first.",
+            check_entry.display(),
+            root_dir.display()
+        ));
+    }
+
+    let bind_host = host.unwrap_or("127.0.0.1");
+    let listener = bind_local_server(bind_host, preferred_port)?;
+    let local_addr = listener
+        .local_addr()
+        .map_err(|e| format!("Failed to get local server address: {}", e))?;
+    let display_host = if bind_host == "0.0.0.0" || bind_host == "::" {
+        "127.0.0.1"
+    } else {
+        bind_host
+    };
+    let path_part = if initial_rel.is_empty() {
+        if pad { "/?pad=1".to_string() } else { String::new() }
+    } else if pad {
+        format!("/{}?pad=1", initial_rel)
+    } else {
+        format!("/{}", initial_rel)
+    };
+    let url = format!("http://{}:{}{}", display_host, local_addr.port(), path_part);
+
+    if bind_host != "127.0.0.1" {
+        println!(
+            "Serving static site `{}` on {}:{} (local: {})",
+            root_dir.display(),
+            bind_host,
+            local_addr.port(),
+            url
+        );
+    } else {
+        println!("Serving static site `{}` at {}", root_dir.display(), url);
+    }
+    println!("Press Ctrl+C to stop the server.");
+
+    if open_browser {
+        open_url_in_browser(&url);
+    }
+
+    let root_dir = Arc::new(root_dir);
+    for stream in listener.incoming().flatten() {
+        let root_dir = Arc::clone(&root_dir);
+        std::thread::spawn(move || {
+            handle_static_http_client(stream, &root_dir);
+        });
+    }
+
+    Ok(())
+}
+
+pub(crate) fn resolve_static_request_path(root_dir: &Path, raw_req_path: &str) -> Option<PathBuf> {
+    let clean_path = raw_req_path.split('?').next().unwrap_or("/");
+    let trimmed = clean_path.trim_start_matches('/');
+    let rel_str = if trimmed.is_empty() { "index.html" } else { trimmed };
+
+    let mut rel = PathBuf::new();
+    for seg in rel_str.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains('\\') {
+            return None;
+        }
+        rel.push(seg);
+    }
+
+    let candidate = root_dir.join(rel);
+    if candidate.is_dir() {
+        let idx = candidate.join("index.html");
+        if idx.is_file() { Some(idx) } else { None }
+    } else if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+fn static_content_type(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("html") | Some("htm") => "text/html; charset=utf-8",
+        Some("js") | Some("mjs") => "application/javascript; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        _ => "application/octet-stream",
+    }
+}
+
+fn handle_static_http_client(mut stream: TcpStream, root_dir: &Path) {
+    let mut buf = [0u8; 4096];
+    let Ok(n) = stream.read(&mut buf) else {
+        return;
+    };
+    if n == 0 {
+        return;
+    }
+
+    let req = String::from_utf8_lossy(&buf[..n]);
+    let Some(first_line) = req.lines().next() else {
+        return;
+    };
+    let raw_path = first_line.split_whitespace().nth(1).unwrap_or("/");
+
+    if let Some(file_path) = resolve_static_request_path(root_dir, raw_path)
+        && let Ok(bytes) = fs::read(&file_path)
+    {
+        let _ = write_http_response(&mut stream, "200 OK", static_content_type(&file_path), &bytes);
+    } else {
+        let _ = write_http_response(
+            &mut stream,
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            b"Not Found",
+        );
+    }
 }
 
 fn bind_local_server(host: &str, preferred_port: Option<u16>) -> Result<TcpListener, String> {
@@ -2584,6 +2751,10 @@ pub(crate) fn cmd_export_web_with_wasm(
             script_path.display(),
             output_dir.display()
         );
+        println!(
+            "Tip: Run `uk browser {}` to preview locally, or deploy to GitHub Pages.",
+            output_dir.display()
+        );
         return Ok(());
     }
 
@@ -2654,16 +2825,75 @@ pub(crate) fn cmd_export_web_with_wasm(
         entries.len(),
         output_dir.display()
     );
+    println!(
+        "Tip: Run `uk browser {}` to preview locally, or deploy to GitHub Pages.",
+        output_dir.display()
+    );
     Ok(())
 }
 
-fn expand_export_scripts(raw_scripts: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_pi, mut star_ti) = (None, 0usize);
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+pub(crate) fn expand_export_scripts(raw_scripts: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     if raw_scripts.is_empty() {
         return Ok(vec![PathBuf::from("game.rb")]);
     }
     let mut out = Vec::new();
     for path in raw_scripts {
-        if path.is_dir() {
+        let raw_str = path.to_string_lossy();
+        if raw_str.contains('*') || raw_str.contains('?') {
+            let parent = match path.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p,
+                _ => Path::new("."),
+            };
+            let pat = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| format!("Invalid wildcard pattern `{}`", path.display()))?;
+            let rd = fs::read_dir(parent)
+                .map_err(|e| format!("Failed to read directory `{}`: {}", parent.display(), e))?;
+            let mut matched = Vec::new();
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && let Some(name) = p.file_name().and_then(|s| s.to_str())
+                    && wildcard_match(pat, name)
+                {
+                    matched.push(p);
+                }
+            }
+            matched.sort();
+            if matched.is_empty() {
+                return Err(format!("No files matched pattern `{}`", path.display()));
+            }
+            out.extend(matched);
+        } else if path.is_dir() {
             let mut dir_scripts = Vec::new();
             let rd = fs::read_dir(path)
                 .map_err(|e| format!("Failed to read directory `{}`: {}", path.display(), e))?;
