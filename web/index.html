@@ -49,13 +49,19 @@
         }
         #canvas-wrap {
             grid-area: canvas;
+            width: 100%;
+            height: 100%;
+            min-width: 0;
+            min-height: 0;
             display: flex;
             align-items: center;
             justify-content: center;
+            overflow: hidden;
         }
         #glcanvas {
-            width: min(94vw, calc(100dvh - 220px), 540px);
-            height: min(94vw, calc(100dvh - 220px), 540px);
+            box-sizing: content-box;
+            width: 256px;
+            height: 256px;
             image-rendering: pixelated;
             image-rendering: crisp-edges;
             border: 2px solid #5f574f;
@@ -64,20 +70,21 @@
             outline: none;
             display: block;
         }
-        body.pad-hidden #glcanvas {
-            width: min(90vw, calc(100dvh - 56px), 640px);
-            height: min(90vw, calc(100dvh - 56px), 640px);
-        }
         #status-bar {
             grid-area: status;
             width: 100%;
-            max-width: 640px;
             display: flex;
             align-items: center;
             justify-content: space-between;
             gap: 8px;
             font-size: 12px;
             color: #c2c3c7;
+        }
+        .status-actions {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-shrink: 0;
         }
         #status {
             opacity: 0.85;
@@ -86,7 +93,7 @@
             text-overflow: ellipsis;
             min-width: 0;
         }
-        #pad-toggle {
+        .toolbar-btn {
             flex-shrink: 0;
             cursor: pointer;
             background: #1d2b53;
@@ -100,11 +107,32 @@
             user-select: none;
             -webkit-user-select: none;
         }
-        #pad-toggle.active {
+        .toolbar-btn.active {
             background: #29adff;
             color: #0d1117;
             border-color: #fff1e8;
             font-weight: bold;
+        }
+        html:fullscreen #status-bar,
+        html:-webkit-full-screen #status-bar {
+            display: none;
+        }
+        html:fullscreen #app,
+        html:-webkit-full-screen #app {
+            padding: 0;
+            gap: 0;
+        }
+        html:fullscreen body.pad-hidden #app,
+        html:-webkit-full-screen body.pad-hidden #app {
+            grid-template-rows: 1fr;
+            grid-template-areas: "canvas";
+            padding: 0;
+            gap: 0;
+        }
+        html:fullscreen #glcanvas,
+        html:-webkit-full-screen #glcanvas {
+            border: none;
+            box-shadow: none;
         }
         .vpad-zone {
             display: flex;
@@ -243,20 +271,13 @@
 
         @media (orientation: landscape) {
             body:not(.pad-hidden) #app {
-                grid-template-columns: minmax(136px, 1fr) auto minmax(136px, 1fr);
+                grid-template-columns: minmax(136px, auto) 1fr minmax(136px, auto);
                 grid-template-rows: auto 1fr;
                 grid-template-areas:
                     "status status status"
                     "dpad canvas ab";
                 padding: 4px 12px 8px;
                 gap: 6px;
-            }
-            body:not(.pad-hidden) #status-bar {
-                max-width: 960px;
-            }
-            body:not(.pad-hidden) #glcanvas {
-                width: min(calc(100dvh - 48px), calc(100vw - 320px), 560px);
-                height: min(calc(100dvh - 48px), calc(100vw - 320px), 560px);
             }
             body:not(.pad-hidden) #dpad-zone,
             body:not(.pad-hidden) #ab-zone {
@@ -282,7 +303,10 @@
     <div id="app">
         <div id="status-bar">
             <div id="status">Usakame Retro Engine (256x256)</div>
-            <button id="pad-toggle" type="button" aria-pressed="false">[PAD]</button>
+            <div class="status-actions">
+                <button id="fs-toggle" class="toolbar-btn" type="button" aria-pressed="false">[FULL]</button>
+                <button id="pad-toggle" class="toolbar-btn" type="button" aria-pressed="false">[PAD]</button>
+            </div>
         </div>
         <div id="canvas-wrap">
             <canvas id="glcanvas" tabindex="1"></canvas>
@@ -460,6 +484,21 @@
                     version: 1,
                     name: "usakame_gamepad"
                 });
+
+                miniquad_add_plugin({
+                    register_plugin: function (importObj) {
+                        importObj.env.uk_set_screen_info = function (w, h, tp, tl) {
+                            try {
+                                const title = (tp && tl > 0) ? UTF8ToString(tp, tl) : "";
+                                if (typeof window.__ukSetScreenInfo === "function") {
+                                    window.__ukSetScreenInfo(w >>> 0, h >>> 0, title);
+                                }
+                            } catch (_) {}
+                        };
+                    },
+                    version: 1,
+                    name: "usakame_display"
+                });
             }
         })();
     </script>
@@ -611,6 +650,10 @@
                 if (!visible) {
                     clearAllPointers();
                 }
+                if (typeof window.__ukFitCanvas === "function") {
+                    window.__ukFitCanvas();
+                    requestAnimationFrame(() => window.__ukFitCanvas());
+                }
             }
 
             const params = new URLSearchParams(window.location.search);
@@ -629,6 +672,8 @@
             padToggleBtn.addEventListener("click", (e) => {
                 e.stopPropagation();
                 setPadVisible(!vpad.visible);
+                const c = document.getElementById("glcanvas");
+                if (c) c.focus();
             });
         })();
     </script>
@@ -637,11 +682,116 @@
             const params = new URLSearchParams(window.location.search);
             const customBundle = params.get("game") || params.get("bundle");
             const customTitle = params.get("title");
+            const wrapEl = document.getElementById("canvas-wrap");
+            const canvasEl = document.getElementById("glcanvas");
+            const statusEl = document.getElementById("status");
+            const fsToggleBtn = document.getElementById("fs-toggle");
+
+            function parsePositiveInt(val, fallback) {
+                const n = parseInt(val, 10);
+                return Number.isFinite(n) && n > 0 ? n : fallback;
+            }
+
+            const initW = parsePositiveInt(
+                params.get("w") || document.documentElement.dataset.ukWidth,
+                256
+            );
+            const initH = parsePositiveInt(
+                params.get("h") || document.documentElement.dataset.ukHeight,
+                256
+            );
+
+            const screenState = {
+                width: initW,
+                height: initH,
+                title: customTitle || document.title || "Usakame Retro Engine"
+            };
+
+            function updateStatusText() {
+                if (!statusEl) return;
+                const label = screenState.title || "Usakame Retro Engine";
+                statusEl.textContent = label + " (" + screenState.width + "x" + screenState.height + ")";
+            }
+
+            function fitCanvas() {
+                if (!wrapEl || !canvasEl) return;
+                const style = window.getComputedStyle(canvasEl);
+                const bw = (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0);
+                const bh = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+                const availW = Math.max(1, wrapEl.clientWidth - bw);
+                const availH = Math.max(1, wrapEl.clientHeight - bh);
+                const virtW = Math.max(1, screenState.width);
+                const virtH = Math.max(1, screenState.height);
+                const scale = Math.min(availW / virtW, availH / virtH);
+                const cssW = Math.max(1, Math.floor(virtW * scale));
+                const cssH = Math.max(1, Math.floor(virtH * scale));
+                canvasEl.style.width = cssW + "px";
+                canvasEl.style.height = cssH + "px";
+                if (typeof resize === "function" && typeof wasm_exports !== "undefined" && wasm_exports && wasm_exports.resize) {
+                    resize(canvasEl, wasm_exports.resize);
+                }
+            }
+
+            window.__ukFitCanvas = fitCanvas;
+            window.__ukSetScreenInfo = function (w, h, title) {
+                if (w > 0 && h > 0) {
+                    screenState.width = w;
+                    screenState.height = h;
+                }
+                if (title && !customTitle) {
+                    screenState.title = title;
+                    document.title = title;
+                }
+                updateStatusText();
+                fitCanvas();
+                requestAnimationFrame(fitCanvas);
+            };
+
             if (customTitle) {
                 document.title = customTitle;
-                const st = document.getElementById("status");
-                if (st) st.textContent = customTitle;
             }
+            updateStatusText();
+            fitCanvas();
+
+            if (typeof ResizeObserver !== "undefined" && wrapEl) {
+                const ro = new ResizeObserver(() => fitCanvas());
+                ro.observe(wrapEl);
+            }
+            window.addEventListener("resize", fitCanvas);
+
+            const canFullscreen = Boolean(
+                document.fullscreenEnabled || document.webkitFullscreenEnabled
+            );
+            function syncFullscreenBtn() {
+                if (!fsToggleBtn) return;
+                const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+                fsToggleBtn.classList.toggle("active", isFs);
+                fsToggleBtn.setAttribute("aria-pressed", isFs ? "true" : "false");
+                fsToggleBtn.textContent = isFs ? "[EXIT]" : "[FULL]";
+                fitCanvas();
+                requestAnimationFrame(fitCanvas);
+            }
+            if (fsToggleBtn) {
+                if (!canFullscreen) {
+                    fsToggleBtn.style.display = "none";
+                } else {
+                    fsToggleBtn.addEventListener("click", (e) => {
+                        e.stopPropagation();
+                        const root = document.documentElement;
+                        if (document.fullscreenElement || document.webkitFullscreenElement) {
+                            const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+                            if (exitFn) exitFn.call(document).catch(() => {});
+                        } else {
+                            const reqFn = root.requestFullscreen || root.webkitRequestFullscreen;
+                            if (reqFn) reqFn.call(root).catch(() => {});
+                        }
+                        canvasEl.focus();
+                    });
+                    document.addEventListener("fullscreenchange", syncFullscreenBtn);
+                    document.addEventListener("webkitfullscreenchange", syncFullscreenBtn);
+                }
+            }
+
             if (customBundle) {
                 const rewriteBundleUrl = (url) => {
                     if (typeof url !== "string") return url;

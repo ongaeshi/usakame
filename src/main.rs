@@ -17790,6 +17790,19 @@ static WASM_RELOAD_REQUESTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_arch = "wasm32")]
+unsafe extern "C" {
+    fn uk_set_screen_info(width: u32, height: u32, title_ptr: *const u8, title_len: usize);
+}
+
+#[cfg(target_arch = "wasm32")]
+fn notify_wasm_screen_info(cfg: &AppConfig) {
+    let title = cfg.title.as_bytes();
+    unsafe {
+        uk_set_screen_info(cfg.screen_width, cfg.screen_height, title.as_ptr(), title.len());
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn uk_notify_reload() {
     WASM_RELOAD_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -17827,6 +17840,9 @@ async fn main() {
     };
     let mut cur_virt_w = runtime_opt.as_ref().map(|rt| rt.config.borrow().screen_width).unwrap_or(SCREEN_WIDTH as u32);
     let mut cur_virt_h = runtime_opt.as_ref().map(|rt| rt.config.borrow().screen_height).unwrap_or(SCREEN_HEIGHT as u32);
+    if let Some(ref rt) = runtime_opt {
+        notify_wasm_screen_info(&rt.config.borrow());
+    }
     let (mut render_target, mut virtual_camera) = create_virtual_screen(cur_virt_w, cur_virt_h);
     if let Some(ref mut rt) = runtime_opt {
         rt.preload_audio().await;
@@ -17855,6 +17871,7 @@ async fn main() {
                     reload_banner_frames = 60;
                     let (new_w, new_h) = {
                         let cfg = new_rt.config.borrow();
+                        notify_wasm_screen_info(&cfg);
                         (cfg.screen_width, cfg.screen_height)
                     };
                     if new_w != cur_virt_w || new_h != cur_virt_h {
@@ -17887,6 +17904,7 @@ async fn main() {
                             reload_banner_frames = 60;
                             let (new_w, new_h) = {
                                 let cfg = rt.config.borrow();
+                                notify_wasm_screen_info(&cfg);
                                 (cfg.screen_width, cfg.screen_height)
                             };
                             if new_w != cur_virt_w || new_h != cur_virt_h {
@@ -17907,6 +17925,7 @@ async fn main() {
                                     reload_banner_frames = 60;
                                     let (new_w, new_h) = {
                                         let cfg = new_rt.config.borrow();
+                                        notify_wasm_screen_info(&cfg);
                                         (cfg.screen_width, cfg.screen_height)
                                     };
                                     if new_w != cur_virt_w || new_h != cur_virt_h {
@@ -17936,6 +17955,7 @@ async fn main() {
                             reload_banner_frames = 60;
                             let (new_w, new_h) = {
                                 let cfg = new_rt.config.borrow();
+                                notify_wasm_screen_info(&cfg);
                                 (cfg.screen_width, cfg.screen_height)
                             };
                             if new_w != cur_virt_w || new_h != cur_virt_h {
@@ -17968,6 +17988,17 @@ async fn main() {
                 }
                 current_error = Some(err);
                 error_overlay_frames = ERROR_OVERLAY_DURATION_FRAMES;
+            }
+            {
+                let cfg = rt.config.borrow();
+                if cfg.screen_width != cur_virt_w || cfg.screen_height != cur_virt_h {
+                    cur_virt_w = cfg.screen_width;
+                    cur_virt_h = cfg.screen_height;
+                    let (rt_screen, cam) = create_virtual_screen(cur_virt_w, cur_virt_h);
+                    render_target = rt_screen;
+                    virtual_camera = cam;
+                    notify_wasm_screen_info(&cfg);
+                }
             }
             rt.process_audio().await;
 

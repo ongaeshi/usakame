@@ -2213,8 +2213,17 @@ pub fn cmd_browser(
     }
 
     // 1. 初回スクリプトのコンパイル検証
-    let (_initial_source, tail_data, mrb_bytes) = compile_ruby_script_file(script_path)?;
+    let (initial_source, tail_data, mrb_bytes) = compile_ruby_script_file(script_path)?;
     let initial_bundle = pack_bundle(&tail_data, &mrb_bytes);
+    let initial_cfg = crate::config::parse_config_from_source(&initial_source);
+    let (initial_title, _) = extract_script_title_and_save_id(&initial_source, script_path);
+    let initial_html = render_player_html(
+        &initial_title,
+        pad,
+        false,
+        initial_cfg.screen_width,
+        initial_cfg.screen_height,
+    );
 
     // 2. WASM ランタイム (`uk.wasm`) の取得またはビルド
     let wasm_bytes = locate_or_build_wasm()?;
@@ -2248,12 +2257,14 @@ pub fn cmd_browser(
     println!("Press Ctrl+C to stop the server.");
 
     let shared_bundle = Arc::new(Mutex::new(initial_bundle));
+    let shared_index_html = Arc::new(Mutex::new(initial_html));
     let sse_clients: Arc<Mutex<Vec<TcpStream>>> = Arc::new(Mutex::new(Vec::new()));
 
     // 4. ファイル変更監視スレッド（ホットリロード用: スクリプトおよび外部リソースを監視）
     {
         let watch_path = script_path.to_path_buf();
         let shared_bundle_for_watcher = Arc::clone(&shared_bundle);
+        let shared_html_for_watcher = Arc::clone(&shared_index_html);
         let sse_clients_for_watcher = Arc::clone(&sse_clients);
         let mut last_snapshot = crate::bundle::get_script_and_resources_snapshot(&watch_path);
 
@@ -2269,10 +2280,23 @@ pub fn cmd_browser(
                 last_snapshot = current_snapshot;
 
                 match compile_ruby_script_file(&watch_path) {
-                    Ok((_new_src, new_tail, new_mrb)) => {
+                    Ok((new_src, new_tail, new_mrb)) => {
                         let new_bundle = pack_bundle(&new_tail, &new_mrb);
                         if let Ok(mut guard) = shared_bundle_for_watcher.lock() {
                             *guard = new_bundle;
+                        }
+                        let new_cfg = crate::config::parse_config_from_source(&new_src);
+                        let (new_title, _) =
+                            extract_script_title_and_save_id(&new_src, &watch_path);
+                        let new_html = render_player_html(
+                            &new_title,
+                            pad,
+                            false,
+                            new_cfg.screen_width,
+                            new_cfg.screen_height,
+                        );
+                        if let Ok(mut guard) = shared_html_for_watcher.lock() {
+                            *guard = new_html;
                         }
                         println!("[uk browser] Hot-reloaded `{}`", watch_path.display());
 
@@ -2306,11 +2330,18 @@ pub fn cmd_browser(
     let wasm_bytes = Arc::new(wasm_bytes);
     for stream in listener.incoming().flatten() {
         let shared_bundle = Arc::clone(&shared_bundle);
+        let shared_index_html = Arc::clone(&shared_index_html);
         let sse_clients = Arc::clone(&sse_clients);
         let wasm_bytes = Arc::clone(&wasm_bytes);
 
         std::thread::spawn(move || {
-            handle_http_client(stream, &wasm_bytes, &shared_bundle, &sse_clients);
+            handle_http_client(
+                stream,
+                &wasm_bytes,
+                &shared_bundle,
+                &shared_index_html,
+                &sse_clients,
+            );
         });
     }
 
@@ -2496,6 +2527,7 @@ fn handle_http_client(
     mut stream: TcpStream,
     wasm_bytes: &[u8],
     shared_bundle: &Arc<Mutex<Vec<u8>>>,
+    shared_index_html: &Arc<Mutex<String>>,
     sse_clients: &Arc<Mutex<Vec<TcpStream>>>,
 ) {
     let mut buf = [0u8; 4096];
@@ -2515,11 +2547,15 @@ fn handle_http_client(
 
     match path {
         "/" | "/index.html" => {
+            let html = shared_index_html
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| WEB_INDEX_HTML.to_string());
             let _ = write_http_response(
                 &mut stream,
                 "200 OK",
                 "text/html; charset=utf-8",
-                WEB_INDEX_HTML.as_bytes(),
+                html.as_bytes(),
             );
         }
         "/mq_js_bundle.js" => {
@@ -2685,6 +2721,8 @@ struct ExportGameEntry {
     title: String,
     filename: String,
     thumb_rel: Option<String>,
+    width: u32,
+    height: u32,
 }
 
 /// `uk export web <out_dir> [scripts...]` の実装:
@@ -2739,10 +2777,16 @@ pub(crate) fn cmd_export_web_with_wasm(
         let (source, tail_data, mrb_bytes) = compile_ruby_script_file(script_path)?;
         let bundle = pack_bundle(&tail_data, &mrb_bytes);
         let (title, _save_id) = extract_script_title_and_save_id(&source, script_path);
+        let parsed_cfg = crate::config::parse_config_from_source(&source);
 
         fs::write(output_dir.join("__uk_bundle.bin"), &bundle)
             .map_err(|e| format!("Failed to write `__uk_bundle.bin`: {}", e))?;
-        let html = render_export_player_html(&title, pad);
+        let html = render_export_player_html(
+            &title,
+            pad,
+            parsed_cfg.screen_width,
+            parsed_cfg.screen_height,
+        );
         fs::write(output_dir.join("index.html"), html.as_bytes())
             .map_err(|e| format!("Failed to write `index.html`: {}", e))?;
 
@@ -2773,6 +2817,7 @@ pub(crate) fn cmd_export_web_with_wasm(
         let bundle = pack_bundle(&tail_data, &mrb_bytes);
         let slug = make_unique_slug(script_path, &mut used_slugs);
         let (title, save_id) = extract_script_title_and_save_id(&source, script_path);
+        let parsed_cfg = crate::config::parse_config_from_source(&source);
 
         if let Some(sid) = save_id {
             if let Some(prev) = seen_save_ids.insert(sid.clone(), script_path.display().to_string())
@@ -2808,11 +2853,18 @@ pub(crate) fn cmd_export_web_with_wasm(
             title,
             filename,
             thumb_rel,
+            width: parsed_cfg.screen_width,
+            height: parsed_cfg.screen_height,
         });
     }
 
     let page_title = portal_title.unwrap_or("Usakame Games");
-    let play_html = render_export_player_html(page_title, pad);
+    let play_html = render_export_player_html(
+        page_title,
+        pad,
+        crate::config::SCREEN_WIDTH,
+        crate::config::SCREEN_HEIGHT,
+    );
     fs::write(output_dir.join("play.html"), play_html.as_bytes())
         .map_err(|e| format!("Failed to write `play.html`: {}", e))?;
 
@@ -3102,21 +3154,42 @@ fn url_encode_component(s: &str) -> String {
     out
 }
 
-fn render_export_player_html(title: &str, pad: bool) -> String {
-    let attrs = if pad {
-        r#"<html lang="ja" data-uk-static="1" data-uk-pad="1">"#
-    } else {
-        r#"<html lang="ja" data-uk-static="1">"#
-    };
+fn render_player_html(
+    title: &str,
+    pad: bool,
+    static_mode: bool,
+    width: u32,
+    height: u32,
+) -> String {
+    let mut attrs = format!(
+        r#"<html lang="ja" data-uk-width="{}" data-uk-height="{}""#,
+        width, height
+    );
+    if static_mode {
+        attrs.push_str(r#" data-uk-static="1""#);
+    }
+    if pad {
+        attrs.push_str(r#" data-uk-pad="1""#);
+    }
+    attrs.push('>');
+
     let esc_title = html_escape(title);
     WEB_INDEX_HTML
-        .replacen(r#"<html lang="ja">"#, attrs, 1)
+        .replacen(r#"<html lang="ja">"#, &attrs, 1)
         .replacen(
             "<title>Usakame Retro Engine</title>",
             &format!("<title>{}</title>", esc_title),
             1,
         )
-        .replacen("Usakame Retro Engine (256x256)", &esc_title, 1)
+        .replacen(
+            "Usakame Retro Engine (256x256)",
+            &format!("{} ({}x{})", esc_title, width, height),
+            1,
+        )
+}
+
+fn render_export_player_html(title: &str, pad: bool, width: u32, height: u32) -> String {
+    render_player_html(title, pad, true, width, height)
 }
 
 fn render_export_portal_html(
@@ -3131,9 +3204,11 @@ fn render_export_portal_html(
         let esc_file = html_escape(&entry.filename);
         let pad_q = if pad { "&pad=1" } else { "" };
         let href = format!(
-            "play.html?game=games/{}.bin&title={}{}",
+            "play.html?game=games/{}.bin&title={}&w={}&h={}{}",
             url_encode_component(&entry.slug),
             url_encode_component(&entry.title),
+            entry.width,
+            entry.height,
             pad_q
         );
         let thumb_html = if let Some(ref thumb_rel) = entry.thumb_rel {

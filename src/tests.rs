@@ -10588,12 +10588,12 @@ fn test_export_web_single_and_multi_portal() {
     let game_b = games_dir.join("beta.rb");
     std::fs::write(
         &game_a,
-        "config(title: \"Alpha Quest\", save_id: \"alpha_1\")\ndef update; end\ndef draw; cls(1); end\n",
+        "config(title: \"Alpha Quest\", width: 480, height: 270, save_id: \"alpha_1\")\ndef update; end\ndef draw; cls(1); end\n",
     )
     .unwrap();
     std::fs::write(
         &game_b,
-        "config(title: \"Beta Blaster\", save_id: \"beta_1\")\ndef update; end\ndef draw; cls(2); end\n",
+        "config(title: \"Beta Blaster\", width: 640, height: 480, save_id: \"beta_1\")\ndef update; end\ndef draw; cls(2); end\n",
     )
     .unwrap();
     // Manual thumbnail override for alpha.rb
@@ -10620,7 +10620,12 @@ fn test_export_web_single_and_multi_portal() {
     let single_html = std::fs::read_to_string(single_out.join("index.html")).unwrap();
     assert!(single_html.contains("data-uk-static=\"1\""));
     assert!(single_html.contains("data-uk-pad=\"1\""));
+    assert!(single_html.contains("data-uk-width=\"480\""));
+    assert!(single_html.contains("data-uk-height=\"270\""));
     assert!(single_html.contains("<title>Alpha Quest</title>"));
+    assert!(single_html.contains("Alpha Quest (480x270)"));
+    assert!(single_html.contains("id=\"fs-toggle\""));
+    assert!(single_html.contains("uk_set_screen_info"));
 
     // 2. Multi-game directory export with manual thumbnail + text fallback
     let multi_out = temp_dir.join("dist_multi");
@@ -10650,8 +10655,8 @@ fn test_export_web_single_and_multi_portal() {
     let portal_html = std::fs::read_to_string(multi_out.join("index.html")).unwrap();
     assert!(portal_html.contains("<title>Usakame Arcade</title>"));
     assert!(portal_html.contains("2 games"));
-    assert!(portal_html.contains("play.html?game=games/alpha.bin&title=Alpha%20Quest"));
-    assert!(portal_html.contains("play.html?game=games/beta.bin&title=Beta%20Blaster"));
+    assert!(portal_html.contains("play.html?game=games/alpha.bin&title=Alpha%20Quest&w=480&h=270"));
+    assert!(portal_html.contains("play.html?game=games/beta.bin&title=Beta%20Blaster&w=640&h=480"));
     assert!(portal_html.contains("thumbs/alpha.png"));
     assert!(portal_html.contains("card card-text"));
 

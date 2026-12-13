@@ -234,6 +234,70 @@ pub fn normalize_ruby_config_syntax(code: &str) -> String {
         let after_config = &code[abs_pos + 6..];
         let trimmed_after = after_config.trim_start();
         if !trimmed_after.starts_with('(') {
+            // 括弧なしの `config width: 640, height: 480` 形式にも対応する
+            let line_start = code[..abs_pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+            let before_on_line = code[line_start..abs_pos].trim();
+            let valid_stmt_pos = before_on_line.is_empty() || before_on_line.ends_with(';');
+            let rest_of_line = after_config
+                .split(['\n', '\r'])
+                .next()
+                .unwrap_or("");
+            let has_leading_space = rest_of_line.starts_with(' ') || rest_of_line.starts_with('\t');
+            let trimmed_line = rest_of_line.trim_start_matches([' ', '\t']);
+            let starts_with_kwarg = {
+                let mut chars = trimmed_line.chars().peekable();
+                let mut has_ident = false;
+                if let Some(&c) = chars.peek()
+                    && (c.is_ascii_alphabetic() || c == '_')
+                {
+                    has_ident = true;
+                    chars.next();
+                    while let Some(&c2) = chars.peek() {
+                        if c2.is_ascii_alphanumeric() || c2 == '_' {
+                            chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                has_ident && chars.peek() == Some(&':')
+            };
+
+            if valid_stmt_pos && has_leading_space && starts_with_kwarg {
+                // 文字列外の `#` コメント開始位置を探す
+                let mut comment_pos = None;
+                let mut in_str: Option<u8> = None;
+                let rb = rest_of_line.as_bytes();
+                let mut j = 0;
+                while j < rb.len() {
+                    let b = rb[j];
+                    if let Some(q) = in_str {
+                        if b == q && (j == 0 || rb[j - 1] != b'\\') {
+                            in_str = None;
+                        }
+                    } else if b == b'"' || b == b'\'' {
+                        in_str = Some(b);
+                    } else if b == b'#' {
+                        comment_pos = Some(j);
+                        break;
+                    }
+                    j += 1;
+                }
+                let args_end = comment_pos.unwrap_or(rest_of_line.len());
+                let raw_args = &rest_of_line[..args_end];
+                let trimmed_args = raw_args.trim();
+                let leading_ws_len = raw_args.len() - raw_args.trim_start().len();
+                let trailing_ws_len = raw_args.len() - raw_args.trim_end().len();
+                let args_consumed = leading_ws_len + trimmed_args.len();
+                let _ = trailing_ws_len;
+                result.push_str(&code[cursor..abs_pos + 6]);
+                result.push_str("({");
+                result.push_str(trimmed_args);
+                result.push_str("})");
+                cursor = abs_pos + 6 + args_consumed;
+                continue;
+            }
+
             result.push_str(&code[cursor..abs_pos + 6]);
             cursor = abs_pos + 6;
             continue;
@@ -1696,6 +1760,15 @@ mod tests {
 
         let other = "configure(123)\nmy_config(456)";
         assert_eq!(normalize_ruby_config_syntax(other), other);
+
+        let no_paren = "config width: 640, height: 480 # comment\ndef update\nend";
+        assert_eq!(
+            normalize_ruby_config_syntax(no_paren),
+            "config({width: 640, height: 480}) # comment\ndef update\nend"
+        );
+
+        let commented = "# config width: 640, height: 480\nputs \"config width: 640\"";
+        assert_eq!(normalize_ruby_config_syntax(commented), commented);
     }
 
     #[test]
