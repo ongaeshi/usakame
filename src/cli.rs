@@ -3739,7 +3739,7 @@ Usakame のスクリプト実行環境は軽量 Ruby VM **mrubyedge** です。�
 Usakame は **mrubyedge v2.2.0（`ruby-compat` 有効）** を採用しているため、`Array#sample` / `shuffle` / `reverse` / `delete` / `dig`、`Hash#key?` / `fetch` / `dig`、`String#gsub` / `sub` / `reverse`、`Integer#upto` / `downto` / `even?` / `odd?` 等は利用可能です。
 一方、以下のメソッド・構文は **mrubyedge に存在しないため呼び出すと `NoMethodError` 等でクラッシュします**。必ず記載の代替パターンを使用してください。
 
-* ❌ `array.compact!` / `shuffle!` / `reverse!`（一部破壊的版は未実装） → ⭕ 非破壊版を再代入（`array = array.compact` / `array.shuffle` / `array.reverse`）
+* ❌ `array.compact!` / `shuffle!`（一部破壊的版は未実装） → ⭕ 非破壊版を再代入（`array = array.compact` / `array = array.shuffle`）
 * ❌ `hash.include?(k)` → ⭕ **`hash.key?(k)`** または **`hash.has_key?(k)`**
 * ❌ `hash.select` / `reject` → ⭕ 手動ループ（`res = {}; hash.each { |k, v| res[k] = v if ... }`）
 * ❌ `sleep(sec)` / `Time.now` → ⭕ ゲームループ（毎フレーム呼ばれる `update`）内のフレームカウンタ変数で制御

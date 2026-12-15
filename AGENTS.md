@@ -25,7 +25,7 @@ Ruby コードを生成・修正する前に、必ず以下のドキュメント
 Usakame は **mrubyedge v2.2.0 (`ruby-compat` 有効)** を採用しており、`Array#sample` / `shuffle` / `reverse` / `delete` / `dig`、`Hash#key?` / `fetch` / `dig`、`String#gsub` / `sub` / `reverse`、`Integer#upto` / `downto` / `even?` / `odd?`、`Float#floor` / `ceil` / `round`、`Object#instance_variables` / `instance_variable_get` 等は利用可能です。
 一方、以下のメソッド・構文は引き続き未実装のため、記載の代替パターンを必ず使用してください。
 
-* ❌ `array.compact!` / `shuffle!` / `reverse!`（一部破壊的版は未実装） → ⭕ 非破壊版を再代入（`array = array.compact` / `array.shuffle` / `array.reverse`）
+* ❌ `array.compact!` / `shuffle!`（一部破壊的版は未実装） → ⭕ 非破壊版を再代入（`array = array.compact` / `array = array.shuffle`）
 * ❌ `hash.include?(k)` → ⭕ **`hash.key?(k)`** または **`hash.has_key?(k)`**
 * ❌ `hash.select` / `reject` → ⭕ 手動ループ（`res = {}; hash.each { |k, v| res[k] = v if ... }`）
 * ❌ `sleep(sec)` → ⭕ ゲームループ（毎フレーム呼ばれる `update`）内のタイマー変数・フレームカウンタで制御

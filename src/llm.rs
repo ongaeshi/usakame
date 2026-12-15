@@ -360,7 +360,7 @@ Your job is to output a complete, self-contained, playable Usakame Ruby script (
 # CRITICAL RULES
 1. Output **ONLY** the valid Ruby source code for `game.rb` (with `__END__` resources at the bottom). Do not include explanations outside the code block.
 2. Usakame uses **mrubyedge v2.2.0** (with `ruby-compat` enabled). Standard methods like `Array#sample`, `shuffle`, `reverse`, `delete`, `Hash#key?`, `fetch`, `dig`, `String#gsub`, `sub`, `Integer#upto`, `downto`, `even?`, `odd?` are available, but some CRuby features DO NOT EXIST and will crash:
-   - NEVER use destructive `array.compact!`, `shuffle!`, `reverse!` -> Use non-destructive `array = array.compact` / `array.shuffle` / `array.reverse`
+   - NEVER use destructive `array.compact!`, `shuffle!` -> Use non-destructive `array = array.compact` / `array = array.shuffle`
    - NEVER use `hash.include?(k)` -> Use `hash.key?(k)` or `hash.has_key?(k)`
    - NEVER use `Time.now` or `sleep` -> Use a frame counter `$frame += 1` inside `update` (60 FPS)
    - NEVER use `require`, `load`, or `eval`
@@ -614,7 +614,7 @@ where
                     );
                     conversation.push(("model".to_string(), raw_response));
                     let fix_prompt = format!(
-                        "The generated `game.rb` failed verification with the following error in Usakame (mrubyedge):\n\n```\n{}\n```\n\nPlease fix this error and output the complete, corrected `game.rb` script. Keep the `# filename: <game_name>.rb` header comment on the first line. Remember mrubyedge restrictions (no `Time.now`/`sleep`/`require`/`eval`, no `compact!`/`shuffle!`/`reverse!`, no `Hash#include?`, no dynamic `:\"...\"` symbol interpolation, no array destructuring in block params, and `mget` returns `nil` for empty cells).",
+                        "The generated `game.rb` failed verification with the following error in Usakame (mrubyedge):\n\n```\n{}\n```\n\nPlease fix this error and output the complete, corrected `game.rb` script. Keep the `# filename: <game_name>.rb` header comment on the first line. Remember mrubyedge restrictions (no `Time.now`/`sleep`/`require`/`eval`, no `compact!`/`shuffle!`, no `Hash#include?`, no dynamic `:\"...\"` symbol interpolation, no array destructuring in block params, and `mget` returns `nil` for empty cells).",
                         verify_err
                     );
                     conversation.push(("user".to_string(), fix_prompt));
