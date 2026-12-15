@@ -449,8 +449,9 @@ dependencies = [
 
 [[package]]
 name = "mrubyedge"
-version = "2.1.3"
-source = "git+https://github.com/mrubyedge/mrubyedge.git#a15a8e6222ae7c03f21cc7ca39a9685a32d4baa7"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a0fa7d20952f4409ae0e6a3961d3f8f9c58b8453fa1cea66224343dd8100462"
 dependencies = [
  "fnv",
  "plain",

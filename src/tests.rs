@@ -4686,7 +4686,7 @@ fn test_llm_self_healing_compile_and_headless_runtime_verification() {
                     Ok("```ruby\ndef update\n  $x = 10\n```".to_string())
                 }
                 2 => {
-                    // Attempt 2: Compiles, but uses forbidden mrubyedge method `Array#sample` inside `update`!
+                    // Attempt 2: Compiles, but calls a nonexistent method inside `update`!
                     // Verify that Attempt 1's syntax error was fed back in the conversation
                     let last_msg = &conversation.last().unwrap().1;
                     assert!(
@@ -4697,7 +4697,7 @@ fn test_llm_self_healing_compile_and_headless_runtime_verification() {
                     Ok(r#"```ruby
 $items = [10, 20, 30]
 def update
-  $picked = $items.sample
+  $picked = $items.nonexistent_method_xyz
 end
 def draw
   cls(0)
@@ -4709,8 +4709,8 @@ end
                     // Attempt 3: Receives `NoMethodError` feedback from headless 60-frame verification and fixes it!
                     let last_msg = &conversation.last().unwrap().1;
                     assert!(
-                        last_msg.contains("NoMethodError") && last_msg.contains("sample"),
-                        "Attempt 3 should receive NoMethodError feedback for .sample, got: {}",
+                        last_msg.contains("NoMethodError") && last_msg.contains("nonexistent_method_xyz"),
+                        "Attempt 3 should receive NoMethodError feedback for .nonexistent_method_xyz, got: {}",
                         last_msg
                     );
                     Ok(r#"```ruby
@@ -4968,13 +4968,13 @@ end
     let syntax_res = verify_ruby_script_file_headless(&syntax_err_path, 30, false);
     assert!(syntax_res.is_err());
 
-    // Runtime error script (e.g. calling .sample which does not exist in mrubyedge)
+    // Runtime error script (calling a nonexistent method)
     let runtime_err_path = temp_dir.join("runtime_err.rb");
     std::fs::write(
         &runtime_err_path,
         r#"def update
   arr = [1, 2, 3]
-  arr.sample
+  arr.nonexistent_method_xyz
 end
 def draw
 end
@@ -4992,7 +4992,7 @@ end
         &gacha_test_path,
         r#"def update
   if btn(:left) || btn(1)
-    [1, 2].sample
+    [1, 2].nonexistent_method_xyz
   end
 end
 def draw
@@ -5645,7 +5645,7 @@ run SceneA.new
     // Frame 3: SceneB に昇格。reset_state: false なのでステートが引き継がれている
     rt.call_update_result().unwrap();
     let sym_name = match &rt.vm.globals.get("$scene").unwrap().value {
-        RValue::Symbol(s) => s.name.clone(),
+        RValue::Symbol(s) => s.name.to_string(),
         _ => String::new(),
     };
     assert_eq!(sym_name, "b");
@@ -6543,6 +6543,59 @@ def draw; end
     assert_eq!(robject_to_i32(&items[3]), Some(1));
     assert_eq!(robject_to_i32(&items[4]), Some(2));
     assert!(items[5].is_nil());
+}
+
+#[test]
+fn test_mrubyedge_v2_2_ruby_compat_features() {
+    let script = r#"
+    # 1. Float -= Integer (OP_SUBI for Float receiver in v2.2.0)
+    f = 10.5
+    f -= 1
+    raise "Float -= 1 failed: #{f}" unless (f - 9.5).abs < 0.001
+
+    # 2. Array ruby-compat methods & deterministic RNG via srand
+    srand(12345)
+    s1 = [10, 20, 30, 40, 50].sample
+    sh1 = [1, 2, 3, 4, 5].shuffle
+    srand(12345)
+    s2 = [10, 20, 30, 40, 50].sample
+    sh2 = [1, 2, 3, 4, 5].shuffle
+    raise "deterministic sample failed" unless s1 == s2
+    raise "deterministic shuffle failed" unless sh1 == sh2
+    raise "reverse failed" unless [1, 2, 3].reverse == [3, 2, 1]
+    a = [1, 2, 3, 2]
+    a.delete(2)
+    raise "delete failed: #{a}" unless a == [1, 3]
+
+    # 3. Hash ruby-compat methods
+    h = { a: { b: 42 } }
+    raise "Hash#key? failed" unless h.key?(:a) && !h.key?(:z)
+    raise "Hash#fetch failed" unless h.fetch(:z, 99) == 99
+    raise "Hash#dig failed" unless h.dig(:a, :b) == 42
+
+    # 4. String / Integer ruby-compat methods
+    raise "String#gsub failed" unless "a-b-c".gsub("-", "_") == "a_b_c"
+    raise "Integer#even?/odd? failed" unless 4.even? && 5.odd?
+    acc = []
+    1.upto(3) { |i| acc << i }
+    raise "Integer#upto failed" unless acc == [1, 2, 3]
+
+    # 5. Object reflection via ruby-compat
+    class Foo
+      def initialize
+        @hp = 77
+      end
+    end
+    foo = Foo.new
+    raise "instance_variable_get failed" unless foo.instance_variable_get(:@hp) == 77
+    raise "instance_variables failed" unless foo.instance_variables.include?(:@hp)
+
+    $v22_ok = true
+    "#;
+    let (tail, mrb) = cli::compile_ruby_script_str(script).unwrap();
+    let rt = GameRuntime::new(&tail, &mrb, true).unwrap();
+    let ok = rt.vm.globals.get("$v22_ok").cloned();
+    assert_eq!(ok.map(|o| o.as_ref().clone()), Some(RObject::boolean(true)));
 }
 
 

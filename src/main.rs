@@ -2419,7 +2419,7 @@ fn parse_text_size_arg(args: &[Rc<RObject>], default_size: u32) -> u32 {
             let hash = hash_cell.borrow();
             for (_k_obj, (k, v)) in hash.iter() {
                 let key_str = match &k.value {
-                    RValue::Symbol(s) => s.name.clone(),
+                    RValue::Symbol(s) => s.name.to_string(),
                     RValue::String(s, _) => String::from_utf8_lossy(&s.borrow()).to_string(),
                     _ => continue,
                 };
@@ -2448,7 +2448,7 @@ fn arg_text_align(args: &[Rc<RObject>], index: usize) -> TextAlign {
         return TextAlign::Left;
     };
     match &arg.value {
-        RValue::Symbol(s) => match s.name.as_str() {
+        RValue::Symbol(s) => match s.name.as_ref() {
             "center" => TextAlign::Center,
             "right" => TextAlign::Right,
             _ => TextAlign::Left,
@@ -3312,7 +3312,7 @@ pub fn parse_draw_surface_options(vm: &VM, args: &[Rc<RObject>]) -> DrawSurfaceO
         let hash = hash_cell.borrow();
         for (_k_obj, (k, v)) in hash.iter() {
             let key_str = match &k.value {
-                RValue::Symbol(s) => s.name.clone(),
+                RValue::Symbol(s) => s.name.to_string(),
                 RValue::String(s, _) => String::from_utf8_lossy(&s.borrow()).to_string(),
                 _ => continue,
             };
@@ -3555,7 +3555,7 @@ fn apply_bg_kv_option(opts: &mut BgDrawOptions, key: &str, v: &RObject, palette_
         "mirror_y" => if let RValue::Bool(b) = v.value { opts.mirror_y = b; },
         "filter" => {
             let f_raw = match &v.value {
-                RValue::Symbol(s) => s.name.clone(),
+                RValue::Symbol(s) => s.name.to_string(),
                 RValue::String(s, _) => String::from_utf8_lossy(&s.borrow()).to_string(),
                 _ => String::new(),
             };
@@ -3623,7 +3623,7 @@ fn parse_bg_draw_options(vm: &VM, args: &[Rc<RObject>], palette_rgba: &PaletteRg
     {
         for (_k_obj, (k, v)) in hash_cell.borrow().iter() {
             let raw_key = match &k.value {
-                RValue::Symbol(s) => s.name.as_str().to_string(),
+                RValue::Symbol(s) => s.name.to_string(),
                 RValue::String(s, _) => String::from_utf8_lossy(&s.borrow()).to_string(),
                 _ => continue,
             };
@@ -6241,7 +6241,7 @@ fn arg_sfx(args: &[Rc<RObject>], index: usize) -> Option<SfxArg> {
     match &obj.value {
         RValue::Integer(v) => Some(SfxArg::Id(*v as i32)),
         RValue::Float(v) => Some(SfxArg::Id(*v as i32)),
-        RValue::Symbol(sym) => Some(SfxArg::Symbol(sym.name.clone())),
+        RValue::Symbol(sym) => Some(SfxArg::Symbol(sym.name.to_string())),
         RValue::String(_, _) => String::try_from(obj.as_ref()).ok().map(SfxArg::Spec),
         _ => None,
     }
@@ -6250,7 +6250,7 @@ fn arg_sfx(args: &[Rc<RObject>], index: usize) -> Option<SfxArg> {
 fn robject_to_key_string(obj: &RObject) -> Result<String, mrubyedge::Error> {
     match &obj.value {
         RValue::String(s, _) => Ok(String::from_utf8_lossy(&s.borrow()).to_string()),
-        RValue::Symbol(sym) => Ok(sym.name.clone()),
+        RValue::Symbol(sym) => Ok(sym.name.to_string()),
         RValue::Integer(n) => Ok(n.to_string()),
         _ => Err(mrubyedge::Error::ArgumentError(
             "save key must be a String or Symbol".to_string(),
@@ -6280,7 +6280,7 @@ fn robject_to_save_value(obj: &RObject, depth: usize) -> Result<save::SaveValue,
         RValue::String(s, _) => Ok(save::SaveValue::String(
             String::from_utf8_lossy(&s.borrow()).to_string(),
         )),
-        RValue::Symbol(sym) => Ok(save::SaveValue::String(sym.name.clone())),
+        RValue::Symbol(sym) => Ok(save::SaveValue::String(sym.name.to_string())),
         RValue::Array(arr_cell) => {
             let arr = arr_cell.borrow();
             let mut out = Vec::with_capacity(arr.len());
@@ -6295,7 +6295,7 @@ fn robject_to_save_value(obj: &RObject, depth: usize) -> Result<save::SaveValue,
             for (_hkey, (k, v)) in hash.iter() {
                 let key_str = match &k.value {
                     RValue::String(s, _) => String::from_utf8_lossy(&s.borrow()).to_string(),
-                    RValue::Symbol(sym) => sym.name.clone(),
+                    RValue::Symbol(sym) => sym.name.to_string(),
                     RValue::Integer(n) => n.to_string(),
                     RValue::Float(f) => f.to_string(),
                     RValue::Bool(b) => b.to_string(),
@@ -6527,7 +6527,7 @@ fn register_args_and_env_api(
                 ));
             }
             let raw_key = match &args[0].value {
-                RValue::Symbol(sym) => sym.name.clone(),
+                RValue::Symbol(sym) => sym.name.to_string(),
                 RValue::String(s, _) => String::from_utf8_lossy(&s.borrow()).to_string(),
                 _ => {
                     return Err(mrubyedge::Error::ArgumentError(
@@ -6924,131 +6924,51 @@ pub fn check_resource_read_only(path_str: &str) -> bool {
     false
 }
 
-fn get_math_f64_arg(args: &[Rc<RObject>], idx: usize, func_name: &str) -> Result<f64, mrubyedge::Error> {
-    if idx >= args.len() {
-        return Err(mrubyedge::Error::ArgumentError(format!(
-            "wrong number of arguments to {} (given {}, expected {})",
-            func_name,
-            args.len(),
-            idx + 1
-        )));
-    }
-    match &args[idx].value {
-        RValue::Float(f) => Ok(*f),
-        RValue::Integer(i) => Ok(*i as f64),
-        _ => Err(mrubyedge::Error::TypeMismatch),
-    }
+/// mrubyedge 公式の ruby-compat を VM ごとに 1 回だけ登録し、
+/// v2.2.0 の Comparable#== が異種型比較（例: 1 <=> nil）で ArgumentError を投げる挙動を補正する。
+fn register_mrubyedge_compat(vm: &mut VM) -> Result<(), String> {
+    mrubyedge::compat::register(vm)
+        .map_err(|e| format!("Failed to register mrubyedge ruby-compat: {:?}", e))?;
+    // mrubyedge v2.2.0 の Comparable#== は `<=>` を呼ぶが、core の Object#<=> は
+    // 異種型比較（1 <=> nil 等）で ArgumentError を返すため [1, nil].index(nil) 等が失敗する。
+    // 異種型で ArgumentError になった場合は false を返すよう補正する。
+    let comparable_mod = vm.define_module("Comparable", None);
+    mrb_define_module_cmethod(
+        vm,
+        comparable_mod,
+        "==",
+        Box::new(|vm, args| {
+            let Some(other) = args.first() else {
+                return Err(mrubyedge::Error::ArgumentError(
+                    "expected an argument".to_string(),
+                ));
+            };
+            let this = vm.getself()?;
+            match mrb_funcall(vm, Some(this), "<=>", std::slice::from_ref(other)) {
+                Ok(r) => {
+                    if r.is_nil() {
+                        Ok(Rc::new(RObject::boolean(false)))
+                    } else {
+                        let ord = i64::try_from(r.as_ref()).unwrap_or(1);
+                        Ok(Rc::new(RObject::boolean(ord == 0)))
+                    }
+                }
+                Err(mrubyedge::Error::ArgumentError(_)) => {
+                    vm.exception.take();
+                    Ok(Rc::new(RObject::boolean(false)))
+                }
+                Err(e) => Err(e),
+            }
+        }),
+    );
+    Ok(())
 }
 
-/// Float / Integer の数値組み込みクラス拡張 (% / modulo, floor, ceil, round)
+/// Integer の数値組み込みクラス拡張（mrubyedge ruby-compat に未収録の補完のみ）
+/// Float#%, Float#modulo, Float#floor/ceil/round, Integer#modulo/round は ruby-compat を使用。
 fn register_numeric_extensions(vm: &mut VM) {
-    if let Some(float_class) = vm.builtin_class_table.get("Float").cloned() {
-        // Float#%
-        mrb_define_cmethod(
-            vm,
-            float_class.clone(),
-            "%",
-            Box::new(|vm, args| {
-                if args.is_empty() {
-                    return Err(mrubyedge::Error::ArgumentError(
-                        "wrong number of arguments (given 0, expected 1)".to_string(),
-                    ));
-                }
-                let lhs = match &vm.getself()?.value {
-                    RValue::Float(f) => *f,
-                    RValue::Integer(i) => *i as f64,
-                    _ => return Err(mrubyedge::Error::TypeMismatch),
-                };
-                let rhs = match &args[0].value {
-                    RValue::Float(f) => *f,
-                    RValue::Integer(i) => *i as f64,
-                    _ => return Err(mrubyedge::Error::TypeMismatch),
-                };
-                if rhs == 0.0 {
-                    return Err(mrubyedge::Error::ZeroDivisionError);
-                }
-                let res = lhs - rhs * (lhs / rhs).floor();
-                Ok(Rc::new(RObject::float(res)))
-            }),
-        );
-
-        // Float#modulo
-        mrb_define_cmethod(
-            vm,
-            float_class.clone(),
-            "modulo",
-            Box::new(|vm, args| {
-                if args.is_empty() {
-                    return Err(mrubyedge::Error::ArgumentError(
-                        "wrong number of arguments (given 0, expected 1)".to_string(),
-                    ));
-                }
-                let lhs = match &vm.getself()?.value {
-                    RValue::Float(f) => *f,
-                    RValue::Integer(i) => *i as f64,
-                    _ => return Err(mrubyedge::Error::TypeMismatch),
-                };
-                let rhs = match &args[0].value {
-                    RValue::Float(f) => *f,
-                    RValue::Integer(i) => *i as f64,
-                    _ => return Err(mrubyedge::Error::TypeMismatch),
-                };
-                if rhs == 0.0 {
-                    return Err(mrubyedge::Error::ZeroDivisionError);
-                }
-                let res = lhs - rhs * (lhs / rhs).floor();
-                Ok(Rc::new(RObject::float(res)))
-            }),
-        );
-
-        // Float#floor
-        mrb_define_cmethod(
-            vm,
-            float_class.clone(),
-            "floor",
-            Box::new(|vm, _args| {
-                let lhs = match &vm.getself()?.value {
-                    RValue::Float(f) => *f,
-                    RValue::Integer(i) => *i as f64,
-                    _ => return Err(mrubyedge::Error::TypeMismatch),
-                };
-                Ok(Rc::new(RObject::integer(lhs.floor() as i64)))
-            }),
-        );
-
-        // Float#ceil
-        mrb_define_cmethod(
-            vm,
-            float_class.clone(),
-            "ceil",
-            Box::new(|vm, _args| {
-                let lhs = match &vm.getself()?.value {
-                    RValue::Float(f) => *f,
-                    RValue::Integer(i) => *i as f64,
-                    _ => return Err(mrubyedge::Error::TypeMismatch),
-                };
-                Ok(Rc::new(RObject::integer(lhs.ceil() as i64)))
-            }),
-        );
-
-        // Float#round
-        mrb_define_cmethod(
-            vm,
-            float_class,
-            "round",
-            Box::new(|vm, _args| {
-                let lhs = match &vm.getself()?.value {
-                    RValue::Float(f) => *f,
-                    RValue::Integer(i) => *i as f64,
-                    _ => return Err(mrubyedge::Error::TypeMismatch),
-                };
-                Ok(Rc::new(RObject::integer(lhs.round() as i64)))
-            }),
-        );
-    }
-
     if let Some(int_class) = vm.builtin_class_table.get("Integer").cloned() {
-        // Integer#% (with Float rhs support and proper modulo)
+        // Integer#% (Float 右辺および Ruby 互換の floor 剰余に対応)
         mrb_define_cmethod(
             vm,
             int_class.clone(),
@@ -7086,496 +7006,47 @@ fn register_numeric_extensions(vm: &mut VM) {
             }),
         );
 
-        // Integer#modulo
-        mrb_define_cmethod(
-            vm,
-            int_class.clone(),
-            "modulo",
-            Box::new(|vm, args| {
-                if args.is_empty() {
-                    return Err(mrubyedge::Error::ArgumentError(
-                        "wrong number of arguments (given 0, expected 1)".to_string(),
-                    ));
-                }
-                let lhs: i64 = vm.getself()?.as_ref().try_into()?;
-                match &args[0].value {
-                    RValue::Integer(rhs) => {
-                        if *rhs == 0 {
-                            return Err(mrubyedge::Error::ZeroDivisionError);
-                        }
-                        let rem = lhs % *rhs;
-                        let res = if (rem > 0 && *rhs < 0) || (rem < 0 && *rhs > 0) {
-                            rem + *rhs
-                        } else {
-                            rem
-                        };
-                        Ok(Rc::new(RObject::integer(res)))
-                    }
-                    RValue::Float(rhs) => {
-                        if *rhs == 0.0 {
-                            return Err(mrubyedge::Error::ZeroDivisionError);
-                        }
-                        let lhs_f = lhs as f64;
-                        let res = lhs_f - *rhs * (lhs_f / *rhs).floor();
-                        Ok(Rc::new(RObject::float(res)))
-                    }
-                    _ => Err(mrubyedge::Error::TypeMismatch),
-                }
-            }),
-        );
-
-        // Integer#floor / ceil / round
+        // Integer#floor / ceil（ruby-compat は Integer#round のみ提供）
         mrb_define_cmethod(
             vm,
             int_class.clone(),
             "floor",
-            Box::new(|vm, _args| vm.getself()),
-        );
-        mrb_define_cmethod(
-            vm,
-            int_class.clone(),
-            "ceil",
             Box::new(|vm, _args| vm.getself()),
         );
         mrb_define_cmethod(
             vm,
             int_class,
-            "round",
+            "ceil",
             Box::new(|vm, _args| vm.getself()),
         );
     }
 }
 
-/// Math モジュールおよび数学関数（Math.sin, Math::PI, top-level sin 等）を登録する
-fn register_math_api(vm: &mut VM) {
-    let math_mod = vm.define_module("Math", None);
-    let math_obj = vm.consts.get("Math").unwrap().clone();
-    let obj_class = vm.object_class.clone();
-
-    // 定数: Math::PI, Math::E
-    let pi_val = Rc::new(RObject::float(std::f64::consts::PI));
-    math_mod.consts.borrow_mut().insert("PI".to_string(), pi_val.clone());
-
-    let e_val = Rc::new(RObject::float(std::f64::consts::E));
-    math_mod.consts.borrow_mut().insert("E".to_string(), e_val.clone());
-
-    macro_rules! def_math {
-        ($name:literal, $f:expr) => {
-            mrb_define_singleton_cmethod(vm, math_obj.clone(), $name, Box::new($f));
-            mrb_define_module_cmethod(vm, math_mod.clone(), $name, Box::new($f));
-            mrb_define_cmethod(vm, obj_class.clone(), $name, Box::new($f));
-        };
-    }
-
-    def_math!("sin", |_vm, args| {
-        let x = get_math_f64_arg(args, 0, "sin")?;
-        Ok(Rc::new(RObject::float(x.sin())))
-    });
-
-    def_math!("cos", |_vm, args| {
-        let x = get_math_f64_arg(args, 0, "cos")?;
-        Ok(Rc::new(RObject::float(x.cos())))
-    });
-
-    def_math!("tan", |_vm, args| {
-        let x = get_math_f64_arg(args, 0, "tan")?;
-        Ok(Rc::new(RObject::float(x.tan())))
-    });
-
-    def_math!("asin", |_vm, args| {
-        let x = get_math_f64_arg(args, 0, "asin")?;
-        if !(-1.0..=1.0).contains(&x) {
-            return Err(mrubyedge::Error::RangeError(
-                "Numerical argument is out of domain - asin".to_string(),
-            ));
-        }
-        Ok(Rc::new(RObject::float(x.asin())))
-    });
-
-    def_math!("acos", |_vm, args| {
-        let x = get_math_f64_arg(args, 0, "acos")?;
-        if !(-1.0..=1.0).contains(&x) {
-            return Err(mrubyedge::Error::RangeError(
-                "Numerical argument is out of domain - acos".to_string(),
-            ));
-        }
-        Ok(Rc::new(RObject::float(x.acos())))
-    });
-
-    def_math!("atan", |_vm, args| {
-        let x = get_math_f64_arg(args, 0, "atan")?;
-        Ok(Rc::new(RObject::float(x.atan())))
-    });
-
-    def_math!("atan2", |_vm, args| {
-        let y = get_math_f64_arg(args, 0, "atan2")?;
-        let x = get_math_f64_arg(args, 1, "atan2")?;
-        Ok(Rc::new(RObject::float(y.atan2(x))))
-    });
-
-    def_math!("sqrt", |_vm, args| {
-        let x = get_math_f64_arg(args, 0, "sqrt")?;
-        if x < 0.0 {
-            return Err(mrubyedge::Error::RangeError(
-                "Numerical argument is out of domain - sqrt".to_string(),
-            ));
-        }
-        Ok(Rc::new(RObject::float(x.sqrt())))
-    });
-
-    def_math!("cbrt", |_vm, args| {
-        let x = get_math_f64_arg(args, 0, "cbrt")?;
-        Ok(Rc::new(RObject::float(x.cbrt())))
-    });
-
-    def_math!("exp", |_vm, args| {
-        let x = get_math_f64_arg(args, 0, "exp")?;
-        Ok(Rc::new(RObject::float(x.exp())))
-    });
-
-    def_math!("log", |_vm, args| {
-        let x = get_math_f64_arg(args, 0, "log")?;
-        if x <= 0.0 {
-            return Err(mrubyedge::Error::RangeError(
-                "Numerical argument is out of domain - log".to_string(),
-            ));
-        }
-        if args.len() >= 2 {
-            let base = get_math_f64_arg(args, 1, "log")?;
-            if base <= 0.0 || (base - 1.0).abs() < f64::EPSILON {
-                return Err(mrubyedge::Error::RangeError(
-                    "Numerical argument is out of domain - log".to_string(),
-                ));
-            }
-            Ok(Rc::new(RObject::float(x.log(base))))
-        } else {
-            Ok(Rc::new(RObject::float(x.ln())))
-        }
-    });
-
-    def_math!("log2", |_vm, args| {
-        let x = get_math_f64_arg(args, 0, "log2")?;
-        if x <= 0.0 {
-            return Err(mrubyedge::Error::RangeError(
-                "Numerical argument is out of domain - log2".to_string(),
-            ));
-        }
-        Ok(Rc::new(RObject::float(x.log2())))
-    });
-
-    def_math!("log10", |_vm, args| {
-        let x = get_math_f64_arg(args, 0, "log10")?;
-        if x <= 0.0 {
-            return Err(mrubyedge::Error::RangeError(
-                "Numerical argument is out of domain - log10".to_string(),
-            ));
-        }
-        Ok(Rc::new(RObject::float(x.log10())))
-    });
-
-    def_math!("hypot", |_vm, args| {
-        let x = get_math_f64_arg(args, 0, "hypot")?;
-        let y = get_math_f64_arg(args, 1, "hypot")?;
-        Ok(Rc::new(RObject::float(x.hypot(y))))
-    });
-}
-
-fn mrb_sprintf(_vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, mrubyedge::Error> {
-    if args.is_empty() {
-        return Err(mrubyedge::Error::ArgumentError(
-            "too few arguments for sprintf/format".to_string(),
-        ));
-    }
-    let fmt_str: String = match &args[0].value {
-        RValue::String(bytes, _) => String::from_utf8_lossy(&bytes.borrow()).to_string(),
-        _ => args[0].as_ref().try_into().map_err(|_| mrubyedge::Error::TypeMismatch)?,
+/// ruby-compat が提供する Math モジュール関数をトップレベル（Object）および include Math でも呼べるよう委譲登録する
+fn register_math_toplevel_aliases(vm: &mut VM) {
+    let Some(math_obj) = vm.consts.get("Math").cloned() else {
+        return;
     };
-
-    let mut out = String::new();
-    let mut chars = fmt_str.chars().peekable();
-    let mut arg_idx = 1;
-
-    while let Some(ch) = chars.next() {
-        if ch != '%' {
-            out.push(ch);
-            continue;
-        }
-
-        if chars.peek() == Some(&'%') {
-            chars.next();
-            out.push('%');
-            continue;
-        }
-
-        // Flags
-        let mut zero_pad = false;
-        let mut left_align = false;
-        let mut plus_sign = false;
-        let mut space_sign = false;
-
-        while let Some(&c) = chars.peek() {
-            match c {
-                '0' => {
-                    zero_pad = true;
-                    chars.next();
-                }
-                '-' => {
-                    left_align = true;
-                    chars.next();
-                }
-                '+' => {
-                    plus_sign = true;
-                    chars.next();
-                }
-                ' ' => {
-                    space_sign = true;
-                    chars.next();
-                }
-                _ => break,
-            }
-        }
-        if left_align {
-            zero_pad = false;
-        }
-
-        // Width
-        let mut width: Option<usize> = None;
-        if let Some(&c) = chars.peek() {
-            if c.is_ascii_digit() {
-                let mut w = 0;
-                while let Some(&c) = chars.peek() {
-                    if c.is_ascii_digit() {
-                        w = w * 10 + (c as usize - '0' as usize);
-                        chars.next();
-                    } else {
-                        break;
-                    }
-                }
-                width = Some(w);
-            }
-        }
-
-        // Precision
-        let mut precision: Option<usize> = None;
-        if chars.peek() == Some(&'.') {
-            chars.next();
-            let mut p = 0;
-            while let Some(&c) = chars.peek() {
-                if c.is_ascii_digit() {
-                    p = p * 10 + (c as usize - '0' as usize);
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-            precision = Some(p);
-        }
-
-        let spec = match chars.next() {
-            Some(c) => c,
-            None => {
-                out.push('%');
-                break;
-            }
-        };
-
-        let arg = args.get(arg_idx);
-        arg_idx += 1;
-
-        match spec {
-            'd' | 'i' | 'u' => {
-                let num: i64 = match arg {
-                    Some(a) => match &a.value {
-                        RValue::Integer(i) => *i,
-                        RValue::Float(f) => *f as i64,
-                        _ => i64::try_from(a.as_ref()).unwrap_or(0),
-                    },
-                    None => 0,
-                };
-                let is_neg = num < 0;
-                let abs_num = num.unsigned_abs();
-                let num_str = abs_num.to_string();
-                let sign = if is_neg {
-                    "-"
-                } else if plus_sign {
-                    "+"
-                } else if space_sign {
-                    " "
-                } else {
-                    ""
-                };
-
-                let w = width.unwrap_or(0);
-                if zero_pad {
-                    let total_len = sign.len() + num_str.len();
-                    out.push_str(sign);
-                    if total_len < w {
-                        for _ in 0..(w - total_len) {
-                            out.push('0');
-                        }
-                    }
-                    out.push_str(&num_str);
-                } else {
-                    let full_val = format!("{}{}", sign, num_str);
-                    if full_val.len() < w {
-                        let pad = w - full_val.len();
-                        if left_align {
-                            out.push_str(&full_val);
-                            for _ in 0..pad {
-                                out.push(' ');
-                            }
-                        } else {
-                            for _ in 0..pad {
-                                out.push(' ');
-                            }
-                            out.push_str(&full_val);
-                        }
-                    } else {
-                        out.push_str(&full_val);
-                    }
-                }
-            }
-            'x' | 'X' => {
-                let num: i64 = match arg {
-                    Some(a) => match &a.value {
-                        RValue::Integer(i) => *i,
-                        RValue::Float(f) => *f as i64,
-                        _ => i64::try_from(a.as_ref()).unwrap_or(0),
-                    },
-                    None => 0,
-                };
-                let num_str = if spec == 'x' {
-                    format!("{:x}", num as u64)
-                } else {
-                    format!("{:X}", num as u64)
-                };
-                let w = width.unwrap_or(0);
-                if num_str.len() < w {
-                    let pad = w - num_str.len();
-                    let pad_char = if zero_pad { '0' } else { ' ' };
-                    if left_align {
-                        out.push_str(&num_str);
-                        for _ in 0..pad {
-                            out.push(' ');
-                        }
-                    } else {
-                        for _ in 0..pad {
-                            out.push(pad_char);
-                        }
-                        out.push_str(&num_str);
-                    }
-                } else {
-                    out.push_str(&num_str);
-                }
-            }
-            'f' => {
-                let num: f64 = match arg {
-                    Some(a) => match &a.value {
-                        RValue::Float(f) => *f,
-                        RValue::Integer(i) => *i as f64,
-                        _ => f64::try_from(a.as_ref()).unwrap_or(0.0),
-                    },
-                    None => 0.0,
-                };
-                let prec = precision.unwrap_or(6);
-                let num_str = format!("{:.*}", prec, num);
-                let w = width.unwrap_or(0);
-                if num_str.len() < w {
-                    let pad = w - num_str.len();
-                    let pad_char = if zero_pad { '0' } else { ' ' };
-                    if left_align {
-                        out.push_str(&num_str);
-                        for _ in 0..pad {
-                            out.push(' ');
-                        }
-                    } else {
-                        for _ in 0..pad {
-                            out.push(pad_char);
-                        }
-                        out.push_str(&num_str);
-                    }
-                } else {
-                    out.push_str(&num_str);
-                }
-            }
-            's' => {
-                let s = match arg {
-                    Some(a) => match &a.value {
-                        RValue::String(bytes, _) => {
-                            String::from_utf8_lossy(&bytes.borrow()).to_string()
-                        }
-                        RValue::Symbol(sym) => sym.name.clone(),
-                        RValue::Integer(i) => i.to_string(),
-                        RValue::Float(f) => f.to_string(),
-                        RValue::Bool(b) => b.to_string(),
-                        RValue::Nil => "".to_string(),
-                        _ => a.as_ref().try_into().unwrap_or_default(),
-                    },
-                    None => "".to_string(),
-                };
-                let w = width.unwrap_or(0);
-                if s.len() < w {
-                    let pad = w - s.len();
-                    if left_align {
-                        out.push_str(&s);
-                        for _ in 0..pad {
-                            out.push(' ');
-                        }
-                    } else {
-                        for _ in 0..pad {
-                            out.push(' ');
-                        }
-                        out.push_str(&s);
-                    }
-                } else {
-                    out.push_str(&s);
-                }
-            }
-            _ => {
-                out.push('%');
-                out.push(spec);
-            }
-        }
-    }
-
-    Ok(Rc::new(RObject::string(out)))
-}
-
-fn register_string_format_extensions(vm: &mut VM) {
+    let math_mod = vm.define_module("Math", None);
     let obj_class = vm.object_class.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "sprintf",
-        Box::new(mrb_sprintf),
-    );
-    mrb_define_cmethod(
-        vm,
-        obj_class,
-        "format",
-        Box::new(mrb_sprintf),
-    );
 
-    if let Some(str_class) = vm.builtin_class_table.get("String").cloned() {
+    for &name in &[
+        "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sqrt", "cbrt", "exp", "log",
+        "log2", "log10", "hypot",
+    ] {
+        let math_for_mod = math_obj.clone();
+        mrb_define_module_cmethod(
+            vm,
+            math_mod.clone(),
+            name,
+            Box::new(move |vm, args| mrb_funcall(vm, Some(math_for_mod.clone()), name, args)),
+        );
+        let math_for_obj = math_obj.clone();
         mrb_define_cmethod(
             vm,
-            str_class,
-            "%",
-            Box::new(|vm, args| {
-                if args.is_empty() {
-                    return Err(mrubyedge::Error::ArgumentError(
-                        "wrong number of arguments (given 0, expected 1)".to_string(),
-                    ));
-                }
-                let fmt_obj = vm.getself()?;
-                let mut sprintf_args = vec![fmt_obj];
-                if let RValue::Array(ary) = &args[0].value {
-                    sprintf_args.extend(ary.borrow().iter().cloned());
-                } else {
-                    sprintf_args.push(args[0].clone());
-                }
-                mrb_sprintf(vm, &sprintf_args)
-            }),
+            obj_class.clone(),
+            name,
+            Box::new(move |vm, args| mrb_funcall(vm, Some(math_for_obj.clone()), name, args)),
         );
     }
 }
@@ -7707,45 +7178,12 @@ fn register_rand_extension(vm: &mut VM) {
     }
 }
 
-fn mrb_array_index(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, mrubyedge::Error> {
-    let self_obj = vm.getself()?;
-    let items: Vec<Rc<RObject>> = match &self_obj.value {
-        RValue::Array(ary_cell) => ary_cell.borrow().clone(),
-        _ => return Err(mrubyedge::Error::TypeMismatch),
-    };
-
-    if let Some(target) = args.first() {
-        for (idx, elem) in items.iter().enumerate() {
-            let eq = mrb_funcall(vm, Some(elem.clone()), "==", &[target.clone()])?;
-            if !matches!(eq.value, RValue::Nil | RValue::Bool(false)) {
-                return Ok(Rc::new(RObject::integer(idx as i64)));
-            }
-        }
-        return Ok(Rc::new(RObject::nil()));
-    }
-
-    Ok(Rc::new(RObject::nil()))
-}
-
-fn register_array_extensions(vm: &mut VM) {
-    if let Some(array_class) = vm.builtin_class_table.get("Array").cloned() {
-        for name in ["index", "find_index"] {
-            mrb_define_cmethod(
-                vm,
-                array_class.clone(),
-                name,
-                Box::new(mrb_array_index),
-            );
-        }
-    }
-}
-
 fn extract_var_name_arg(args: &[Rc<RObject>]) -> Result<String, mrubyedge::Error> {
     let arg = args.first().ok_or_else(|| {
         mrubyedge::Error::ArgumentError("variable name required".to_string())
     })?;
     match &arg.value {
-        RValue::Symbol(s) => Ok(s.name.clone()),
+        RValue::Symbol(s) => Ok(s.name.to_string()),
         RValue::String(s, _) => Ok(String::from_utf8_lossy(&s.borrow()).to_string()),
         _ => Err(mrubyedge::Error::ArgumentError(
             "variable name must be a Symbol or String".to_string(),
@@ -7799,52 +7237,7 @@ fn mrb_kernel_global_variable_get(
     }
 }
 
-fn mrb_object_instance_variables(
-    vm: &mut VM,
-    _args: &[Rc<RObject>],
-) -> Result<Rc<RObject>, mrubyedge::Error> {
-    let this = vm.getself()?;
-    let mut names: Vec<String> = this
-        .ivar
-        .borrow()
-        .keys()
-        .map(|k| {
-            if k.starts_with('@') {
-                k.to_string()
-            } else {
-                format!("@{}", k)
-            }
-        })
-        .collect();
-    names.sort();
-    names.dedup();
-    let arr: Vec<Rc<RObject>> = names
-        .into_iter()
-        .map(|n| Rc::new(RObject::symbol(mrubyedge::yamrb::value::RSym::new(n))))
-        .collect();
-    Ok(Rc::new(RObject::array(arr)))
-}
-
-fn mrb_object_instance_variable_get(
-    vm: &mut VM,
-    args: &[Rc<RObject>],
-) -> Result<Rc<RObject>, mrubyedge::Error> {
-    let this = vm.getself()?;
-    let raw = extract_var_name_arg(args)?;
-    let with_at = if raw.starts_with('@') {
-        raw.clone()
-    } else {
-        format!("@{}", raw)
-    };
-    let without_at = raw.trim_start_matches('@');
-    let ivars = this.ivar.borrow();
-    if let Some(val) = ivars.get(&with_at).or_else(|| ivars.get(without_at)) {
-        Ok(val.clone())
-    } else {
-        Ok(Rc::new(RObject::nil()))
-    }
-}
-
+/// リフレクション拡張（instance_variables / instance_variable_get は ruby-compat を使用）
 fn register_reflection_extensions(vm: &mut VM) {
     let obj_class = vm.object_class.clone();
     mrb_define_cmethod(
@@ -7855,21 +7248,9 @@ fn register_reflection_extensions(vm: &mut VM) {
     );
     mrb_define_cmethod(
         vm,
-        obj_class.clone(),
+        obj_class,
         "global_variable_get",
         Box::new(mrb_kernel_global_variable_get),
-    );
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "instance_variables",
-        Box::new(mrb_object_instance_variables),
-    );
-    mrb_define_cmethod(
-        vm,
-        obj_class,
-        "instance_variable_get",
-        Box::new(mrb_object_instance_variable_get),
     );
 }
 
@@ -7892,7 +7273,7 @@ fn parse_reset_state_arg(vm: &VM, args: &[Rc<RObject>], index: usize) -> bool {
     }
     if let Some(ref kargs) = *vm.kargs.borrow() {
         for (sym, val) in kargs.iter() {
-            if sym.name == "reset_state" {
+            if sym.name.as_ref() == "reset_state" {
                 return match &val.value {
                     RValue::Bool(b) => *b,
                     RValue::Nil => false,
@@ -7914,7 +7295,7 @@ fn parse_reset_state_arg(vm: &VM, args: &[Rc<RObject>], index: usize) -> bool {
             let hash = hash_cell.borrow();
             for (_k_obj, (k, v)) in hash.iter() {
                 let key_str = match &k.value {
-                    RValue::Symbol(s) => s.name.clone(),
+                    RValue::Symbol(s) => s.name.to_string(),
                     RValue::String(s, _) => String::from_utf8_lossy(&s.borrow()).to_string(),
                     _ => continue,
                 };
@@ -7964,7 +7345,7 @@ fn rebind_object_to_vm(obj: &Rc<RObject>, vm: &VM) -> Rc<RObject> {
     match &obj.value {
         RValue::Instance(inst) => {
             let class_name = &inst.class.module.sym_id.name;
-            let target_class = if let Some(c_obj) = vm.consts.get(class_name) {
+            let target_class = if let Some(c_obj) = vm.consts.get(class_name.as_ref()) {
                 if let RValue::Class(ref c) = c_obj.value {
                     Some(c.clone())
                 } else {
@@ -8999,7 +8380,7 @@ pub fn parse_draw_surface_options(vm: &VM, args: &[Rc<RObject>]) -> DrawSurfaceO
         let hash = hash_cell.borrow();
         for (_k_obj, (k, v)) in hash.iter() {
             let key_str = match &k.value {
-                RValue::Symbol(s) => s.name.clone(),
+                RValue::Symbol(s) => s.name.to_string(),
                 RValue::String(s, _) => String::from_utf8_lossy(&s.borrow()).to_string(),
                 _ => continue,
             };
@@ -9604,9 +8985,7 @@ fn register_engine_api(
     headless: bool,
 ) {
     register_numeric_extensions(vm);
-    register_math_api(vm);
-    register_string_format_extensions(vm);
-    register_array_extensions(vm);
+    register_math_toplevel_aliases(vm);
     register_rand_extension(vm);
     register_reflection_extensions(vm);
     register_surface_api(
@@ -9820,7 +9199,7 @@ fn register_engine_api(
                     let mut cfg = cfg_for_config.borrow_mut();
                     for (_k_obj, (k, v)) in hash.iter() {
                         let key_str = match &k.value {
-                            RValue::Symbol(s) => s.name.clone(),
+                            RValue::Symbol(s) => s.name.to_string(),
                             RValue::String(s, _) => String::from_utf8_lossy(&s.borrow()).to_string(),
                             _ => continue,
                         };
@@ -9877,7 +9256,7 @@ fn register_engine_api(
                             }
                             "save_id" => {
                                 let s_opt = match &v.value {
-                                    RValue::Symbol(sym) => Some(sym.name.clone()),
+                                    RValue::Symbol(sym) => Some(sym.name.to_string()),
                                     RValue::String(_, _) => String::try_from(v.as_ref()).ok(),
                                     RValue::Nil => None,
                                     _ => None,
@@ -9886,7 +9265,7 @@ fn register_engine_api(
                             }
                             "save_salt" => {
                                 let s_opt = match &v.value {
-                                    RValue::Symbol(sym) => Some(sym.name.clone()),
+                                    RValue::Symbol(sym) => Some(sym.name.to_string()),
                                     RValue::String(_, _) => String::try_from(v.as_ref()).ok(),
                                     RValue::Nil => None,
                                     _ => None,
@@ -10931,7 +10310,7 @@ fn register_engine_api(
 
             let filter_opt: Option<String> = args.get(1).and_then(|arg| {
                 match &arg.value {
-                    RValue::Symbol(sym) => Some(sym.name.clone()),
+                    RValue::Symbol(sym) => Some(sym.name.to_string()),
                     RValue::String(s, _) => String::from_utf8(s.borrow().clone()).ok(),
                     _ => None,
                 }
@@ -10971,7 +10350,7 @@ fn register_engine_api(
                 return None;
             }
             match &arg.value {
-                RValue::Symbol(sym) => Some(sym.name.clone()),
+                RValue::Symbol(sym) => Some(sym.name.to_string()),
                 RValue::String(s, _) => String::from_utf8(s.borrow().clone()).ok(),
                 _ => None,
             }
@@ -11345,7 +10724,7 @@ fn register_engine_api(
             }
             let bank_id = arg_i32(args, 1, 0);
             let format_arg = args.get(2).and_then(|v| match &v.value {
-                RValue::Symbol(s) => Some(s.name.clone()),
+                RValue::Symbol(s) => Some(s.name.to_string()),
                 RValue::String(s, _) => String::from_utf8(s.borrow().clone()).ok(),
                 RValue::Bool(true) => Some("b64".to_string()),
                 _ => None,
@@ -11607,7 +10986,7 @@ fn register_engine_api(
             let kind = args
                 .first()
                 .and_then(|v| match &v.value {
-                    RValue::Symbol(sym) => Some(sym.name.clone()),
+                    RValue::Symbol(sym) => Some(sym.name.to_string()),
                     _ => String::try_from(v.as_ref()).ok(),
                 })
                 .unwrap_or_else(|| "spr".to_string());
@@ -11670,7 +11049,7 @@ fn register_engine_api(
             .first()
             .and_then(|v| match &v.value {
                 RValue::String(s, _) => Some(String::from_utf8_lossy(&s.borrow()).to_string()),
-                RValue::Symbol(sym) => Some(sym.name.clone()),
+                RValue::Symbol(sym) => Some(sym.name.to_string()),
                 _ => String::try_from(v.as_ref()).ok(),
             })
             .unwrap_or_default();
@@ -12295,7 +11674,7 @@ fn register_engine_api(
                     }
 
                     let name_str = match &arg.value {
-                        RValue::Symbol(sym) => Some(sym.name.clone()),
+                        RValue::Symbol(sym) => Some(sym.name.to_string()),
                         RValue::String(_, _) => String::try_from(arg.as_ref()).ok(),
                         _ => None,
                     };
@@ -13182,7 +12561,7 @@ fn register_engine_api(
                 }
 
                 let name_str = match &arg.value {
-                    RValue::Symbol(sym) => Some(sym.name.clone()),
+                    RValue::Symbol(sym) => Some(sym.name.to_string()),
                     RValue::String(_, _) => String::try_from(arg.as_ref()).ok(),
                     _ => None,
                 };
@@ -14122,7 +13501,7 @@ impl ScriptError {
             }
 
             let title = if msg.is_empty() {
-                class_name.clone()
+                class_name.to_string()
             } else {
                 format!("{}: {}", class_name, msg)
             };
@@ -14473,7 +13852,9 @@ impl GameRuntime {
 
         let mut rite =
             rite::load(mrb_bytes).map_err(|e| format!("Failed to load RITE(.mrb): {:?}", e))?;
-        let mut vm = VM::open(&mut rite);
+        let mut vm = VM::try_open(&mut rite)
+            .map_err(|e| format!("Failed to open VM: {:?}", e))?;
+        register_mrubyedge_compat(&mut vm)?;
 
         register_args_and_env_api(&mut vm, script_args, named_args);
 
@@ -14687,7 +14068,9 @@ impl GameRuntime {
 
         let mut new_rite = rite::load(new_mrb_bytes)
             .map_err(|e| format!("Failed to load RITE(.mrb) on reload: {:?}", e))?;
-        let mut new_vm = VM::open(&mut new_rite);
+        let mut new_vm = VM::try_open(&mut new_rite)
+            .map_err(|e| format!("Failed to open VM on reload: {:?}", e))?;
+        register_mrubyedge_compat(&mut new_vm)?;
 
         register_args_and_env_api(&mut new_vm, &self.script_args, &self.named_args);
 
@@ -16791,7 +16174,7 @@ fn resolve_stats_scene_name(runtime: &GameRuntime) -> String {
     if let Some(ref scene_obj) = runtime.current_scene
         && let RValue::Instance(ref inst) = scene_obj.value
     {
-        return inst.class.module.sym_id.name.clone();
+        return inst.class.module.sym_id.name.to_string();
     }
     if let Some(ref st) = runtime.trace_state.borrow().current_state {
         if let Some(save::SaveValue::String(s)) = st.get("scene")

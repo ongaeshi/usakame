@@ -22,19 +22,15 @@ Ruby コードを生成・修正する前に、必ず以下のドキュメント
 * **[docs/api.md](file:///c:/Users/ongaeshi/Code/usakame/docs/api.md)**: Usakame エンジン固有の描画・入力・タイルマップ・サウンド API（`cls`, `spr`, `btn`, `map`, `sfx` 等）。
 
 ### ② 存在しない頻出メソッドと代替パターンの遵守
-以下のメソッドは mrubyedge に存在しません。記載の代替パターンを必ず使用してください。
+Usakame は **mrubyedge v2.2.0 (`ruby-compat` 有効)** を採用しており、`Array#sample` / `shuffle` / `reverse` / `delete` / `dig`、`Hash#key?` / `fetch` / `dig`、`String#gsub` / `sub` / `reverse`、`Integer#upto` / `downto` / `even?` / `odd?`、`Float#floor` / `ceil` / `round`、`Object#instance_variables` / `instance_variable_get` 等は利用可能です。
+一方、以下のメソッド・構文は引き続き未実装のため、記載の代替パターンを必ず使用してください。
 
-* ❌ `array.sample` → ⭕ **`array[rand(array.size)]`**
-* ❌ `array.shuffle` → ⭕ ランダムスワップ処理を自前で実装する
-* ❌ `array.reverse` → ⭕ インデックスを逆順に回す（`i = array.size - 1; while i >= 0 ...`）
-* ❌ `array.delete(item)` → ⭕ **`array.reject! { |x| x == item }`** または `delete_at(idx)`
-* ❌ `hash.key?(k)` / `include?` → ⭕ **`hash.has_key?(k)`**
-* ❌ `hash.dig(...)` → ⭕ `hash[a] && hash[a][b]`
-* ❌ `string.gsub` / `sub` → ⭕ `string.split(pat).join(rep)` 等で代替
-* ❌ `n.upto(m)` / `downto` → ⭕ **`(n..m).each`** または `while` ループ
-* ❌ `n.even?` / `odd?` → ⭕ **`n % 2 == 0`** / **`n % 2 != 0`**
+* ❌ `array.compact!` / `shuffle!` / `reverse!`（一部破壊的版は未実装） → ⭕ 非破壊版を再代入（`array = array.compact` / `array.shuffle` / `array.reverse`）
+* ❌ `hash.include?(k)` → ⭕ **`hash.key?(k)`** または **`hash.has_key?(k)`**
+* ❌ `hash.select` / `reject` → ⭕ 手動ループ（`res = {}; hash.each { |k, v| res[k] = v if ... }`）
 * ❌ `sleep(sec)` → ⭕ ゲームループ（毎フレーム呼ばれる `update`）内のタイマー変数・フレームカウンタで制御
 * ❌ `Time.now` → ⭕ フレームカウンタ（60FPS想定）から経過秒数を計算する
+* ❌ `require` / `load` / `eval` → ⭕ 単一スクリプト構成で記述する
 * ❌ `:"prefix_#{x}"`（動的シンボル補間） → ⭕ `"prefix_#{x}".to_sym` またはシンボルリテラルのハッシュテーブルを使用（`OP_INTERN` 未実装のため）
 * ❌ `[[a, b]].each do |x, y|`（ブロック引数の配列展開非対応）→ ⭕ `each do |pair| x = pair[0]; y = pair[1]` で添字アクセスする
 

@@ -8,26 +8,17 @@ AI エージェントや開発者が Ruby コード（`game.rb` やスクリプ�
 
 ## 1. ⚠️ 最重要：よくある未定義メソッド（NoMethodError）と代替コード
 
-mrubyedge は WASM や組み込み向けの軽量 Ruby 実行環境です。CRuby（標準 Ruby）で頻出する多くの便利メソッドが**未実装**となっています。
-以下の表に、AI や開発者が最も踏みやすい「存在しないメソッド」と「代替パターン」をまとめました。
+Usakame は **mrubyedge v2.2.0（`ruby-compat` 有効）** を採用しています。
+`ruby-compat` により、`Array#sample` / `shuffle` / `reverse` / `delete` / `dig` / `take` / `drop` / `zip` / `rotate` / `insert`、`Hash#key?` / `member?` / `value?` / `fetch` / `dig` / `values_at` / `invert` / `keep_if`、`String#gsub` / `sub` / `reverse` / `tr` / `ljust` / `rjust` / `center` / `%`、`Integer#upto` / `downto` / `even?` / `odd?` / `zero?` / `positive?` / `negative?` / `gcd` / `lcm`、`Float#floor` / `ceil` / `round` / `truncate`、`Enumerable#filter_map`、`Comparable`、`Math`、`Object#instance_variables` / `instance_variable_get` / `instance_variable_set` / `send` / `tap` 等が公式に利用できます。
+
+一方、以下のメソッド・構文は引き続き未実装のため、代替パターンを使用してください。
 
 | 使えないメソッド (CRuby) | 理由 / 状態 | 推奨される代替パターン |
 | :--- | :--- | :--- |
-| `array.sample` | 未実装 | `array[rand(array.size)]` |
-| `array.shuffle` / `shuffle!` | 未実装 | インデックスをランダムに入れ替える処理を自作する |
-| `array.reverse` / `reverse!` | 未実装 | インデックスを逆順にループ（`i = array.size - 1; while i >= 0 ...`） |
-| `array.delete(item)` | 未実装（`delete_at` のみ存在） | `array.reject! { \|x\| x == item }` または `array.delete_at(idx)` |
-| `array.compact!` | 破壊的版は未実装 | `array = array.compact`（Enumerable#compact は利用可能） |
+| `array.compact!` / `shuffle!` / `reverse!` | 破壊的版は未実装 | `array = array.compact` / `array.shuffle` / `array.reverse` |
 | `array.slice(idx, len)` | 未実装 | `array[idx, len]` またはループで取得 |
-| `hash.key?(k)` | 未実装 | **`hash.has_key?(k)`** を使用する |
-| `hash.include?(k)` | 未実装 | **`hash.has_key?(k)`** を使用する |
-| `hash.fetch(k, default)` | 未実装 | `hash[k] \|\| default` または `hash.has_key?(k) ? hash[k] : default` |
-| `hash.dig(...)` | 未実装 | `hash[a] && hash[a][b]` などの手動アクセス |
-| `hash.select` / `reject` | 未実装 | 手動ループ（`res = {}; hash.each { \|k, v\| res[k] = v if ... }`） |
-| `string.gsub` / `sub` | 未実装 | `string.split(pat).join(rep)` または手動文字列構築 |
-| `string.reverse` | 未実装 | `chars` を逆順に連結 |
-| `n.upto(m)` / `downto` | 未実装 | `(n..m).each { \|i\| ... }` または `i = n; while i <= m ...` |
-| `n.even?` / `odd?` | 未実装 | `n % 2 == 0` / `n % 2 != 0` |
+| `hash.include?(k)` | 未実装 | **`hash.key?(k)`** または **`hash.has_key?(k)`** を使用する |
+| `hash.select` / `reject` | 未実装（`keep_if` は利用可能） | 手動ループ（`res = {}; hash.each { \|k, v\| res[k] = v if ... }`） |
 | `sleep(sec)` | 未実装 | ゲームループ内のフレームカウンタやタイマー変数で管理 |
 | `Time.now` | 未実装 | フレーム数（毎フレーム `update` 呼び出しでカウント）で経過時間を計測 |
 | `eval`, `require`, `load` | 未実装 | 単一ファイル構成、または Usakame の `read_file` ＋自前パース |

@@ -359,19 +359,14 @@ Your job is to output a complete, self-contained, playable Usakame Ruby script (
 
 # CRITICAL RULES
 1. Output **ONLY** the valid Ruby source code for `game.rb` (with `__END__` resources at the bottom). Do not include explanations outside the code block.
-2. Usakame uses **mrubyedge** (a lightweight Ruby VM). Many standard CRuby methods DO NOT EXIST and will crash with `NoMethodError`.
-   - NEVER use `array.sample` -> ALWAYS use `array[rand(array.size)]`
-   - NEVER use `array.shuffle` -> Implement swap loop manually if needed
-   - NEVER use `array.reverse` -> Iterate backwards with `while` loop
-   - NEVER use `array.delete(val)` -> ALWAYS use `array.reject! {{ |x| x == val }}` or `array.delete_at(idx)`
-   - NEVER use `hash.key?(k)` or `hash.include?(k)` -> ALWAYS use `hash.has_key?(k)`
-   - NEVER use `string.gsub` or `string.sub` -> Use `string.split(pat).join(rep)`
-   - NEVER use `n.upto(m)` or `n.downto(m)` -> ALWAYS use `(n..m).each` or a `while` loop
-   - NEVER use `n.even?` or `n.odd?` -> ALWAYS use `n % 2 == 0` or `n % 2 != 0`
+2. Usakame uses **mrubyedge v2.2.0** (with `ruby-compat` enabled). Standard methods like `Array#sample`, `shuffle`, `reverse`, `delete`, `Hash#key?`, `fetch`, `dig`, `String#gsub`, `sub`, `Integer#upto`, `downto`, `even?`, `odd?` are available, but some CRuby features DO NOT EXIST and will crash:
+   - NEVER use destructive `array.compact!`, `shuffle!`, `reverse!` -> Use non-destructive `array = array.compact` / `array.shuffle` / `array.reverse`
+   - NEVER use `hash.include?(k)` -> Use `hash.key?(k)` or `hash.has_key?(k)`
    - NEVER use `Time.now` or `sleep` -> Use a frame counter `$frame += 1` inside `update` (60 FPS)
    - NEVER use `require`, `load`, or `eval`
+   - NEVER use dynamic symbol interpolation `:"prefix_#{{x}}"` -> Use `"prefix_#{{x}}".to_sym`
+   - NEVER destructure array elements in block parameters (`[[a, b]].each do |x, y|`) -> Use `each do |pair| x = pair[0]; y = pair[1]`
    - NEVER use `Struct.new` or `attr_accessor` if simple Hashes (`{{ x: 10, y: 20, vx: 1.0 }}`) or global state variables work cleanly. (Hashes with symbol keys are fast, idiomatic, and hot-reload friendly in Usakame!)
-   - Arithmetic on Floats: NEVER subtract or add an integer literal to a float variable using `-=` or `+=` (e.g. `f -= 1` will crash with `subi supports only integer` in mrubyedge). ALWAYS use float literals: `f -= 1.0` or `f = f - 1.0`.
 3. Tilemap (`mget` / `mset` / `mdel`) rules:
    - `mget(x, y)` returns `nil` for empty cells (NOT `-1`!).
    - Check if a tile exists with `if mget(x, y)`.
@@ -619,7 +614,7 @@ where
                     );
                     conversation.push(("model".to_string(), raw_response));
                     let fix_prompt = format!(
-                        "The generated `game.rb` failed verification with the following error in Usakame (mrubyedge):\n\n```\n{}\n```\n\nPlease fix this error and output the complete, corrected `game.rb` script. Keep the `# filename: <game_name>.rb` header comment on the first line. Remember all mrubyedge restrictions (no `.sample`, `.shuffle`, `.reverse`, `.delete(val)`, `Hash#key?`, `String#gsub`, `upto`/`downto`, `even?`/`odd?`, use float literals like `f -= 1.0` instead of `f -= 1` for float variables, and `mget` returns `nil` for empty cells).",
+                        "The generated `game.rb` failed verification with the following error in Usakame (mrubyedge):\n\n```\n{}\n```\n\nPlease fix this error and output the complete, corrected `game.rb` script. Keep the `# filename: <game_name>.rb` header comment on the first line. Remember mrubyedge restrictions (no `Time.now`/`sleep`/`require`/`eval`, no `compact!`/`shuffle!`/`reverse!`, no `Hash#include?`, no dynamic `:\"...\"` symbol interpolation, no array destructuring in block params, and `mget` returns `nil` for empty cells).",
                         verify_err
                     );
                     conversation.push(("user".to_string(), fix_prompt));
