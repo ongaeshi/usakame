@@ -4553,6 +4553,7 @@ pub struct StatsCollector {
     pub spr_draws_total: u64,
     pub sfx_triggers_total: u64,
     pub idle_frames: u64,
+    pub first_death_frame: Option<u64>,
     pub scene_frames: std::collections::BTreeMap<String, u64>,
     pub event_counts: std::collections::BTreeMap<String, u64>,
     pub verify_hook_results: Vec<(String, Option<save::SaveValue>)>,
@@ -4598,6 +4599,9 @@ impl StatsCollector {
             .or_insert(0) += 1;
         for ev in events {
             *self.event_counts.entry(ev.name.clone()).or_insert(0) += 1;
+            if ev.name == "dead" && self.first_death_frame.is_none() {
+                self.first_death_frame = Some(self.total_frames);
+            }
         }
     }
 
@@ -4657,13 +4661,16 @@ impl StatsCollector {
             ),
             format!("  scenes_frames: {}", scenes_json),
             format!("  events: {}", events_json),
-            spr_line,
-            format!(
-                "  sfx_triggers: total={}, avg_per_frame={:.2}",
-                self.sfx_triggers_total, avg_sfx
-            ),
-            idle_line,
         ];
+        if let Some(f) = self.first_death_frame {
+            lines.push(format!("  time_to_first_death: {}f", f));
+        }
+        lines.push(spr_line);
+        lines.push(format!(
+            "  sfx_triggers: total={}, avg_per_frame={:.2}",
+            self.sfx_triggers_total, avg_sfx
+        ));
+        lines.push(idle_line);
 
         if !self.verify_hook_results.is_empty() {
             let hooks_desc: Vec<String> = self
@@ -4727,7 +4734,7 @@ impl MetricStats {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MultiSeedStatsSummary {
     pub seed_count: usize,
     pub frames_per_seed: u32,
@@ -4736,6 +4743,8 @@ pub struct MultiSeedStatsSummary {
     pub idle_rate_pct: Option<MetricStats>,
     pub spr_draws_per_frame: Option<MetricStats>,
     pub sfx_triggers_per_frame: MetricStats,
+    pub time_to_first_death: Option<MetricStats>,
+    pub death_seed_count: usize,
     pub scene_frames: std::collections::BTreeMap<String, MetricStats>,
     pub event_counts: std::collections::BTreeMap<String, MetricStats>,
     pub hook_numeric_metrics: std::collections::BTreeMap<String, MetricStats>,
@@ -4848,6 +4857,13 @@ impl MultiSeedStatsSummary {
             }
         }
 
+        let first_death_vals: Vec<f64> = per_seed_stats
+            .iter()
+            .filter_map(|s| s.first_death_frame.map(|f| f as f64))
+            .collect();
+        let death_seed_count = first_death_vals.len();
+        let time_to_first_death = MetricStats::from_values(&first_death_vals);
+
         Self {
             seed_count,
             frames_per_seed,
@@ -4856,6 +4872,8 @@ impl MultiSeedStatsSummary {
             idle_rate_pct,
             spr_draws_per_frame,
             sfx_triggers_per_frame,
+            time_to_first_death,
+            death_seed_count,
             scene_frames,
             event_counts,
             hook_numeric_metrics,
@@ -4886,6 +4904,14 @@ impl MultiSeedStatsSummary {
             "  sfx_triggers/frame: {}",
             self.sfx_triggers_per_frame.format_inline()
         ));
+        if let Some(ref m) = self.time_to_first_death {
+            lines.push(format!(
+                "  time_to_first_death(f): {} (dead_seeds={}/{})",
+                m.format_inline(),
+                self.death_seed_count,
+                self.seed_count
+            ));
+        }
 
         if !self.scene_frames.is_empty() {
             lines.push("  scenes_frames:".to_string());
@@ -7051,26 +7077,103 @@ fn register_math_toplevel_aliases(vm: &mut VM) {
     }
 }
 
-/// rand(max), rand(Range), rand() の拡張（Range対応）
+#[derive(Debug, Clone)]
+struct EngineRng {
+    state: u64,
+}
+
+impl EngineRng {
+    fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        // SplitMix64: fast, deterministic, thread-local PRNG
+        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn next_f64(&mut self) -> f64 {
+        let bits = self.next_u64() >> 11;
+        (bits as f64) * (1.0 / ((1u64 << 53) as f64))
+    }
+
+    fn gen_range_i64(&mut self, low: i64, high: i64) -> i64 {
+        debug_assert!(low < high);
+        let span = (high as i128 - low as i128) as u64;
+        let zone = u64::MAX - (u64::MAX % span);
+        loop {
+            let r = self.next_u64();
+            if r < zone {
+                return (low as i128 + (r % span) as i128) as i64;
+            }
+        }
+    }
+
+    fn gen_range_f64(&mut self, low: f64, high: f64) -> f64 {
+        low + self.next_f64() * (high - low)
+    }
+}
+
+fn default_engine_rng_seed() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x1234_5678_9abc_def0)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        (macroquad::miniquad::date::now() * 1000.0) as u64
+    }
+}
+
+thread_local! {
+    static ENGINE_RNG: RefCell<EngineRng> = RefCell::new(EngineRng::new(default_engine_rng_seed()));
+}
+
+fn engine_srand(seed: u64) {
+    ENGINE_RNG.with(|rng| {
+        *rng.borrow_mut() = EngineRng::new(seed);
+    });
+}
+
+fn engine_rand_f64() -> f64 {
+    ENGINE_RNG.with(|rng| rng.borrow_mut().next_f64())
+}
+
+fn engine_rand_range_i64(low: i64, high: i64) -> i64 {
+    ENGINE_RNG.with(|rng| rng.borrow_mut().gen_range_i64(low, high))
+}
+
+fn engine_rand_range_f64(low: f64, high: f64) -> f64 {
+    ENGINE_RNG.with(|rng| rng.borrow_mut().gen_range_f64(low, high))
+}
+
+/// rand(max), rand(Range), rand() の拡張（Range対応・スレッドローカル決定論PRNG）
 fn mrb_engine_rand(_vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, mrubyedge::Error> {
     if args.is_empty() {
-        let val: f32 = ::macroquad::rand::gen_range(0.0, 1.0);
-        return Ok(Rc::new(RObject::float(val as f64)));
+        let val = engine_rand_f64();
+        return Ok(Rc::new(RObject::float(val)));
     }
     match &args[0].value {
         RValue::Integer(max) => {
             if *max <= 0 {
                 return Err(mrubyedge::Error::ArgumentError("max must be positive".to_string()));
             }
-            let val = ::macroquad::rand::gen_range(0, *max as i32);
-            Ok(Rc::new(RObject::integer(val as i64)))
+            let val = engine_rand_range_i64(0, *max);
+            Ok(Rc::new(RObject::integer(val)))
         }
         RValue::Float(max) => {
             if *max <= 0.0 {
                 return Err(mrubyedge::Error::ArgumentError("max must be positive".to_string()));
             }
-            let val = ::macroquad::rand::gen_range(0.0, *max as f32);
-            Ok(Rc::new(RObject::float(val as f64)))
+            let val = engine_rand_range_f64(0.0, *max);
+            Ok(Rc::new(RObject::float(val)))
         }
         RValue::Range(start, end, exclusive) => {
             match (&start.value, &end.value) {
@@ -7079,8 +7182,8 @@ fn mrb_engine_rand(_vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, mr
                     if end_exclusive <= *beg {
                         return Err(mrubyedge::Error::ArgumentError("invalid range".to_string()));
                     }
-                    let val = ::macroquad::rand::gen_range(*beg as i32, end_exclusive as i32);
-                    Ok(Rc::new(RObject::integer(val as i64)))
+                    let val = engine_rand_range_i64(*beg, end_exclusive);
+                    Ok(Rc::new(RObject::integer(val)))
                 }
                 _ => {
                     let beg_f = match &start.value {
@@ -7096,8 +7199,8 @@ fn mrb_engine_rand(_vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, mr
                     if last_f <= beg_f {
                         return Err(mrubyedge::Error::ArgumentError("invalid range".to_string()));
                     }
-                    let val = ::macroquad::rand::gen_range(beg_f as f32, last_f as f32);
-                    Ok(Rc::new(RObject::float(val as f64)))
+                    let val = engine_rand_range_f64(beg_f, last_f);
+                    Ok(Rc::new(RObject::float(val)))
                 }
             }
         }
@@ -7107,33 +7210,9 @@ fn mrb_engine_rand(_vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, mr
 
 fn mrb_engine_srand(_vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, mrubyedge::Error> {
     let seed: u64 = match args.first() {
-        None => {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos() as u64)
-                    .unwrap_or(0x1234_5678_9abc_def0)
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                (macroquad::miniquad::date::now() * 1000.0) as u64
-            }
-        }
+        None => default_engine_rng_seed(),
         Some(v) => match &v.value {
-            RValue::Nil => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_nanos() as u64)
-                        .unwrap_or(0x1234_5678_9abc_def0)
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    (macroquad::miniquad::date::now() * 1000.0) as u64
-                }
-            }
+            RValue::Nil => default_engine_rng_seed(),
             RValue::Integer(n) => *n as u64,
             RValue::Float(f) => *f as u64,
             _ => {
@@ -7143,7 +7222,7 @@ fn mrb_engine_srand(_vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, m
             }
         },
     };
-    macroquad::rand::srand(seed);
+    engine_srand(seed);
     Ok(Rc::new(RObject::nil()))
 }
 
@@ -15330,7 +15409,7 @@ async fn run_native_with_hot_reload(
             }
         });
     if let Some(s) = effective_seed {
-        macroquad::rand::srand(s);
+        engine_srand(s);
     }
     let mut input_recorder: Option<InputRecorder> = record_output.as_ref().map(|target| {
         let out_path = resolve_record_output_path(&script_path, target);
@@ -15454,7 +15533,7 @@ async fn run_native_with_hot_reload(
 
         if restart_requested {
             if let Some(s) = effective_seed {
-                macroquad::rand::srand(s);
+                engine_srand(s);
             }
             if let Some(ref mut rec) = input_recorder {
                 frame_count = 1;
@@ -16211,10 +16290,16 @@ fn resolve_stats_scene_name(runtime: &GameRuntime) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 fn run_verification_hooks(
     runtime: &mut GameRuntime,
+    run_once_hooks: bool,
 ) -> Result<Vec<(String, Option<save::SaveValue>)>, String> {
-    const HOOK_NAMES: [&str; 2] = ["uk_verify", "check_balance"];
+    let mut hook_names: Vec<&str> = Vec::with_capacity(3);
+    if run_once_hooks {
+        hook_names.push("uk_verify_once");
+    }
+    hook_names.push("uk_verify");
+    hook_names.push("check_balance");
     let mut results = Vec::new();
-    for hook_name in HOOK_NAMES {
+    for hook_name in hook_names {
         if class_has_method(&runtime.vm.object_class, hook_name) {
             let val = mrb_funcall(&mut runtime.vm, None, hook_name, &[]).map_err(|_| {
                 let err = ScriptError::from_vm(&mut runtime.vm, hook_name);
@@ -16243,6 +16328,7 @@ fn run_headless_check_loop_with_replay(
     frames: u32,
     gacha: bool,
     replay_opts: &HeadlessReplayOptions<'_>,
+    run_once_hooks: bool,
 ) -> Result<HeadlessCheckReport, String> {
     runtime.check_diagnostics.borrow_mut().enabled = true;
     let trace_file_enabled = replay_opts.trace_output.is_some();
@@ -16344,7 +16430,7 @@ fn run_headless_check_loop_with_replay(
         }
     }
 
-    let hook_results = run_verification_hooks(runtime)?;
+    let hook_results = run_verification_hooks(runtime, run_once_hooks)?;
     if stats_enabled {
         runtime.stats_collector.borrow_mut().verify_hook_results = hook_results;
     }
@@ -16388,6 +16474,7 @@ pub fn verify_ruby_script_headless_with_warnings(
                 frames,
                 gacha,
                 &HeadlessReplayOptions::default(),
+                true,
             )
             .map(|r| r.warnings)
         },
@@ -16513,7 +16600,7 @@ pub fn verify_ruby_script_file_headless_with_report(
             }
         });
     if let Some(s) = effective_seed {
-        macroquad::rand::srand(s);
+        engine_srand(s);
     }
     let (source, tail_data, mrb_bytes) = cli::compile_ruby_script_file(path)?;
     let mut runtime = GameRuntime::new_with_named_args(
@@ -16527,7 +16614,7 @@ pub fn verify_ruby_script_file_headless_with_report(
     )
     .map_err(|e| e.full_message)?;
     verify_sound_definitions_and_calls(&source, &tail_data, &runtime)?;
-    run_headless_check_loop_with_replay(&source, &mut runtime, frames, gacha, replay_opts)
+    run_headless_check_loop_with_replay(&source, &mut runtime, frames, gacha, replay_opts, true)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -16539,6 +16626,7 @@ pub fn verify_ruby_script_file_headless_multi_seed(
     named_args: &std::collections::BTreeMap<String, String>,
     seeds: &[u64],
     replay_opts: &HeadlessReplayOptions<'_>,
+    jobs: usize,
 ) -> Result<MultiSeedCheckReport, String> {
     if !path.exists() {
         return Err(format!("Target script '{}' not found.", path.display()));
@@ -16549,41 +16637,125 @@ pub fn verify_ruby_script_file_headless_multi_seed(
     // コンパイル・末尾リソース解析は最初の 1 回だけ行う
     let (source, tail_data, mrb_bytes) = cli::compile_ruby_script_file(path)?;
 
+    let run_one_seed =
+        |idx: usize, seed: u64, check_sound: bool| -> Result<(u64, HeadlessCheckReport), String> {
+            let run_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || -> Result<(u64, HeadlessCheckReport), String> {
+                    engine_srand(seed);
+                    let mut runtime = GameRuntime::new_with_named_args(
+                        &tail_data,
+                        &mrb_bytes,
+                        true,
+                        script_args,
+                        named_args,
+                        path.parent(),
+                        false,
+                    )
+                    .map_err(|e| format!("[seed={}] {}", seed, e.full_message))?;
+
+                    if check_sound {
+                        verify_sound_definitions_and_calls(&source, &tail_data, &runtime)?;
+                    }
+
+                    let per_seed_opts = HeadlessReplayOptions {
+                        inputs: replay_opts.inputs,
+                        seed: Some(seed),
+                        trace_output: replay_opts.trace_output,
+                        trace_vars: replay_opts.trace_vars,
+                        stats: true,
+                        no_draw: replay_opts.no_draw,
+                    };
+                    let report = run_headless_check_loop_with_replay(
+                        &source,
+                        &mut runtime,
+                        frames,
+                        gacha,
+                        &per_seed_opts,
+                        idx == 0,
+                    )
+                    .map_err(|err| format!("[seed={}] {}", seed, err))?;
+                    Ok((seed, report))
+                },
+            ));
+            match run_res {
+                Ok(res) => res,
+                Err(payload) => {
+                    let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                        s.to_string()
+                    } else if let Some(s) = payload.downcast_ref::<String>() {
+                        s.clone()
+                    } else {
+                        "Internal VM panic occurred during verification".to_string()
+                    };
+                    Err(format!(
+                        "[seed={}] Runtime panic in mrubyedge VM: {}",
+                        seed, msg
+                    ))
+                }
+            }
+        };
+
     let mut seed_reports: Vec<(u64, HeadlessCheckReport)> = Vec::with_capacity(seeds.len());
     let mut per_seed_stats: Vec<StatsCollector> = Vec::with_capacity(seeds.len());
 
-    for (idx, &seed) in seeds.iter().enumerate() {
-        macroquad::rand::srand(seed);
-        let mut runtime = GameRuntime::new_with_named_args(
-            &tail_data,
-            &mrb_bytes,
-            true,
-            script_args,
-            named_args,
-            path.parent(),
-            false,
-        )
-        .map_err(|e| format!("[seed={}] {}", seed, e.full_message))?;
-
-        if idx == 0 {
-            verify_sound_definitions_and_calls(&source, &tail_data, &runtime)?;
+    let effective_jobs = jobs.max(1).min(seeds.len());
+    if effective_jobs <= 1 {
+        for (idx, &seed) in seeds.iter().enumerate() {
+            let (s, report) = run_one_seed(idx, seed, idx == 0)?;
+            if let Some(ref st) = report.stats {
+                per_seed_stats.push(st.clone());
+            }
+            seed_reports.push((s, report));
         }
+    } else {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-        let per_seed_opts = HeadlessReplayOptions {
-            inputs: replay_opts.inputs,
-            seed: Some(seed),
-            trace_output: replay_opts.trace_output,
-            trace_vars: replay_opts.trace_vars,
-            stats: true,
-            no_draw: replay_opts.no_draw,
-        };
-        let report =
-            run_headless_check_loop_with_replay(&source, &mut runtime, frames, gacha, &per_seed_opts)
-                .map_err(|err| format!("[seed={}] {}", seed, err))?;
-        if let Some(ref st) = report.stats {
-            per_seed_stats.push(st.clone());
+        let next_idx = AtomicUsize::new(0);
+        let has_error = AtomicBool::new(false);
+        let slots: Mutex<Vec<Option<Result<(u64, HeadlessCheckReport), String>>>> =
+            Mutex::new((0..seeds.len()).map(|_| None).collect());
+
+        std::thread::scope(|scope| {
+            for _ in 0..effective_jobs {
+                scope.spawn(|| {
+                    loop {
+                        if has_error.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if idx >= seeds.len() {
+                            break;
+                        }
+                        let seed = seeds[idx];
+                        let res = run_one_seed(idx, seed, idx == 0);
+                        if res.is_err() {
+                            has_error.store(true, Ordering::Relaxed);
+                        }
+                        if let Ok(mut guard) = slots.lock() {
+                            guard[idx] = Some(res);
+                        }
+                    }
+                });
+            }
+        });
+
+        let results = slots
+            .into_inner()
+            .unwrap_or_else(|e| e.into_inner());
+        for (idx, slot) in results.into_iter().enumerate() {
+            let res = slot.unwrap_or_else(|| {
+                Err(format!(
+                    "[seed={}] Worker did not produce a result",
+                    seeds[idx]
+                ))
+            })?;
+            let (s, report) = res;
+            if let Some(ref st) = report.stats {
+                per_seed_stats.push(st.clone());
+            }
+            seed_reports.push((s, report));
         }
-        seed_reports.push((seed, report));
     }
 
     let summary = MultiSeedStatsSummary::aggregate(&per_seed_stats, frames, replay_opts.no_draw);
@@ -16704,6 +16876,7 @@ fn main() {
             inputs_path,
             seed,
             seeds,
+            jobs,
             trace_output,
             trace_vars,
         } => {
@@ -16726,6 +16899,7 @@ fn main() {
                 no_draw,
             };
             if let Some(seed_list) = seeds {
+                let effective_jobs = jobs.unwrap_or(1);
                 match verify_ruby_script_file_headless_multi_seed(
                     &script_path,
                     frames,
@@ -16734,6 +16908,7 @@ fn main() {
                     &named_args,
                     &seed_list,
                     &replay_opts,
+                    effective_jobs,
                 ) {
                     Ok(multi_report) => {
                         let mut first_warn_seed: Option<(u64, usize)> = None;
@@ -16768,14 +16943,17 @@ fn main() {
                                 .summary
                                 .format_summary(&script_path.display().to_string())
                         );
-                        let mut flags = Vec::new();
+                        let mut flags: Vec<String> = Vec::new();
                         if loaded_inputs.is_some() {
-                            flags.push("deterministic input replay");
+                            flags.push("deterministic input replay".to_string());
                         } else if gacha {
-                            flags.push("gacha-key mash mode");
+                            flags.push("gacha-key mash mode".to_string());
                         }
                         if no_draw {
-                            flags.push("no-draw");
+                            flags.push("no-draw".to_string());
+                        }
+                        if effective_jobs > 1 {
+                            flags.push(format!("jobs={}", effective_jobs.min(seed_list.len())));
                         }
                         let mode_str = if flags.is_empty() {
                             String::new()
@@ -16820,14 +16998,14 @@ fn main() {
                             );
                             std::process::exit(1);
                         }
-                        let mut flags = Vec::new();
+                        let mut flags: Vec<String> = Vec::new();
                         if loaded_inputs.is_some() {
-                            flags.push("deterministic input replay");
+                            flags.push("deterministic input replay".to_string());
                         } else if gacha {
-                            flags.push("gacha-key mash mode");
+                            flags.push("gacha-key mash mode".to_string());
                         }
                         if no_draw {
-                            flags.push("no-draw");
+                            flags.push("no-draw".to_string());
                         }
                         let mode_str = if flags.is_empty() {
                             String::new()

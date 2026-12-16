@@ -165,7 +165,7 @@ pub enum CliAction {
         rotate: bool,
         print_only: bool,
     },
-    /// `uk check [script.rb] [--frames <N>] [--gacha] [--strict] [--stats] [--seeds <spec>] [--no-draw] [-a key=val]` (ヘッドレス構文・実行検証)
+    /// `uk check [script.rb] [--frames <N>] [--gacha] [--strict] [--stats] [--seeds <spec>] [--jobs <N|auto>] [--no-draw] [-a key=val]` (ヘッドレス構文・実行検証)
     Check {
         script_path: PathBuf,
         script_args: Vec<String>,
@@ -178,6 +178,7 @@ pub enum CliAction {
         inputs_path: Option<PathBuf>,
         seed: Option<u64>,
         seeds: Option<Vec<u64>>,
+        jobs: Option<usize>,
         trace_output: Option<PathBuf>,
         trace_vars: Vec<String>,
     },
@@ -308,6 +309,7 @@ USAGE:
         --inputs <play.json>            Replay deterministic input sequence from JSON file
         --seed <N>                      Fix random seed for deterministic verification
         --seeds <spec>                  Run batch simulation across multiple seeds (e.g. 1..20, 1..=20, 1,2,5)
+        -j, --jobs <N|auto>             Number of parallel worker threads for --seeds (default: 1)
         --no-draw                       Skip draw() calls in headless loop for fast logic simulation
         --trace <trace.json>            Record per-frame inputs, states, and events to JSON
         --trace-vars <v1,v2,...>        Auto-sample global variables each frame into trace JSON
@@ -1515,6 +1517,23 @@ pub fn parse_seeds_spec(spec: &str) -> Result<Vec<u64>, String> {
     Ok(seeds)
 }
 
+fn parse_jobs_value(raw: &str) -> Result<usize, String> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("auto") {
+        return Ok(std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .max(1));
+    }
+    match trimmed.parse::<usize>() {
+        Ok(n) if n >= 1 => Ok(n),
+        _ => Err(format!(
+            "Invalid --jobs value '{}': expected a positive integer (>= 1) or 'auto'",
+            raw
+        )),
+    }
+}
+
 fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
     let mut script_path: Option<PathBuf> = None;
     let mut script_args = Vec::new();
@@ -1525,6 +1544,7 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
     let mut stats: bool = false;
     let mut no_draw: bool = false;
     let mut seeds: Option<Vec<u64>> = None;
+    let mut jobs: Option<usize> = None;
     let mut replay_opts = ReplayTraceCliOpts::default();
 
     let mut i = 0;
@@ -1579,6 +1599,17 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
                 let spec = &arg["--seeds=".len()..];
                 seeds = Some(parse_seeds_spec(spec)?);
             }
+            "-j" | "--jobs" => {
+                i += 1;
+                let val = args
+                    .get(i)
+                    .ok_or_else(|| "Missing value for -j / --jobs".to_string())?;
+                jobs = Some(parse_jobs_value(val)?);
+            }
+            arg if arg.starts_with("--jobs=") || arg.starts_with("-j=") => {
+                let (_, val) = arg.split_once('=').unwrap();
+                jobs = Some(parse_jobs_value(val)?);
+            }
             "--" => {
                 i += 1;
                 while i < args.len() {
@@ -1632,6 +1663,7 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
         inputs_path: replay_opts.inputs_path,
         seed: replay_opts.seed,
         seeds,
+        jobs,
         trace_output: replay_opts.trace_output,
         trace_vars: replay_opts.trace_vars,
     })

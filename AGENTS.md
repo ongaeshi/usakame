@@ -75,10 +75,10 @@ Usakame は **mrubyedge v2.2.0 (`ruby-compat` 有効)** を採用しており、
   cargo run --bin uk -- check game.rb --strict
   # 決定論的な入力スクリプト再生・乱数シード固定・状態トレース出力
   cargo run --bin uk -- check game.rb --inputs play.json --seed 42 --trace trace.json --trace-vars px,py,hp
-  # プレイ統計・アクティビティ計測（spr/SFX/Idle率）・検証フック (uk_verify/check_balance) 実行
+  # プレイ統計・アクティビティ計測（spr/SFX/Idle率・time_to_first_death）・検証フック (uk_verify_once/uk_verify/check_balance) 実行
   cargo run --bin uk -- check game.rb --stats -g
-  # 複数シード一括シミュレーション（--no-draw で draw をスキップして mean/min/max/median を集計）
-  cargo run --bin uk -- check game.rb scene=play --seeds 1..20 --frames 600 --no-draw --stats
+  # 複数シード一括シミュレーション（--no-draw で draw をスキップ、--jobs/-j で並列実行し mean/min/max/median を集計）
+  cargo run --bin uk -- check game.rb scene=play --seeds 1..20 --frames 600 --no-draw --stats --jobs 4
   # またはサンプルコードの検証
   cargo run --bin uk -- check examples/<sample>.rb -g
   ```

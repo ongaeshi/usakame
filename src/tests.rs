@@ -4875,6 +4875,7 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             inputs_path: None,
             seed: None,
             seeds: None,
+            jobs: None,
             trace_output: None,
             trace_vars: Vec::new(),
         }
@@ -4903,6 +4904,7 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             inputs_path: None,
             seed: None,
             seeds: None,
+            jobs: None,
             trace_output: None,
             trace_vars: Vec::new(),
         }
@@ -4928,6 +4930,7 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             inputs_path: None,
             seed: None,
             seeds: None,
+            jobs: None,
             trace_output: None,
             trace_vars: Vec::new(),
         }
@@ -9083,6 +9086,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             inputs_path: None,
             seed: None,
             seeds: None,
+            jobs: None,
             trace_output: None,
             trace_vars: Vec::new(),
         }
@@ -9107,6 +9111,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             inputs_path: None,
             seed: None,
             seeds: None,
+            jobs: None,
             trace_output: None,
             trace_vars: Vec::new(),
         }
@@ -9397,6 +9402,7 @@ fn test_phase5_5_step2_cli_strict_and_check_warnings() {
             inputs_path: None,
             seed: None,
             seeds: None,
+            jobs: None,
             trace_output: None,
             trace_vars: Vec::new(),
         }
@@ -9778,6 +9784,7 @@ fn test_phase5_5_step4_deterministic_replay_and_trace() {
             inputs_path: Some(PathBuf::from("play.json")),
             seed: Some(99),
             seeds: None,
+            jobs: None,
             trace_output: Some(PathBuf::from("out/trace.json")),
             trace_vars: vec!["$score".to_string(), "$scene".to_string()],
         }
@@ -9991,6 +9998,7 @@ fn test_phase5_5_step5_stats_and_verification_hooks() {
             inputs_path: Some(PathBuf::from("play.json")),
             seed: None,
             seeds: None,
+            jobs: None,
             trace_output: None,
             trace_vars: Vec::new(),
         }
@@ -10178,6 +10186,7 @@ fn test_phase5_5_step7_multi_seed_and_no_draw() {
             inputs_path: None,
             seed: None,
             seeds: Some(vec![1, 2, 3]),
+            jobs: None,
             trace_output: None,
             trace_vars: Vec::new(),
         }
@@ -10290,6 +10299,7 @@ __END__
             stats: true,
             no_draw: true,
         },
+        1,
     )
     .expect("multi-seed verification should succeed");
 
@@ -10343,6 +10353,7 @@ end
         &BTreeMap::new(),
         &(1..=20).collect::<Vec<u64>>(),
         &HeadlessReplayOptions::default(),
+        1,
     )
     .unwrap_err();
     assert!(
@@ -10730,6 +10741,471 @@ fn test_export_web_single_and_multi_portal() {
         cli::resolve_static_request_path(&multi_out, "/../secret.txt"),
         None
     );
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+
+#[test]
+fn test_phase6_phase_a_cli_jobs_parsing() {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    let act1 = cli::parse_cli_args(
+        ["uk", "check", "game.rb", "--seeds", "1..4", "--jobs", "4"].map(String::from),
+    )
+    .unwrap();
+    assert_eq!(
+        act1,
+        cli::CliAction::Check {
+            script_path: PathBuf::from("game.rb"),
+            script_args: Vec::new(),
+            named_args: BTreeMap::new(),
+            frames: 60,
+            gacha: false,
+            strict: false,
+            stats: false,
+            no_draw: false,
+            inputs_path: None,
+            seed: None,
+            seeds: Some(vec![1, 2, 3, 4]),
+            jobs: Some(4),
+            trace_output: None,
+            trace_vars: Vec::new(),
+        }
+    );
+
+    let act2 = cli::parse_cli_args(
+        ["uk", "check", "game.rb", "--seeds=1,2", "-j", "2"].map(String::from),
+    )
+    .unwrap();
+    match act2 {
+        cli::CliAction::Check { jobs, .. } => assert_eq!(jobs, Some(2)),
+        other => panic!("expected Check, got {:?}", other),
+    }
+
+    let act3 = cli::parse_cli_args(
+        ["uk", "check", "game.rb", "--jobs=8"].map(String::from),
+    )
+    .unwrap();
+    match act3 {
+        cli::CliAction::Check { jobs, .. } => assert_eq!(jobs, Some(8)),
+        other => panic!("expected Check, got {:?}", other),
+    }
+
+    let act_auto = cli::parse_cli_args(
+        ["uk", "check", "game.rb", "--jobs", "auto"].map(String::from),
+    )
+    .unwrap();
+    match act_auto {
+        cli::CliAction::Check { jobs, .. } => {
+            assert!(jobs.unwrap_or(0) >= 1, "--jobs auto must resolve to >= 1");
+        }
+        other => panic!("expected Check, got {:?}", other),
+    }
+
+    // Invalid values must fail explicitly
+    assert!(cli::parse_cli_args(["uk", "check", "game.rb", "--jobs", "0"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "check", "game.rb", "--jobs=0"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "check", "game.rb", "-j", "-1"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "check", "game.rb", "--jobs", "abc"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "check", "game.rb", "--jobs"].map(String::from)).is_err());
+}
+
+#[test]
+fn test_phase6_phase_a_uk_verify_once_hook() {
+    use std::collections::BTreeMap;
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "uk_phase6a_verify_once_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    // 1. Single execution runs uk_verify_once -> uk_verify -> check_balance
+    let ok_path = temp_dir.join("verify_once_ok.rb");
+    std::fs::write(
+        &ok_path,
+        r#"
+$order = []
+def update; end
+def draw; cls(0); end
+def uk_verify_once
+  $order << "once"
+  { static_ok: 1 }
+end
+def uk_verify
+  $order << "verify"
+  true
+end
+def check_balance
+  $order << "balance"
+  { steps: $order.length }
+end
+"#,
+    )
+    .unwrap();
+
+    let single = verify_ruby_script_file_headless_with_report(
+        &ok_path,
+        5,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions {
+            inputs: None,
+            seed: Some(1),
+            trace_output: None,
+            trace_vars: &[],
+            stats: true,
+            no_draw: true,
+        },
+    )
+    .expect("single run should pass");
+
+    let single_hooks = &single.stats.as_ref().unwrap().verify_hook_results;
+    let single_names: Vec<&str> = single_hooks.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(single_names, vec!["uk_verify_once", "uk_verify", "check_balance"]);
+    assert_eq!(
+        single_hooks[2].1,
+        Some(save::SaveValue::Object(BTreeMap::from([(
+            "steps".to_string(),
+            save::SaveValue::Int(3)
+        )])))
+    );
+
+    // 2. Multi-seed execution runs uk_verify_once ONLY on idx == 0 (both jobs=1 and jobs=4)
+    let seeds = vec![1, 2, 3, 4, 5];
+    for jobs in [1usize, 4usize] {
+        let multi = verify_ruby_script_file_headless_multi_seed(
+            &ok_path,
+            5,
+            false,
+            &[],
+            &BTreeMap::new(),
+            &seeds,
+            &HeadlessReplayOptions {
+                inputs: None,
+                seed: None,
+                trace_output: None,
+                trace_vars: &[],
+                stats: true,
+                no_draw: true,
+            },
+            jobs,
+        )
+        .expect("multi-seed run should pass");
+
+        assert_eq!(multi.seed_reports.len(), 5);
+        for (idx, (seed, rep)) in multi.seed_reports.iter().enumerate() {
+            assert_eq!(*seed, seeds[idx]);
+            let hooks = &rep.stats.as_ref().unwrap().verify_hook_results;
+            let names: Vec<&str> = hooks.iter().map(|(n, _)| n.as_str()).collect();
+            if idx == 0 {
+                assert_eq!(names, vec!["uk_verify_once", "uk_verify", "check_balance"]);
+            } else {
+                assert_eq!(names, vec!["uk_verify", "check_balance"]);
+            }
+        }
+        // uk_verify_once.static_ok should only be sampled once (count == 1)
+        let once_metric = multi
+            .summary
+            .hook_numeric_metrics
+            .get("uk_verify_once.static_ok")
+            .expect("uk_verify_once metric should be recorded for seed 0");
+        assert_eq!(once_metric.count, 1);
+    }
+
+    // 3. uk_verify_once returning false fails both single and multi-seed
+    let fail_path = temp_dir.join("verify_once_fail.rb");
+    std::fs::write(
+        &fail_path,
+        r#"
+def update; end
+def draw; cls(0); end
+def uk_verify_once
+  false
+end
+"#,
+    )
+    .unwrap();
+    let single_err = verify_ruby_script_file_headless_with_report(
+        &fail_path,
+        3,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions::default(),
+    )
+    .unwrap_err();
+    assert!(single_err.contains("uk_verify_once") && single_err.contains("returned false"));
+
+    let multi_err = verify_ruby_script_file_headless_multi_seed(
+        &fail_path,
+        3,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &[10, 20, 30],
+        &HeadlessReplayOptions::default(),
+        2,
+    )
+    .unwrap_err();
+    assert!(multi_err.contains("[seed=10]") && multi_err.contains("uk_verify_once"));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_phase6_phase_a_parallel_determinism() {
+    use std::collections::BTreeMap;
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "uk_phase6a_parallel_det_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let script_path = temp_dir.join("det_game.rb");
+    std::fs::write(
+        &script_path,
+        r#"
+$frame = 0
+$score = 0
+$hp = 3
+$fval = 0.0
+def update
+  $frame += 1
+  $score += rand(100) + rand(1..10)
+  $fval += rand() + rand(0.5..1.5)
+  if rand(15) == 0
+    trace_event(:coin)
+  end
+  if $hp > 0 && rand(20) == 0
+    $hp -= 1
+    if $hp == 0
+      trace_event(:dead)
+      $hp = 3
+    end
+  end
+end
+def draw; cls(0); end
+def check_balance
+  { score: $score, fval: ($fval * 100).floor }
+end
+"#,
+    )
+    .unwrap();
+
+    let seeds: Vec<u64> = (1..=8).collect();
+    let opts = HeadlessReplayOptions {
+        inputs: None,
+        seed: None,
+        trace_output: None,
+        trace_vars: &[],
+        stats: true,
+        no_draw: true,
+    };
+
+    let report_j1 = verify_ruby_script_file_headless_multi_seed(
+        &script_path,
+        60,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &seeds,
+        &opts,
+        1,
+    )
+    .expect("jobs=1 run should succeed");
+
+    let report_j4 = verify_ruby_script_file_headless_multi_seed(
+        &script_path,
+        60,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &seeds,
+        &opts,
+        4,
+    )
+    .expect("jobs=4 run should succeed");
+
+    // Seed order must be preserved
+    let order_j1: Vec<u64> = report_j1.seed_reports.iter().map(|(s, _)| *s).collect();
+    let order_j4: Vec<u64> = report_j4.seed_reports.iter().map(|(s, _)| *s).collect();
+    assert_eq!(order_j1, seeds);
+    assert_eq!(order_j4, seeds);
+
+    // MultiSeedStatsSummary must match identically between --jobs 1 and --jobs 4
+    assert_eq!(report_j1.summary, report_j4.summary);
+
+    // Verify seeds actually produced distinct scores (i.e. RNG is working per seed)
+    let score_metric = report_j1
+        .summary
+        .hook_numeric_metrics
+        .get("check_balance.score")
+        .unwrap();
+    assert!(score_metric.max > score_metric.min);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_phase6_phase_a_time_to_first_death() {
+    use std::collections::BTreeMap;
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "uk_phase6a_ttfd_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    // 1. Single seed with multiple :dead events (auto-restart): only first frame is recorded
+    let multi_death_path = temp_dir.join("multi_death.rb");
+    std::fs::write(
+        &multi_death_path,
+        r#"
+$f = 0
+def update
+  $f += 1
+  if $f == 5 || $f == 12 || $f == 18
+    trace_event(:dead)
+  end
+end
+def draw; cls(0); end
+"#,
+    )
+    .unwrap();
+
+    let single = verify_ruby_script_file_headless_with_report(
+        &multi_death_path,
+        20,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions {
+            inputs: None,
+            seed: Some(1),
+            trace_output: None,
+            trace_vars: &[],
+            stats: true,
+            no_draw: true,
+        },
+    )
+    .expect("single run should succeed");
+
+    let st = single.stats.as_ref().unwrap();
+    assert_eq!(st.first_death_frame, Some(5));
+    assert_eq!(st.event_counts.get("dead").copied(), Some(3));
+    let single_str = st.format_summary("multi_death.rb");
+    assert!(
+        single_str.contains("  time_to_first_death: 5f"),
+        "expected time_to_first_death line, got:\n{}",
+        single_str
+    );
+
+    // 2. Mixed dying & surviving seeds: verify death_seed_count and MetricStats
+    let mixed_path = temp_dir.join("mixed_death.rb");
+    std::fs::write(
+        &mixed_path,
+        r#"
+$f = 0
+$die_at = (rand(2) == 0) ? (4 + rand(10)) : nil
+def update
+  $f += 1
+  if $die_at && ($f == $die_at || $f == $die_at + 5)
+    trace_event(:dead)
+  end
+end
+def draw; cls(0); end
+"#,
+    )
+    .unwrap();
+
+    let mixed_multi = verify_ruby_script_file_headless_multi_seed(
+        &mixed_path,
+        25,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &(1..=10).collect::<Vec<u64>>(),
+        &HeadlessReplayOptions {
+            inputs: None,
+            seed: None,
+            trace_output: None,
+            trace_vars: &[],
+            stats: true,
+            no_draw: true,
+        },
+        4,
+    )
+    .expect("mixed multi-seed run should succeed");
+
+    assert!(mixed_multi.summary.death_seed_count > 0);
+    assert!(mixed_multi.summary.death_seed_count < 10);
+    let ttfd = mixed_multi
+        .summary
+        .time_to_first_death
+        .as_ref()
+        .expect("time_to_first_death should be Some");
+    assert_eq!(ttfd.count, mixed_multi.summary.death_seed_count);
+    let mixed_str = mixed_multi.summary.format_summary("mixed_death.rb");
+    assert!(
+        mixed_str.contains(&format!(
+            "(dead_seeds={}/10)",
+            mixed_multi.summary.death_seed_count
+        )),
+        "expected dead_seeds fraction in summary:\n{}",
+        mixed_str
+    );
+
+    // 3. Exact aggregate verification for dying + surviving seeds
+    let mut s1 = StatsCollector { enabled: true, total_frames: 20, first_death_frame: Some(4), ..Default::default() };
+    let s2 = StatsCollector { enabled: true, total_frames: 20, first_death_frame: None, ..Default::default() };
+    let mut s3 = StatsCollector { enabled: true, total_frames: 20, first_death_frame: Some(8), ..Default::default() };
+    let s4 = StatsCollector { enabled: true, total_frames: 20, first_death_frame: None, ..Default::default() };
+    let mut s5 = StatsCollector { enabled: true, total_frames: 20, first_death_frame: Some(12), ..Default::default() };
+    s1.event_counts.insert("dead".to_string(), 2);
+    s3.event_counts.insert("dead".to_string(), 1);
+    s5.event_counts.insert("dead".to_string(), 3);
+
+    let agg = MultiSeedStatsSummary::aggregate(&[s1, s2, s3, s4, s5], 20, true);
+    assert_eq!(agg.death_seed_count, 3);
+    assert_eq!(
+        agg.time_to_first_death,
+        Some(MetricStats {
+            count: 3,
+            mean: 8.0,
+            min: 4.0,
+            max: 12.0,
+            median: 8.0,
+        })
+    );
+    let agg_str = agg.format_summary("exact.rb");
+    assert!(
+        agg_str.contains(
+            "  time_to_first_death(f): mean=8.00, min=4.00, max=12.00, median=8.00 (dead_seeds=3/5)"
+        ),
+        "unexpected summary:\n{}",
+        agg_str
+    );
+
+    // 4. When no seed emits :dead, time_to_first_death line is omitted
+    let no_death = MultiSeedStatsSummary::aggregate(
+        &[
+            StatsCollector { enabled: true, total_frames: 20, ..Default::default() },
+            StatsCollector { enabled: true, total_frames: 20, ..Default::default() },
+        ],
+        20,
+        true,
+    );
+    assert_eq!(no_death.death_seed_count, 0);
+    assert!(no_death.time_to_first_death.is_none());
+    assert!(!no_death.format_summary("no_death.rb").contains("time_to_first_death"));
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
