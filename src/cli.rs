@@ -108,6 +108,7 @@ pub enum CliAction {
         seed: Option<u64>,
         trace_output: Option<PathBuf>,
         trace_vars: Vec<String>,
+        capture_on: Vec<String>,
     },
     /// `uk run-with-edit [script.rb]` / `uk run --edit [script.rb]` (ゲームとエディタを同時起動)
     RunWithEdit {
@@ -202,12 +203,13 @@ pub enum CliAction {
         check_only: bool,
         quiet: bool,
     },
-    /// `uk preview map [script.rb] [target] [-s [out.png]] [--scale N] [--check-only] [-q|--quiet]` / `uk map ...`
+    /// `uk preview map [script.rb] [target] [-s [out.png]] [--scale N] [--grid CxR] [--check-only] [-q|--quiet]` / `uk map ...`
     PreviewMap {
         script_path: PathBuf,
         target: Option<String>,
         output: Option<OutputTarget>,
         scale: Option<usize>,
+        grid: Option<(usize, usize)>,
         check_only: bool,
         quiet: bool,
     },
@@ -277,6 +279,7 @@ USAGE:
         --seed <N>                      Fix random seed for deterministic execution
         --trace <trace.json>            Record per-frame inputs, states, and events to JSON
         --trace-vars <v1,v2,...>        Auto-sample global variables each frame into trace JSON
+        --capture-on <ev1,ev2,...>      Auto-save PNG (or --strip) when trace_event(:name) fires (default: 600F max)
     uk run-with-edit [script.rb]        Run game and editors simultaneously with live sync
     uk edit [spr|map|all] [script.rb]   Launch built-in Sprite / Tilemap Editor (default: spr)
     uk preview [kind] [script] [opts]   Live hot-reload asset viewer or headless dump (spr [default], sfx, map)
@@ -296,6 +299,7 @@ USAGE:
     uk map [script.rb] [target] [opts]  Live tilemap/@OBJECTS viewer, or PNG dump with -s (alias: preview map)
         -s, -o, --output [out.png]      Save labeled map PNG and exit (default: screenshots/<stem>_map_001.png)
         --scale <N>                     Integer pixel scale 1..16 (default: auto)
+        --grid <CxR>                    Arrange multiple maps in a CxR grid (e.g. 3x2)
         --check-only, --check           Validate maps without opening window or writing PNG
         -q, --quiet                     Suppress normal summary output (errors/warnings only)
     uk examples [dest_dir]              Extract bundled example scripts (default: ./examples)
@@ -313,6 +317,7 @@ USAGE:
         --no-draw                       Skip draw() calls in headless loop for fast logic simulation
         --trace <trace.json>            Record per-frame inputs, states, and events to JSON
         --trace-vars <v1,v2,...>        Auto-sample global variables each frame into trace JSON
+        --capture-on <ev1,ev2,...>      Auto-save PNG (or --strip) when trace_event(:name) fires (default: 600F max)
     uk build [script.rb] [-o <output>]  Build a standalone single binary from script
     uk browser [script.rb|dir] [options] Run script or exported static dir in browser
         -p, --port <port>               Port to bind HTTP server (default: 8080..8099)
@@ -403,6 +408,7 @@ where
                 seed: None,
                 trace_output: None,
                 trace_vars: Vec::new(),
+                capture_on: Vec::new(),
             });
         }
 
@@ -1211,6 +1217,24 @@ fn parse_frames_spec(spec: &str) -> Result<(Option<u32>, u32), String> {
     }
 }
 
+fn parse_capture_on_spec(spec: &str, out: &mut Vec<String>) -> Result<(), String> {
+    let mut added = 0usize;
+    for raw in spec.split(',') {
+        let norm = raw.trim().trim_start_matches(':').trim();
+        if norm.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|existing| existing == norm) {
+            out.push(norm.to_string());
+        }
+        added += 1;
+    }
+    if added == 0 {
+        return Err("Empty event list for --capture-on".to_string());
+    }
+    Ok(())
+}
+
 fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
     let mut script_path: Option<PathBuf> = None;
     let mut script_args = Vec::new();
@@ -1225,6 +1249,7 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
     let mut with_edit: Option<EditorKind> = None;
     let mut record_output: Option<OutputTarget> = None;
     let mut replay_opts = ReplayTraceCliOpts::default();
+    let mut capture_on: Vec<String> = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -1351,6 +1376,17 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
             "-g" | "--gacha" | "--mash" | "--fuzz" => {
                 gacha = true;
             }
+            "--capture-on" => {
+                i += 1;
+                let spec = args
+                    .get(i)
+                    .ok_or_else(|| "Missing argument for --capture-on".to_string())?;
+                parse_capture_on_spec(spec, &mut capture_on)?;
+            }
+            arg if arg.starts_with("--capture-on=") => {
+                let spec = &arg["--capture-on=".len()..];
+                parse_capture_on_spec(spec, &mut capture_on)?;
+            }
             "--record" => {
                 if let Some(next) = args.get(i + 1)
                     && !should_treat_output_arg_as_omitted(next, false, false)
@@ -1434,6 +1470,8 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
 
     let screenshot_frames = frames_opt.unwrap_or(if screenshot_gif {
         180
+    } else if !capture_on.is_empty() {
+        600
     } else if screenshot_strip {
         120
     } else {
@@ -1456,6 +1494,7 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
         seed: replay_opts.seed,
         trace_output: replay_opts.trace_output,
         trace_vars: replay_opts.trace_vars,
+        capture_on,
     })
 }
 
@@ -1704,11 +1743,40 @@ fn parse_preview_args(args: &[String]) -> Result<CliAction, String> {
     }
 }
 
+fn parse_grid_spec(spec: &str) -> Result<(usize, usize), String> {
+    let Some((c_str, r_str)) = spec.split_once(['x', 'X']) else {
+        return Err(format!(
+            "Invalid --grid value `{}` (expected <cols>x<rows>, e.g. 3x2)",
+            spec
+        ));
+    };
+    let cols = c_str.trim().parse::<usize>().map_err(|_| {
+        format!(
+            "Invalid --grid value `{}` (expected <cols>x<rows>, e.g. 3x2)",
+            spec
+        )
+    })?;
+    let rows = r_str.trim().parse::<usize>().map_err(|_| {
+        format!(
+            "Invalid --grid value `{}` (expected <cols>x<rows>, e.g. 3x2)",
+            spec
+        )
+    })?;
+    if cols == 0 || rows == 0 {
+        return Err(format!(
+            "Invalid --grid value `{}` (cols and rows must be >= 1)",
+            spec
+        ));
+    }
+    Ok((cols, rows))
+}
+
 fn parse_preview_map_args(args: &[String]) -> Result<CliAction, String> {
     let mut script_path: Option<PathBuf> = None;
     let mut target: Option<String> = None;
     let mut output: Option<OutputTarget> = None;
     let mut scale: Option<usize> = None;
+    let mut grid: Option<(usize, usize)> = None;
     let mut check_only: bool = false;
     let mut quiet: bool = false;
 
@@ -1737,6 +1805,17 @@ fn parse_preview_map_args(args: &[String]) -> Result<CliAction, String> {
                     return Err(format!("Scale must be between 1 and 16 (got {})", parsed));
                 }
                 scale = Some(parsed);
+            }
+            "--grid" => {
+                i += 1;
+                let s = args
+                    .get(i)
+                    .ok_or_else(|| "Missing argument for --grid".to_string())?;
+                grid = Some(parse_grid_spec(s)?);
+            }
+            arg if arg.starts_with("--grid=") => {
+                let s = &arg["--grid=".len()..];
+                grid = Some(parse_grid_spec(s)?);
             }
             "--check-only" | "--check" => {
                 check_only = true;
@@ -1777,6 +1856,7 @@ fn parse_preview_map_args(args: &[String]) -> Result<CliAction, String> {
         target,
         output,
         scale,
+        grid,
         check_only,
         quiet,
     })

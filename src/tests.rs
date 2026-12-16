@@ -526,6 +526,7 @@ fn test_cli_arg_parsing() {
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            capture_on: Vec::new(),
         }
     );
 
@@ -548,6 +549,7 @@ fn test_cli_arg_parsing() {
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            capture_on: Vec::new(),
         }
     );
 
@@ -574,6 +576,7 @@ fn test_cli_arg_parsing() {
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            capture_on: Vec::new(),
         }
     );
 
@@ -598,6 +601,7 @@ fn test_cli_arg_parsing() {
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            capture_on: Vec::new(),
         }
     );
 
@@ -621,6 +625,7 @@ fn test_cli_arg_parsing() {
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            capture_on: Vec::new(),
         }
     );
 
@@ -647,6 +652,7 @@ fn test_cli_arg_parsing() {
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            capture_on: Vec::new(),
         }
     );
 
@@ -685,6 +691,7 @@ fn test_cli_arg_parsing() {
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            capture_on: Vec::new(),
         }
     );
 
@@ -7469,6 +7476,7 @@ fn test_cli_preview_spr_and_sfx_parsing() {
             target: None,
             output: None,
             scale: None,
+            grid: None,
             check_only: false,
             quiet: false,
         }
@@ -7486,6 +7494,7 @@ fn test_cli_preview_spr_and_sfx_parsing() {
                 "tmp/s1.png"
             ))),
             scale: Some(3),
+            grid: None,
             check_only: true,
             quiet: true,
         }
@@ -7501,6 +7510,7 @@ fn test_cli_preview_spr_and_sfx_parsing() {
             target: Some(":stage2".to_string()),
             output: None,
             scale: None,
+            grid: None,
             check_only: true,
             quiet: false,
         }
@@ -7851,7 +7861,7 @@ boss 16 16
     std::fs::write(&rb_path, script).unwrap();
 
     let all_png = tmp_dir.join("all_maps.png");
-    preview::cmd_preview_map(&rb_path, None, Some(&all_png), Some(2), false, false).unwrap();
+    preview::cmd_preview_map(&rb_path, None, Some(&all_png), Some(2), None, false, false).unwrap();
     assert!(all_png.exists());
     let dec_all = png::Decoder::new(std::fs::File::open(&all_png).unwrap());
     let reader_all = dec_all.read_info().unwrap();
@@ -7859,22 +7869,22 @@ boss 16 16
     assert!(reader_all.info().height >= 180);
 
     let stage1_png = tmp_dir.join("stage1.png");
-    preview::cmd_preview_map(&rb_path, Some(":stage1"), Some(&stage1_png), None, false, true).unwrap();
+    preview::cmd_preview_map(&rb_path, Some(":stage1"), Some(&stage1_png), None, None, false, true).unwrap();
     assert!(stage1_png.exists());
     let dec_s1 = png::Decoder::new(std::fs::File::open(&stage1_png).unwrap());
     let reader_s1 = dec_s1.read_info().unwrap();
     assert!(reader_s1.info().height < reader_all.info().height);
 
     // 正常なマップでの --check-only は成功
-    preview::cmd_preview_map(&rb_path, None, None, None, true, true).unwrap();
+    preview::cmd_preview_map(&rb_path, None, None, None, None, true, true).unwrap();
     // 存在しないターゲット指定はエラー
-    assert!(preview::cmd_preview_map(&rb_path, Some(":missing"), None, None, true, true).is_err());
+    assert!(preview::cmd_preview_map(&rb_path, Some(":missing"), None, None, None, true, true).is_err());
 
     // 2. @MAP 0件ファイルは通常実行でエラー、--check-only では SKIP 正常終了
     let empty_rb = tmp_dir.join("empty_map.rb");
     std::fs::write(&empty_rb, "def draw; cls(0); end\n").unwrap();
-    assert!(preview::cmd_preview_map(&empty_rb, None, None, None, false, true).is_err());
-    preview::cmd_preview_map(&empty_rb, None, None, None, true, true).unwrap();
+    assert!(preview::cmd_preview_map(&empty_rb, None, None, None, None, false, true).is_err());
+    preview::cmd_preview_map(&empty_rb, None, None, None, None, true, true).unwrap();
 
     // 3. 未定義タイル ID を含むマップは PNG 生成可能だが --check-only でエラー
     let bad_rb = tmp_dir.join("bad_map.rb");
@@ -7898,9 +7908,9 @@ __END__
     )
     .unwrap();
     let bad_png = tmp_dir.join("broken.png");
-    preview::cmd_preview_map(&bad_rb, None, Some(&bad_png), Some(2), false, true).unwrap();
+    preview::cmd_preview_map(&bad_rb, None, Some(&bad_png), Some(2), None, false, true).unwrap();
     assert!(bad_png.exists());
-    let err = preview::cmd_preview_map(&bad_rb, None, None, None, true, true).unwrap_err();
+    let err = preview::cmd_preview_map(&bad_rb, None, None, None, None, true, true).unwrap_err();
     assert!(err.contains("validation failed"));
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -8666,6 +8676,7 @@ fn test_cli_omitted_output_and_source_overwrite_guard() {
             target: Some(":stage1".to_string()),
             output: Some(cli::OutputTarget::Auto),
             scale: None,
+            grid: None,
             check_only: false,
             quiet: false,
         }
@@ -8855,8 +8866,8 @@ ch1 wave=tri vol=6 T140 L4 O3 c g
     assert!(out_dir.join("demo_sfx_sprites_001.png").exists());
     assert!(out_dir.join("demo_sfx_sprites_002.png").exists());
 
-    preview::cmd_preview_map(&rb_path, None, Some(&out_dir), None, false, true).unwrap();
-    preview::cmd_preview_map(&rb_path, Some(":stage1"), Some(&out_dir), None, false, true).unwrap();
+    preview::cmd_preview_map(&rb_path, None, Some(&out_dir), None, None, false, true).unwrap();
+    preview::cmd_preview_map(&rb_path, Some(":stage1"), Some(&out_dir), None, None, false, true).unwrap();
     assert!(out_dir.join("demo_sfx_map_001.png").exists());
     assert!(out_dir.join("demo_sfx_stage1_001.png").exists());
 
@@ -8995,6 +9006,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            capture_on: Vec::new(),
         }
     );
 
@@ -9024,6 +9036,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            capture_on: Vec::new(),
         }
     );
 
@@ -9048,6 +9061,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            capture_on: Vec::new(),
         }
     );
 
@@ -9571,6 +9585,7 @@ fn test_phase5_5_step3_cli_strip_and_filmstrip_png() {
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            capture_on: Vec::new(),
         }
     );
 
@@ -9611,6 +9626,7 @@ fn test_phase5_5_step3_cli_strip_and_filmstrip_png() {
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            capture_on: Vec::new(),
         }
     );
 
@@ -9650,6 +9666,7 @@ fn test_phase5_5_step3_cli_strip_and_filmstrip_png() {
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            capture_on: Vec::new(),
         }
     );
 
@@ -9754,6 +9771,7 @@ fn test_phase5_5_step4_deterministic_replay_and_trace() {
             seed: Some(42),
             trace_output: Some(PathBuf::from("trace.json")),
             trace_vars: vec!["$px".to_string(), "$py".to_string(), "$hp".to_string()],
+            capture_on: Vec::new(),
         }
     );
 
@@ -10392,6 +10410,7 @@ fn test_phase5_5_step6_input_recording_roundtrip() {
             seed: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            capture_on: Vec::new(),
         }
     );
 
@@ -10417,6 +10436,7 @@ fn test_phase5_5_step6_input_recording_roundtrip() {
             seed: Some(42),
             trace_output: None,
             trace_vars: Vec::new(),
+            capture_on: Vec::new(),
         }
     );
 
@@ -11208,4 +11228,296 @@ def draw; cls(0); end
     assert!(!no_death.format_summary("no_death.rb").contains("time_to_first_death"));
 
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_phase6_phase_c_button_symbol_static_warnings() {
+    let bad_src = r#"
+def my_btn(x); false; end
+def btn(x); false; end
+# btn(:commented_out)
+s = "btnp(:in_string)"
+my_btn(:not_engine_btn)
+if btn(:left) && btnp(1)
+  puts "ok"
+end
+if btn(:key_backspace) || btnp(:a) || btn :foo
+  puts "bad"
+end
+"#;
+    let warnings = collect_invalid_button_symbol_warnings(bad_src);
+    assert_eq!(warnings.len(), 3, "expected 3 warnings, got: {:?}", warnings);
+    assert!(warnings.iter().any(|w| w.contains(":key_backspace") && w.contains("btn()")));
+    assert!(warnings.iter().any(|w| w.contains(":a") && w.contains("btnp()")));
+    assert!(warnings.iter().any(|w| w.contains(":foo") && w.contains("btn()")));
+    assert!(!warnings.iter().any(|w| w.contains(":commented_out")));
+    assert!(!warnings.iter().any(|w| w.contains(":in_string")));
+    assert!(!warnings.iter().any(|w| w.contains(":not_engine_btn")));
+
+    let full_script = r#"
+def update
+  if false
+    @x = 1 if btn(:key_backspace)
+  end
+  @y = 1 if btnp(:left)
+end
+def draw; cls(0); end
+"#;
+    let headless_warnings = verify_ruby_script_headless_with_warnings(full_script, 5, false).unwrap();
+    assert!(
+        headless_warnings
+            .iter()
+            .any(|w| w.contains("Undefined button symbol :key_backspace")),
+        "expected headless warning, got: {:?}",
+        headless_warnings
+    );
+}
+
+#[test]
+fn test_phase6_phase_c_map_special_char_alias_warnings() {
+    let mut names = HashMap::new();
+    names.insert("wall".to_string(), vec![1]);
+    names.insert("spawn".to_string(), vec![2]);
+    let empty_aliases = HashMap::new();
+
+    let tail = r#"
+@SPRITE :wall 8x8
+77777777
+77777777
+77777777
+77777777
+77777777
+77777777
+77777777
+77777777
+
+@MAP :stage1
+# normal comment
+W = :wall
+# = :wall
+#=:wall
+#:wall
+WW
+WW
+
+@MAP :stage2
+@ = :spawn
+WW
+"#;
+    let (store, _aliases) = parse_tail_maps_and_objects(tail, &empty_aliases, &names);
+    assert_eq!(store.warnings.len(), 4, "expected 4 warnings, got: {:?}", store.warnings);
+    assert_eq!(
+        store
+            .warnings
+            .iter()
+            .filter(|w| w.contains("`#` is discouraged"))
+            .count(),
+        3
+    );
+    assert_eq!(
+        store
+            .warnings
+            .iter()
+            .filter(|w| w.contains("`@` cannot be used"))
+            .count(),
+        1
+    );
+
+    let clean_tail = r#"
+@SPRITE :wall 8x8
+77777777
+77777777
+77777777
+77777777
+77777777
+77777777
+77777777
+77777777
+
+@MAP :stage1
+# normal comment
+W = :wall
+WW
+"#;
+    let (clean_store, _) = parse_tail_maps_and_objects(clean_tail, &empty_aliases, &names);
+    assert!(clean_store.warnings.is_empty(), "unexpected warnings: {:?}", clean_store.warnings);
+}
+
+#[test]
+fn test_phase6_phase_c_map_grid_cli_and_layout() {
+    let parsed = cli::parse_cli_args(
+        ["uk", "map", "game.rb", "-s", "--grid", "3x2"].map(String::from),
+    )
+    .unwrap();
+    assert_eq!(
+        parsed,
+        cli::CliAction::PreviewMap {
+            script_path: std::path::PathBuf::from("game.rb"),
+            target: None,
+            output: Some(cli::OutputTarget::Auto),
+            scale: None,
+            grid: Some((3, 2)),
+            check_only: false,
+            quiet: false,
+        }
+    );
+
+    let parsed_eq = cli::parse_cli_args(
+        ["uk", "map", "game.rb", "--grid=2X3", "--check"].map(String::from),
+    )
+    .unwrap();
+    match parsed_eq {
+        cli::CliAction::PreviewMap { grid, check_only, .. } => {
+            assert_eq!(grid, Some((2, 3)));
+            assert!(check_only);
+        }
+        other => panic!("unexpected action: {:?}", other),
+    }
+
+    assert!(cli::parse_cli_args(["uk", "map", "--grid", "0x2"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "map", "--grid", "3x0"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "map", "--grid", "bad"].map(String::from)).is_err());
+
+    // Layout dimensions: 4 maps in 2x2 grid vs vertical stack
+    let tmp_dir = std::env::temp_dir().join("usakame_test_phase6_c_grid");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let rb_path = tmp_dir.join("multi.rb");
+    std::fs::write(
+        &rb_path,
+        r#"def draw; cls(0); end
+__END__
+@SPRITE 1 8x8
+77777777
+77777777
+77777777
+77777777
+77777777
+77777777
+77777777
+77777777
+
+@MAP :s1
+11111111111111111111
+11111111111111111111
+11111111111111111111
+11111111111111111111
+
+@MAP :s2
+11111111111111111111
+11111111111111111111
+11111111111111111111
+11111111111111111111
+
+@MAP :s3
+11111111111111111111
+11111111111111111111
+11111111111111111111
+11111111111111111111
+
+@MAP :s4
+11111111111111111111
+11111111111111111111
+11111111111111111111
+11111111111111111111
+"#,
+    )
+    .unwrap();
+
+    let stack_png = tmp_dir.join("stack.png");
+    let grid_png = tmp_dir.join("grid.png");
+    let overflow_png = tmp_dir.join("overflow.png");
+
+    preview::cmd_preview_map(&rb_path, None, Some(&stack_png), Some(2), None, false, true).unwrap();
+    preview::cmd_preview_map(&rb_path, None, Some(&grid_png), Some(2), Some((2, 2)), false, true).unwrap();
+    // 4 maps in 2x1 should auto-add a row to fit all 4 maps
+    preview::cmd_preview_map(&rb_path, None, Some(&overflow_png), Some(2), Some((2, 1)), false, true).unwrap();
+
+    let stack_info = png::Decoder::new(std::fs::File::open(&stack_png).unwrap())
+        .read_info()
+        .unwrap();
+    let grid_info = png::Decoder::new(std::fs::File::open(&grid_png).unwrap())
+        .read_info()
+        .unwrap();
+    let overflow_info = png::Decoder::new(std::fs::File::open(&overflow_png).unwrap())
+        .read_info()
+        .unwrap();
+
+    assert!(grid_info.info().width > stack_info.info().width);
+    assert!(grid_info.info().height < stack_info.info().height);
+    assert_eq!(grid_info.info().width, overflow_info.info().width);
+    assert_eq!(grid_info.info().height, overflow_info.info().height);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_phase6_phase_c_objects_tile_overlap_detection() {
+    let mut names = HashMap::new();
+    names.insert("wall".to_string(), vec![1]);
+    let empty_aliases = HashMap::new();
+    let tail = r#"
+@MAP :s1
+W = :wall
+WWW
+W.W
+WWW
+
+@OBJECTS :s1
+player 1 1
+enemy 0 0
+coin 2 1
+"#;
+    let (store, _) = parse_tail_maps_and_objects(tail, &empty_aliases, &names);
+    let overlaps = store.find_object_tile_overlaps();
+    assert_eq!(overlaps.len(), 2, "expected 2 overlaps, got: {:?}", overlaps);
+    assert_eq!(overlaps[0].map_name, "s1");
+    assert_eq!(overlaps[0].obj_type, "enemy");
+    assert_eq!((overlaps[0].x, overlaps[0].y, overlaps[0].tile_id), (0, 0, 1));
+    assert_eq!(overlaps[1].obj_type, "coin");
+    assert_eq!((overlaps[1].x, overlaps[1].y, overlaps[1].tile_id), (2, 1, 1));
+}
+
+#[test]
+fn test_phase6_phase_c_capture_on_cli_parsing() {
+    let parsed = cli::parse_cli_args(
+        ["uk", "run", "game.rb", "--capture-on", ":boss_spawn,upgrade,boss_spawn"]
+            .map(String::from),
+    )
+    .unwrap();
+    match parsed {
+        cli::CliAction::Run {
+            capture_on,
+            screenshot_frames,
+            screenshot_strip,
+            ..
+        } => {
+            assert_eq!(capture_on, vec!["boss_spawn".to_string(), "upgrade".to_string()]);
+            assert_eq!(screenshot_frames, 600);
+            assert!(!screenshot_strip);
+        }
+        other => panic!("unexpected action: {:?}", other),
+    }
+
+    let parsed_strip = cli::parse_cli_args(
+        ["uk", "run", "game.rb", "--capture-on=phase2", "--strip", "-f", "300"]
+            .map(String::from),
+    )
+    .unwrap();
+    match parsed_strip {
+        cli::CliAction::Run {
+            capture_on,
+            screenshot_frames,
+            screenshot_strip,
+            ..
+        } => {
+            assert_eq!(capture_on, vec!["phase2".to_string()]);
+            assert_eq!(screenshot_frames, 300);
+            assert!(screenshot_strip);
+        }
+        other => panic!("unexpected action: {:?}", other),
+    }
+
+    assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--capture-on="].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--capture-on"].map(String::from)).is_err());
 }

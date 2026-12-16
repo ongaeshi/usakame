@@ -265,6 +265,7 @@ $init_scene  = arg(:scene, :title)  # => :boss (Symbol)
   * `uk run game.rb -s [out.png] -f 60` で指定フレーム経過後に PNG スクリーンショットを自動保存して終了します（出力パス省略時は `screenshots/screenshot_001.png` の空き連番へ保存）。
   * `uk run game.rb --gif [out.gif] -f 180 --start-frame 30 -g` で指定フレーム区間（30FPS換算）のアニメーション GIF を自動録画して終了します（パス省略時は `screenshots/screenshot_001.gif` の空き連番へ保存、`-g` でガチャキー自動連打も併用可能）。
   * `uk run game.rb --strip [out.png] --frames 60..240 --step 15` で指定区間の画面を `--step` フレーム間隔（デフォルト `15`、`--frames` 省略時は `120`）でキャプチャし、各コマにフレーム番号ラベル（`#60`, `#75` 等）を付けたグリッド状のコンタクトシート PNG を 1 枚に合成して終了します（出力パス省略時は `screenshots/<stem>_strip_001.png` の空き連番へ保存）。
+  * `uk run game.rb --capture-on boss_spawn,upgrade [-f 600] [--strip [out.png]]` で `trace_event(:name)` が初回発火したフレームの仮想画面を自動撮影します（通常時は `screenshots/<stem>_event_<name>_f<frame>.png` に保存、`--strip` 併用時は発火フレームを 1 枚のコンタクトシート PNG に合成）。全対象イベントを撮影するか上限フレーム（デフォルト `600`）に達すると自動終了します。
   * `uk check` / `uk run` ともに `--inputs <play.json>`（`frame` / `frames` 単位の `btns`, `mouse`, `click` 指定による決定論的入力再生）、`--seed <N>`（乱数シード固定、`--inputs` 指定時は未指定でも固定シード初期化）、`--trace <trace.json>`（`trace()` / `trace_event()` / `--trace-vars px,py,hp` のフレーム履歴 JSON 出力）を併用できます。
   * `uk run game.rb --record [play.json] [--seed <N>]` を指定すると、人間プレイのボタン・マウス入力と使用シードを自動ランレングス圧縮（連続フレームは `"frames": "12..28"`、単発は `"frame": 10`、無入力省略）し、`--inputs` でそのまま再生可能な JSON として保存します（パス省略時は `screenshots/<stem>_record_001.json` へ自動連番保存。ウィンドウを閉じるか `F10` キーで保存、`--inputs` との同時指定は不可）。
   * `uk check game.rb --stats`（`--gacha` / `--inputs` / `--arg` と併用可）を指定すると、シーン／ステージ別の滞在フレーム数、`trace_event` 回数、初回死亡フレーム（`trace_event(:dead)` 初回発火時の `time_to_first_death`）、1フレームあたりの `spr` 描画数・SFX 発火数・Idle 率を標準出力へサマリ出力します。また、スクリプトに `def uk_verify_once` / `def uk_verify` / `def check_balance` を定義しておくと `uk check` 時に自動実行され、例外または `false` を返した場合に検証失敗として検出できます（`uk_verify_once` は `--seeds` 実行時に先頭シードのみ 1 回実行され、BFS ソルバー等の重い静的検証の重複を回避できます）。
@@ -639,8 +640,8 @@ WWWWWW
   * `uk sfx [game.rb] [target] [-s [out.png]] [--wav [out.wav]] [--no-play] [--check-only] [-q|--quiet]`:
     * 非対話時: 再生時間・Peak・RMS・クリッピング有無・無音判定、`@MUSIC` の 4ch 拍数／秒数と曲長不一致 `[WARNING]` を出力します。`-s` で波形／ピアノロール PNG（省略時 `screenshots/<stem>_sfx_001.png` / `<stem>_<target>_001.png`）、`--wav` で合成 WAV 音声（省略時 `screenshots/<stem>_<target>_001.wav`、インライン時は `screenshots/sfx_inline_001.wav`、ターゲット未指定時は全定義を `screenshots/<stem>_<name>_001.wav` として一括出力）を書き出します。`--check-only` は無音・音割れがあれば非ゼロ終了します。
     * ライブウィンドウ時: 波形・4ch ピアノロール・再生インジケータを表示して試聴（`Space`/クリック:再生・停止、`L`:ループ切替、`W`:WAV連番保存、`S`/`F12`:PNG連番保存）。ターゲット省略時は全 `@SFX` / `@MUSIC` 一覧を表示し、**ホットリロード時に前回から変更・新規追加されたサウンドを自動検出して選択・即座に再生**します（複数変更時は `@MUSIC` 優先）。
-  * `uk map [game.rb] [:stage1] [-s [out.png]] [--scale N] [--check-only] [-q|--quiet]`:
-    * `-s` 指定時: 全 `@MAP`（または指定マップ）のタイル・座標ルーラー・空セル・未定義タイル警告枠・`@OBJECTS` オーバーレイを PNG 出力します（省略時は `screenshots/<stem>_map_001.png` / `<stem>_<target>_001.png`）。`--check-only` は未定義タイル参照があれば非ゼロ終了します。
+  * `uk map [game.rb] [:stage1] [-s [out.png]] [--scale N] [--grid <CxR>] [--check-only] [-q|--quiet]`:
+    * `-s` 指定時: 全 `@MAP`（または指定マップ）のタイル・座標ルーラー・空セル・未定義タイル警告枠・`@OBJECTS` オーバーレイを PNG 出力します（省略時は `screenshots/<stem>_map_001.png` / `<stem>_<target>_001.png`）。`--grid 3x2` を指定すると複数マップを `C` 列 × `R` 行の格子状に並べて 1 枚の PNG へ合成し、`@OBJECTS` が非空タイルと重なっている場合や `@MAP` 内の `#` / `@` エイリアス誤記があれば `[WARNING]` を出力します。`--check-only` は未定義タイル参照があれば非ゼロ終了します。
     * ライブウィンドウ時: ホイールでズーム、ドラッグ／矢印キーでパン移動（ホットリロード時もズーム倍率とパン位置を維持）、`G` でグリッド線、`O` で `@OBJECTS` オーバーレイ表示切替、複数 `@MAP` 時はタブクリックまたは `Tab` / 数字キー（`1`〜`9`）でマップを切り替え可能です。
 
 ---

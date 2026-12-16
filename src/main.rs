@@ -1649,6 +1649,16 @@ pub struct TilemapStore {
     pub initial_maps: HashMap<String, Tilemap>,
     pub objects_by_map: HashMap<String, Vec<MapObject>>,
     pub unresolved_tokens: Vec<UnresolvedMapToken>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectTileOverlap {
+    pub map_name: String,
+    pub obj_type: String,
+    pub x: i32,
+    pub y: i32,
+    pub tile_id: i32,
 }
 
 pub fn normalize_map_name(raw: &str) -> String {
@@ -1674,7 +1684,37 @@ impl TilemapStore {
             initial_maps,
             objects_by_map: HashMap::new(),
             unresolved_tokens: Vec::new(),
+            warnings: Vec::new(),
         }
+    }
+
+    pub fn find_object_tile_overlaps(&self) -> Vec<ObjectTileOverlap> {
+        let mut overlaps = Vec::new();
+        let mut map_names: Vec<&String> = self.objects_by_map.keys().collect();
+        map_names.sort();
+        for map_name in map_names {
+            let Some(objs) = self.objects_by_map.get(map_name) else {
+                continue;
+            };
+            let Some(tmap_rc) = self.maps.get(map_name) else {
+                continue;
+            };
+            let tmap = tmap_rc.borrow();
+            for obj in objs {
+                if let Some(&tile_id) = tmap.cells.get(&(obj.x, obj.y))
+                    && tile_id >= 0
+                {
+                    overlaps.push(ObjectTileOverlap {
+                        map_name: map_name.clone(),
+                        obj_type: obj.obj_type.clone(),
+                        x: obj.x,
+                        y: obj.y,
+                        tile_id,
+                    });
+                }
+            }
+        }
+        overlaps
     }
 
     pub fn current_map(&self) -> Rc<RefCell<Tilemap>> {
@@ -2065,6 +2105,53 @@ fn parse_object_data_line(line: &str) -> Option<MapObject> {
     })
 }
 
+fn is_known_tail_directive(line: &str) -> bool {
+    const DIRECTIVES: &[&str] = &[
+        "@MAP",
+        "@OBJECTS",
+        "@SPRITE_B64",
+        "@SPRITE",
+        "@PALETTE",
+        "@SFX",
+        "@BGM",
+        "@MUSIC",
+        "@BANK",
+        "@SHEET",
+        "@CONFIG",
+        "@BG",
+        "@PNG",
+        "@B64",
+        "@ANIM",
+    ];
+    DIRECTIVES.iter().any(|dir| {
+        line.strip_prefix(dir)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+    })
+}
+
+fn looks_like_at_alias_line(line: &str) -> bool {
+    if !line.starts_with('@') || is_known_tail_directive(line) {
+        return false;
+    }
+    let rest = line[1..].trim_start();
+    rest.starts_with('=') || rest.starts_with(':')
+}
+
+fn looks_like_hash_alias_line(line: &str) -> bool {
+    if !line.starts_with('#') {
+        return false;
+    }
+    let after = &line[1..];
+    if after.trim_start().starts_with('=') {
+        return true;
+    }
+    after.starts_with(':')
+        && after[1..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+}
+
 /// 複数名前付き `@MAP` と `@OBJECTS` を一括パースし、`TilemapStore` と最新のエイリアステーブルを返す
 pub fn parse_tail_maps_and_objects(
     data_section: &str,
@@ -2087,6 +2174,7 @@ pub fn parse_tail_maps_and_objects(
     let mut order: Vec<String> = Vec::new();
     let mut objects_by_map: HashMap<String, Vec<MapObject>> = HashMap::new();
     let mut unresolved_tokens: Vec<UnresolvedMapToken> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
     let mut aliases = initial_aliases.clone();
     let mut section = Section::None;
     let mut last_map_name = "default".to_string();
@@ -2119,6 +2207,14 @@ pub fn parse_tail_maps_and_objects(
             section = Section::Objects { map_name };
             continue;
         } else if line.starts_with('@') {
+            if let Section::Map { ref name, .. } = section
+                && looks_like_at_alias_line(line)
+            {
+                warnings.push(format!(
+                    "[WARNING] Map :{}: `@` cannot be used as a tile alias (`{}`); lines starting with `@` are treated as section directives and terminate `@MAP`",
+                    name, line
+                ));
+            }
             section = Section::None;
             continue;
         }
@@ -2129,8 +2225,23 @@ pub fn parse_tail_maps_and_objects(
                 offset_x,
                 cur_y,
             } => {
+                let had_hash_alias = aliases.contains_key(&'#');
+                let hash_alias_syntax = looks_like_hash_alias_line(line);
                 // エイリアス宣言行であれば aliases を更新して行カウントは進めない
                 if parse_alias_declarations(line, names, &mut aliases) {
+                    if hash_alias_syntax || (!had_hash_alias && aliases.contains_key(&'#')) {
+                        warnings.push(format!(
+                            "[WARNING] Map :{}: `#` is discouraged as a tile alias (`{}`); lines starting with `#` are easily confused with comments—prefer another character",
+                            name, line
+                        ));
+                    }
+                    continue;
+                }
+                if hash_alias_syntax {
+                    warnings.push(format!(
+                        "[WARNING] Map :{}: `#` is discouraged as a tile alias (`{}`); lines starting with `#` are easily confused with comments—prefer another character",
+                        name, line
+                    ));
                     continue;
                 }
 
@@ -2208,6 +2319,7 @@ pub fn parse_tail_maps_and_objects(
         initial_maps,
         objects_by_map,
         unresolved_tokens,
+        warnings,
     };
     (store, aliases)
 }
@@ -5131,6 +5243,131 @@ fn collect_ruby_symbol_literals(ruby_code: &str) -> std::collections::HashSet<St
     }
 
     syms
+}
+
+/// Ruby コード本文から `btn(...)` / `btnp(...)` に渡された未定義ボタンシンボルを静的検出する
+fn collect_invalid_button_symbol_warnings(ruby_code: &str) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let bytes = ruby_code.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut line_num = 1usize;
+    let mut prev_was_def = false;
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'\n' {
+            line_num += 1;
+            prev_was_def = false;
+            i += 1;
+            continue;
+        }
+        if b == b' ' || b == b'\t' || b == b'\r' {
+            i += 1;
+            continue;
+        }
+        // 行コメントをスキップ
+        if b == b'#' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            prev_was_def = false;
+            continue;
+        }
+        // シングルクォート / ダブルクォート文字列をスキップ
+        if b == b'\'' || b == b'"' {
+            let quote = b;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\n' {
+                    line_num += 1;
+                }
+                if bytes[i] == b'\\' {
+                    if i + 1 < len && bytes[i + 1] == b'\n' {
+                        line_num += 1;
+                    }
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            prev_was_def = false;
+            continue;
+        }
+        // 識別子をスキャン
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let prev_ok = i == 0 || {
+                let p = bytes[i - 1];
+                !p.is_ascii_alphanumeric() && p != b'_' && p != b':' && p != b'.'
+            };
+            let start = i;
+            let mut end = start + 1;
+            while end < len && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+                end += 1;
+            }
+            let ident = std::str::from_utf8(&bytes[start..end]).unwrap_or("");
+            let has_suffix = end < len && matches!(bytes[end], b'?' | b'!' | b'=');
+
+            if ident == "def" && prev_ok && !has_suffix {
+                prev_was_def = true;
+                i = end;
+                continue;
+            }
+
+            if prev_ok && !prev_was_def && !has_suffix && (ident == "btn" || ident == "btnp") {
+                let mut p = end;
+                while p < len && (bytes[p] == b' ' || bytes[p] == b'\t') {
+                    p += 1;
+                }
+                let sym_pos = if p < len && bytes[p] == b'(' {
+                    let mut q = p + 1;
+                    while q < len && matches!(bytes[q], b' ' | b'\t' | b'\r' | b'\n') {
+                        q += 1;
+                    }
+                    Some(q)
+                } else if p > end && p < len && bytes[p] == b':' {
+                    Some(p)
+                } else {
+                    None
+                };
+
+                if let Some(sp) = sym_pos
+                    && sp + 1 < len
+                    && bytes[sp] == b':'
+                    && (bytes[sp + 1].is_ascii_alphabetic() || bytes[sp + 1] == b'_')
+                {
+                    let s_start = sp + 1;
+                    let mut s_end = s_start + 1;
+                    while s_end < len
+                        && (bytes[s_end].is_ascii_alphanumeric() || bytes[s_end] == b'_')
+                    {
+                        s_end += 1;
+                    }
+                    if let Ok(sym_name) = std::str::from_utf8(&bytes[s_start..s_end])
+                        && parse_button_name(sym_name).is_none()
+                    {
+                        warnings.push(format!(
+                            "[WARNING] Undefined button symbol :{} in {}() at line {} (will raise ArgumentError at runtime)",
+                            sym_name, ident, line_num
+                        ));
+                    }
+                }
+            }
+
+            prev_was_def = false;
+            i = end;
+            continue;
+        }
+
+        prev_was_def = false;
+        i += 1;
+    }
+
+    warnings
 }
 
 /// `@SPRITE :name` および `@OBJECTS` の未使用リソースを検知して `[WARNING]` を生成する
@@ -15365,6 +15602,46 @@ pub fn save_gif_from_recorder(
 // ネイティブ環境エントリポイント (`uk` CLI)
 // ==========================================
 #[cfg(not(target_arch = "wasm32"))]
+fn build_capture_on_event_path(
+    script_path: &std::path::Path,
+    screenshot_output: Option<&cli::OutputTarget>,
+    event_name: &str,
+    frame_count: u64,
+) -> std::path::PathBuf {
+    let stem = script_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("game");
+    let safe_ev: String = event_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let filename = format!("{}_event_{}_f{}.png", stem, safe_ev, frame_count);
+    let base_dir = match screenshot_output {
+        Some(cli::OutputTarget::Path(p)) => {
+            let s = p.to_string_lossy();
+            if p.is_dir() || s.ends_with('/') || s.ends_with('\\') {
+                p.clone()
+            } else {
+                p.parent()
+                    .filter(|par| !par.as_os_str().is_empty())
+                    .unwrap_or_else(|| std::path::Path::new("screenshots"))
+                    .to_path_buf()
+            }
+        }
+        _ => std::path::PathBuf::from("screenshots"),
+    };
+    base_dir.join(filename)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 async fn run_native_with_hot_reload(
     script_path: std::path::PathBuf,
@@ -15386,6 +15663,7 @@ async fn run_native_with_hot_reload(
     seed: Option<u64>,
     trace_output: Option<PathBuf>,
     trace_vars: Vec<String>,
+    capture_on: Vec<String>,
 ) {
     let input_script: Option<InputScript> = match inputs_path.as_ref() {
         Some(p) => match load_input_script_file(p) {
@@ -15423,8 +15701,10 @@ async fn run_native_with_hot_reload(
         InputRecorder::new(rec_seed, out_path)
     });
     let mut prev_record_mouse: Option<(i32, i32)> = None;
-    let trace_enabled = trace_output.is_some();
-    let ephemeral_save_unless_env = screenshot_output.is_some();
+    let capture_on_active = !capture_on.is_empty();
+    let trace_enabled = trace_output.is_some() || capture_on_active;
+    let ephemeral_save_unless_env = screenshot_output.is_some() || capture_on_active;
+    let mut captured_events: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut current_error: Option<ScriptError> = initial_error;
     let mut runtime_opt: Option<Box<GameRuntime>> = None;
     let mut cur_virt_w = SCREEN_WIDTH as u32;
@@ -15811,6 +16091,20 @@ async fn run_native_with_hot_reload(
                 error_overlay_frames = ERROR_OVERLAY_DURATION_FRAMES;
             }
 
+            let mut frame_matched_events: Vec<String> = Vec::new();
+            if capture_on_active {
+                let ts = rt.trace_state.borrow();
+                for ev in &ts.current_events {
+                    let norm = ev.name.trim_start_matches(':');
+                    if capture_on.iter().any(|target| target == norm)
+                        && !captured_events.contains(norm)
+                        && !frame_matched_events.iter().any(|m| m == norm)
+                    {
+                        frame_matched_events.push(norm.to_string());
+                    }
+                }
+            }
+
             if trace_enabled {
                 let vars = collect_trace_vars_from_vm(&rt.vm, &trace_vars);
                 rt.trace_state
@@ -15842,7 +16136,8 @@ async fn run_native_with_hot_reload(
                 gif_recorder.push_render_target_frame(&render_target);
             }
 
-            if is_auto_strip
+            if !capture_on_active
+                && is_auto_strip
                 && frame_count >= start_frame_u64
                 && frame_count <= end_frame_u64
                 && (frame_count - start_frame_u64).is_multiple_of(strip_step_u64)
@@ -15855,7 +16150,142 @@ async fn run_native_with_hot_reload(
                 strip_frames.push((frame_count, upright));
             }
 
-            if let Some(ref auto_target) = screenshot_output {
+            if capture_on_active {
+                let scale = rt
+                    .config
+                    .borrow()
+                    .window_scale
+                    .round()
+                    .max(1.0) as usize;
+                if !frame_matched_events.is_empty() {
+                    if is_auto_strip {
+                        let (w, h, upright) = capture_render_target_upright(&render_target);
+                        if strip_dims != (w, h) {
+                            strip_frames.clear();
+                            strip_dims = (w, h);
+                        }
+                        strip_frames.push((frame_count, upright));
+                        for ev_name in &frame_matched_events {
+                            captured_events.insert(ev_name.clone());
+                        }
+                        println!(
+                            "[capture-on] Captured event(s) {:?} at frame {} for strip",
+                            frame_matched_events, frame_count
+                        );
+                    } else {
+                        for ev_name in &frame_matched_events {
+                            let ev_path = build_capture_on_event_path(
+                                &script_path,
+                                screenshot_output.as_ref(),
+                                ev_name,
+                                frame_count,
+                            );
+                            match save_screenshot_from_render_target(
+                                &render_target,
+                                scale,
+                                Some(&ev_path),
+                            ) {
+                                Ok((path, out_w, out_h)) => {
+                                    println!(
+                                        "[capture-on] Saved event :{} at frame {} -> {} ({}x{}, {}x)",
+                                        ev_name, frame_count, path, out_w, out_h, scale
+                                    );
+                                    captured_events.insert(ev_name.clone());
+                                }
+                                Err(err) => {
+                                    eprintln!("[capture-on] Failed to save event :{}: {}", ev_name, err);
+                                    std::process::exit(1);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let all_events_captured = captured_events.len() >= capture_on.len();
+                let reached_max_frames = frame_count >= end_frame_u64;
+                if all_events_captured || reached_max_frames {
+                    if let Some(ref mut rec) = input_recorder {
+                        match rec.flush_to_file() {
+                            Ok(path) => {
+                                println!(
+                                    "[record] Saved to {} ({} frames, {} entries, seed={})",
+                                    path.display(),
+                                    rec.total_frames,
+                                    rec.run_count(),
+                                    rec.seed
+                                );
+                            }
+                            Err(err) => {
+                                eprintln!("[record] Failed: {}", err);
+                                std::process::exit(1);
+                            }
+                        }
+                    }
+                    if let Some(ref tp) = trace_output {
+                        if let Err(err) =
+                            save_trace_json_file(tp, &rt.trace_state.borrow(), effective_seed)
+                        {
+                            eprintln!("[trace] Failed: {}", err);
+                            std::process::exit(1);
+                        }
+                        println!("[trace] Saved to {}", tp.display());
+                    }
+                    if is_auto_strip {
+                        if strip_frames.is_empty() {
+                            println!(
+                                "[capture-on] No target events fired within {} frames; skipping strip output.",
+                                frame_count
+                            );
+                            std::process::exit(0);
+                        }
+                        let strip_scale = if strip_dims.0 < 128 && strip_dims.1 < 128 {
+                            2
+                        } else {
+                            1
+                        };
+                        let captured_count = strip_frames.len();
+                        let explicit_path = screenshot_output
+                            .as_ref()
+                            .and_then(|t| t.as_explicit_path());
+                        match save_filmstrip_png(
+                            &strip_frames,
+                            strip_dims.0,
+                            strip_dims.1,
+                            strip_scale,
+                            &script_path,
+                            explicit_path,
+                        ) {
+                            Ok((path, out_w, out_h)) => {
+                                println!(
+                                    "[strip] Auto saved to {} ({}x{}, {} event frame(s)) at frame {}",
+                                    path, out_w, out_h, captured_count, frame_count
+                                );
+                                std::process::exit(0);
+                            }
+                            Err(err) => {
+                                eprintln!("[strip] Auto filmstrip failed: {}", err);
+                                std::process::exit(1);
+                            }
+                        }
+                    } else {
+                        if all_events_captured {
+                            println!(
+                                "[capture-on] Captured all {} target event(s) at frame {}",
+                                capture_on.len(),
+                                frame_count
+                            );
+                        } else {
+                            println!(
+                                "[capture-on] Reached max {} frames (captured {}/{} event(s))",
+                                frame_count,
+                                captured_events.len(),
+                                capture_on.len()
+                            );
+                        }
+                        std::process::exit(0);
+                    }
+                }
+            } else if let Some(ref auto_target) = screenshot_output {
                 if frame_count >= end_frame_u64 {
                     if let Some(ref mut rec) = input_recorder {
                         match rec.flush_to_file() {
@@ -16440,6 +16870,9 @@ fn run_headless_check_loop_with_replay(
     }
 
     let mut warnings = runtime.check_diagnostics.borrow().warnings.clone();
+    warnings.extend(runtime.tilemap_store.borrow().warnings.iter().cloned());
+    let (ruby_code, _) = bundle::split_ruby_source_and_tail(full_source);
+    warnings.extend(collect_invalid_button_symbol_warnings(ruby_code));
     warnings.extend(collect_unused_resource_warnings(
         full_source,
         runtime,
@@ -17117,6 +17550,7 @@ fn main() {
                 target,
                 output,
                 scale,
+                grid,
                 check_only,
                 quiet,
             } = act
@@ -17135,6 +17569,7 @@ fn main() {
                     target.as_deref(),
                     output.as_ref().and_then(|o| o.as_explicit_path()),
                     scale,
+                    grid,
                     check_only,
                     quiet,
                 ) {
@@ -17261,6 +17696,7 @@ fn main() {
                     None,
                     None,
                     Vec::new(),
+                    Vec::new(),
                 ),
             );
         }
@@ -17280,6 +17716,7 @@ fn main() {
             seed,
             trace_output,
             trace_vars,
+            capture_on,
         } => {
             let compile_res = cli::compile_ruby_script_file(&script_path);
             let initial_error = match &compile_res {
@@ -17322,6 +17759,7 @@ fn main() {
                     seed,
                     trace_output,
                     trace_vars,
+                    capture_on,
                 ),
             );
         }

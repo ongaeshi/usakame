@@ -1979,7 +1979,16 @@ pub fn render_maps_overview_rgba(
     header_title: &str,
     scale: usize,
 ) -> (Vec<u8>, usize, usize) {
-    render_maps_overview_rgba_with_opts(items, sprites, banks, header_title, scale, true, true)
+    render_maps_overview_rgba_with_opts(
+        items,
+        sprites,
+        banks,
+        header_title,
+        scale,
+        true,
+        true,
+        None,
+    )
 }
 
 pub fn render_maps_overview_rgba_with_opts(
@@ -1990,6 +1999,7 @@ pub fn render_maps_overview_rgba_with_opts(
     scale: usize,
     show_grid: bool,
     show_objects: bool,
+    grid: Option<(usize, usize)>,
 ) -> (Vec<u8>, usize, usize) {
     let scale = scale.clamp(1, 16);
     let pad = 16usize;
@@ -2010,10 +2020,9 @@ pub fn render_maps_overview_rgba_with_opts(
     }
 
     let mut panels = Vec::with_capacity(items.len());
-    let mut max_panel_w = header_title.len() * 6 + pad * 2;
-    let mut total_panels_h = 0usize;
+    let header_min_w = header_title.len() * 6 + pad * 2;
 
-    for (idx, item) in items.iter().enumerate() {
+    for item in items.iter() {
         let grid_w = item.width * item.tile_w * scale;
         let grid_h = item.height * item.tile_h * scale;
         let warn_cnt = item.missing_cells.len() + item.unresolved_tokens.len();
@@ -2047,11 +2056,6 @@ pub fn render_maps_overview_rgba_with_opts(
         let content_w = (ruler_left + grid_w).max(min_header_w);
         let w = card_pad * 2 + content_w;
         let h = card_pad * 2 + card_header_h + ruler_top + grid_h;
-        max_panel_w = max_panel_w.max(w);
-        total_panels_h += h;
-        if idx + 1 < items.len() {
-            total_panels_h += card_gap;
-        }
         panels.push(PanelLayout {
             w,
             h,
@@ -2060,7 +2064,40 @@ pub fn render_maps_overview_rgba_with_opts(
         });
     }
 
-    let canvas_w = (max_panel_w + pad * 2).max(320);
+    let cols = match grid {
+        Some((c, _)) if !items.is_empty() => c.max(1),
+        _ => 1,
+    };
+    let used_rows = if items.is_empty() {
+        0
+    } else {
+        (items.len() + cols - 1) / cols
+    };
+
+    let mut col_widths = vec![0usize; cols];
+    let mut row_heights = vec![0usize; used_rows];
+    for (idx, layout) in panels.iter().enumerate() {
+        let c = idx % cols;
+        let r = idx / cols;
+        col_widths[c] = col_widths[c].max(layout.w);
+        row_heights[r] = row_heights[r].max(layout.h);
+    }
+
+    let total_panels_w: usize =
+        col_widths.iter().sum::<usize>() + cols.saturating_sub(1) * card_gap;
+    let total_panels_h: usize =
+        row_heights.iter().sum::<usize>() + used_rows.saturating_sub(1) * card_gap;
+
+    let mut col_x = vec![pad; cols];
+    for c in 1..cols {
+        col_x[c] = col_x[c - 1] + col_widths[c - 1] + card_gap;
+    }
+    let mut row_y = vec![top_header_h + pad; used_rows];
+    for r in 1..used_rows {
+        row_y[r] = row_y[r - 1] + row_heights[r - 1] + card_gap;
+    }
+
+    let canvas_w = (total_panels_w + pad * 2).max(header_min_w).max(320);
     let canvas_h = top_header_h + pad * 2 + total_panels_h;
     let mut buf = vec![0u8; canvas_w * canvas_h * 4];
 
@@ -2111,11 +2148,11 @@ pub fn render_maps_overview_rgba_with_opts(
     let checker_b = [30, 34, 44, 255];
     let grid_line_col = [42, 48, 62, 255];
 
-    let mut cur_y = top_header_h + pad;
-    for (item, layout) in items.iter().zip(panels.iter()) {
-        let card_x = pad;
-        let card_y = cur_y;
-        cur_y += layout.h + card_gap;
+    for (idx, (item, layout)) in items.iter().zip(panels.iter()).enumerate() {
+        let c = idx % cols;
+        let r = idx / cols;
+        let card_x = col_x[c];
+        let card_y = row_y[r];
 
         // カード背景＆枠
         fill_rect_rgba(
@@ -2494,14 +2531,21 @@ pub fn cmd_preview_map(
     target: Option<&str>,
     output_path: Option<&Path>,
     scale_opt: Option<usize>,
+    grid: Option<(usize, usize)>,
     check_only: bool,
     quiet: bool,
 ) -> Result<(), String> {
     let tail_data = load_tail_data_from_path(script_path)?;
     let base_dir = script_path.parent();
     let (sprites, banks, _palettes, name_table) = parse_tail_resources_full(&tail_data, base_dir);
+    let empty_aliases: HashMap<char, i32> = HashMap::new();
+    let (store, _aliases) = parse_tail_maps_and_objects(&tail_data, &empty_aliases, &name_table);
     let (items, is_empty) =
         build_map_preview_items(&tail_data, &sprites, &banks, &name_table, target, script_path)?;
+
+    for w in &store.warnings {
+        eprintln!("{}", w);
+    }
 
     if is_empty {
         if check_only {
@@ -2576,6 +2620,16 @@ pub fn cmd_preview_map(
         }
     }
 
+    let selected_map_names: BTreeSet<&str> = items.iter().map(|it| it.name.as_str()).collect();
+    for ov in store.find_object_tile_overlaps() {
+        if selected_map_names.contains(ov.map_name.as_str()) {
+            eprintln!(
+                "[WARNING] Map :{}: @OBJECTS :{} at ({}, {}) overlaps non-empty tile (id={})",
+                ov.map_name, ov.obj_type, ov.x, ov.y, ov.tile_id
+            );
+        }
+    }
+
     if check_only {
         if total_issues > 0 {
             return Err(format!(
@@ -2609,8 +2663,16 @@ pub fn cmd_preview_map(
         scale
     );
 
-    let (rgba, out_w, out_h) =
-        render_maps_overview_rgba(&items, &sprites, &banks, &header_title, scale);
+    let (rgba, out_w, out_h) = render_maps_overview_rgba_with_opts(
+        &items,
+        &sprites,
+        &banks,
+        &header_title,
+        scale,
+        true,
+        true,
+        grid,
+    );
     let base = map_output_base_name(script_path, target);
     let out_path = resolve_output_path(output_path, Path::new("screenshots"), &base, "png");
 
@@ -5118,6 +5180,7 @@ mod live_ui {
                     scale_used,
                     self.show_grid,
                     self.show_objects,
+                    None,
                 );
                 let tgt_for_name = if self.cli_target.is_some() || self.maps.len() > 1 {
                     Some(cur.raw.display_name.as_str())
