@@ -24,20 +24,20 @@ Phase 5（[`engine_feedback_phase5.md`](engine_feedback_phase5.md)）および P
 
 ---
 
-## 2. 次期エンジン・CLI 改善要望サマリ（優先度・カテゴリ別）
+## 2. 次期エンジン・CLI 改善要望サマリ（優先度・カテゴリ別） 【全8項目対応済み (`2bbbdd4`, `5d28db9`, `9691f87`, `47fac3c`)】
 
-4作品の自律チューニング実戦を通じて浮き彫りになった改善要望を、テーマ別に整理します（各作品での具体的な発生背景は第3章に記録）。
+4作品の自律チューニング実戦を通じて浮き彫りになった改善要望を、テーマ別に整理します（各作品での具体的な発生背景は第3章、実装内容は第4章に記録）。
 
-| 優先度 | カテゴリ | 改善要望タイトル | 主な効果・解決する課題 |
-| :---: | :--- | :--- | :--- |
-| **高** | Web / モバイル検収 | **`uk browser` スマホ用バーチャルパッド表示** | パッドのない iPhone Safari 等からアクション・STG（ずらし押し・スライド移動含む）を直接触って手触り検収できる |
-| **高** | 多シード検証高速化 | **`uk check --seeds` の並列実行（`--jobs N`）** | 3種ボット×20シード×複数ステージ／ビルドのアブレーション反復（現状1回2〜3分）を数秒〜十数秒へ短縮できる |
-| **高** | 多シード検証高速化 | **1回のみ実行する静的検証フック（`def uk_verify_once`）** | BFSソルバー等の重い固定マップ検証（1回40〜50秒）が `--seeds 1..20` で20回重複実行されるボトルネックを解消できる |
-| **中** | 統計メトリクス | **`time_to_first_death`（初回死亡フレーム）の標準集計** | デモ用の自動リスタート機能を入れても、ボイラープレートなしで初回生存フレームの mean/min/max/median を正確に取れる |
-| **中** | マップ検証 CLI | **`uk map --grid <CxR>` 格子合成 ＆ `@OBJECTS` 壁埋没警告** | 縦長6ステージ等が `448×4942px` の細長画像にならず1枚で俯瞰でき、オブジェクトの壁埋まりも静的に検出できる |
-| **中** | 視覚キャプチャ CLI | **`trace_event` トリガー自動撮影（`uk run --capture-on`）** | フレーム番号を当て推量せず、`boss_spawn` や `upgrade` 発火瞬間の PNG / `--strip` を確実に自動撮影できる |
-| **中** | 静的検査・パーサ | **`btn`/`btnp` 未定義シンボル静的検査 ＆ `@MAP` 特殊文字警告** | `btnp(:key_backspace)` のような実行時 `ArgumentError` や、`@MAP` での `# =` / `@ =` エイリアス誤認を事前検出できる |
-| **低** | GPU ライトマップ | **暗闇ライトマップ合成（`cls` + `blend(:erase)`）の外側浮き防止** | 暗い `bg(..., dim:)` 上にライトマップを重ねた際、光の外側がグレーに浮いて見える現象を防ぎ直感的に暗闇表現を作れる |
+| 優先度 | ステータス | カテゴリ | 改善要望タイトル | 主な効果・解決する課題 |
+| :---: | :---: | :--- | :--- | :--- |
+| **高** | ✅ `2bbbdd4` | Web / モバイル検収 | **`uk browser` スマホ用バーチャルパッド表示** | パッドのない iPhone Safari 等からアクション・STG（ずらし押し・スライド移動含む）を直接触って手触り検収できる |
+| **高** | ✅ `5d28db9` | 多シード検証高速化 | **`uk check --seeds` の並列実行（`--jobs N`）** | 3種ボット×20シード×複数ステージ／ビルドのアブレーション反復（現状1回2〜3分）を数秒〜十数秒へ短縮できる |
+| **高** | ✅ `5d28db9` | 多シード検証高速化 | **1回のみ実行する静的検証フック（`def uk_verify_once`）** | BFSソルバー等の重い固定マップ検証（1回40〜50秒）が `--seeds 1..20` で20回重複実行されるボトルネックを解消できる |
+| **中** | ✅ `5d28db9` | 統計メトリクス | **`time_to_first_death`（初回死亡フレーム）の標準集計** | デモ用の自動リスタート機能を入れても、ボイラープレートなしで初回生存フレームの mean/min/max/median を正確に取れる |
+| **中** | ✅ `9691f87` | マップ検証 CLI | **`uk map --grid <CxR>` 格子合成 ＆ `@OBJECTS` 壁埋没警告** | 縦長6ステージ等が `448×4942px` の細長画像にならず1枚で俯瞰でき、オブジェクトの壁埋まりも静的に検出できる |
+| **中** | ✅ `9691f87` | 視覚キャプチャ CLI | **`trace_event` トリガー自動撮影（`uk run --capture-on`）** | フレーム番号を当て推量せず、`boss_spawn` や `upgrade` 発火瞬間の PNG / `--strip` を確実に自動撮影できる |
+| **中** | ✅ `9691f87` | 静的検査・パーサ | **`btn`/`btnp` 未定義シンボル静的検査 ＆ `@MAP` 特殊文字警告** | `btnp(:key_backspace)` のような実行時 `ArgumentError` や、`@MAP` での `# =` / `@ =` エイリアス誤認を事前検出できる |
+| **低** | ✅ `47fac3c` | GPU ライトマップ | **暗闇ライトマップ合成（`cls` + `blend(:erase)`）の外側浮き防止** | 暗い `bg(..., dim:)` 上にライトマップを重ねた際、光の外側がグレーに浮いて見える現象を防ぎ直感的に暗闇表現を作れる |
 
 ---
 
@@ -92,3 +92,23 @@ Phase 5（[`engine_feedback_phase5.md`](engine_feedback_phase5.md)）および P
    - **要望**: `uk run game.rb --capture-on boss_spawn,upgrade` のように `trace_event(:name)` の発火フレームで自動的に PNG（または前後数フレームの `--strip`）を保存できると、AI による視覚検査の網羅性と精度が一段上がる。
 3. **`uk browser` スマホ用バーチャルパッドの継続要望（STG・アクション向け）**:
    - **背景**: No.71 でも挙げた通り、タイトル画面の `[ AUTO DEMO ]` タップ観戦だけでなく、STG（`74_star_diver_dx.rb` の自機スライド移動＋ショット／ボム）やアクションを iPhone 等のモバイルブラウザからそのまま操作できると、リモート実機での手触り検収が完結する。
+
+---
+
+## 4. 対応内容サマリ（全8項目対応済み）
+
+### ① `uk browser` スマホ用バーチャルパッド表示 【対応済み (`2bbbdd4`)】
+- **対応内容**: `web/index.html` の既存 `usakame_gamepad` プラグインにバーチャルパッドの 6bit 入力マスク（方向4＋ボタン1/2）を OR 合成し、WASM 再ビルド不要で `btn` / `btnp` および物理パッドと共存するスマホ用コントローラを実装した。8方向スライド対応 D-pad、ボタン1→2 のずらし押し・同時押し対応、マルチタッチ独立追跡と `touchcancel` / `blur` 安全解放、縦横レスポンシブ配置、iOS Safari 向け誤動作抑止（`touch-action: none` 等）を備える。タッチ端末自動表示＋`[PAD]` トグル＋`?pad=1`/`0` に加え、`uk browser` CLI に `--pad` および LAN 実機アクセス用の `--host <addr>` を追加した（`web/index.html`, `src/cli.rs`, `src/main.rs`, `src/tests.rs`）。
+
+### ② `uk check --seeds` の並列実行（`--jobs N`）・`def uk_verify_once`・`time_to_first_death` 標準集計 【対応済み (`5d28db9`)】
+- **`def uk_verify_once` 静的検証フック**: `run_verification_hooks` を拡張し、単発実行では従来フックと同様に実行しつつ、`--seeds` バッチ実行時は先頭シード（`idx == 0`）のみ 1 回実行するようにした。BFS ソルバー等の重い不変マップ検証の重複実行を排除できる。
+- **`--jobs <N|auto>`（`-j <N>`）マルチスレッド並列実行 ＆ 決定論的スレッド独立 PRNG**: `uk check --seeds` に `std::thread::scope` による並列シード実行を追加し、あわせてエンジン側の `rand` / `srand` をプロセス共有の `macroquad::rand` からスレッドローカルの決定論的 PRNG へ切り替えた。これにより `--jobs 1` と `--jobs N` で `MultiSeedStatsSummary` が完全に一致することをテストで保証した。
+- **`time_to_first_death` 標準集計**: `StatsCollector` に `trace_event(:dead)` の初回発火フレーム（`first_death_frame`）記録を追加し（自動リスタート後の 2 回目以降では上書きしない）、単発 `--stats` と `MultiSeedStatsSummary`（`mean / min / max / median` と `dead_seeds` 比率付き）の両方へ自動出力するようにした（`src/cli.rs`, `src/main.rs`, `src/tests.rs`, `docs/api.md`, `AGENTS.md`）。
+
+### ③ 静的検査強化（`btn`/`btnp`・`@MAP`）・`uk map --grid` ＆ `@OBJECTS` 埋没警告・`uk run --capture-on` 【対応済み (`9691f87`)】
+- **`btn`/`btnp` 未定義シンボル静的検査 ＆ `@MAP` 特殊文字警告**: `uk check` 時に Ruby コード内の `btn` / `btnp` シンボルリテラルを静的走査し、`parse_button_name` 未定義のシンボル（例: `:key_backspace`, `:a`）を `[WARNING]` 報告するようにした（`--strict` で検出可能）。また `parse_tail_maps_and_objects` で `@MAP` 内の `@ = ...` / `# = ...` エイリアス誤記を検出し、`uk check` と `uk map` の両方で `[WARNING]` 出力するようにした。
+- **`uk map --grid <CxR>` ＆ `@OBJECTS` 壁埋没警告**: `uk map` に `--grid 3x2` 形式の格子合成オプションを追加し、複数マップを列・行の最大サイズに合わせて 1 枚の PNG へ俯瞰出力できるようにした。また `@OBJECTS` 座標が同マップの非空タイルと重なっている場合に `[WARNING]` を出力するチェックを追加した。
+- **`trace_event` トリガー自動撮影（`uk run --capture-on`）**: `uk run` に `--capture-on <ev1,ev2,...>` を追加し、指定イベントの初回発火フレームで仮想画面 PNG を自動保存（`--strip` 併用時は発火フレームをストリップへ収録）し、全対象イベント撮影完了または上限フレーム到達で自動終了するようにした（`src/cli.rs`, `src/main.rs`, `src/preview.rs`, `src/tests.rs`, `docs/api.md`）。
+
+### ④ 暗闇ライトマップ合成（`cls` + `blend(:erase)`）の外側浮き防止 【対応済み (`47fac3c`)】
+- **対応内容**: `BlendMode::Normal` に専用マテリアルを導入し、アルファブレンドを Macroquad デフォルトの `(SRC_ALPHA, ONE_MINUS_SRC_ALPHA)` から標準の Porter-Duff `source-over`（`alpha_blend: (One, OneMinusSrcAlpha)`）へ修正したことで、不透明なメイン画面（`dst_A = 1.0`）上への半透明ライトマップ合成で出力アルファが低下する問題と、透明 `:gpu` サーフェスでの `src_A^2` 減衰を解消した。あわせて `BlendMode::Erase` の `color_blend` を `(Zero, One)` に改めて RGB を保持しつつアルファのみ削るように修正し、PNG / `--strip` 書き出し時の最終フレーム不透明出力を保護した（`src/main.rs`, `src/tests.rs`）。
