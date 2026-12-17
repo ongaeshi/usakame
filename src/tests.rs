@@ -11521,3 +11521,42 @@ fn test_phase6_phase_c_capture_on_cli_parsing() {
     assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--capture-on="].map(String::from)).is_err());
     assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--capture-on"].map(String::from)).is_err());
 }
+
+#[test]
+fn test_phase6_phase_d_opaque_frame_alpha_protection() {
+    // 半透明ピクセル（例: alpha=191 や alpha=0）が仮想画面バッファに残っていても、
+    // PNG / GIF 出力時には黒背景と合成されて全ピクセル alpha=255 に保護されること
+    let mut raw_rgba = Vec::new();
+    // y=0 (OpenGL下段): 半透明 [100, 200, 50, 128], 完全透明 [80, 90, 100, 0]
+    raw_rgba.extend_from_slice(&[100, 200, 50, 128]);
+    raw_rgba.extend_from_slice(&[80, 90, 100, 0]);
+    // y=1 (OpenGL上段): 不透明 [29, 43, 83, 255], 半透明 [20, 40, 60, 191]
+    raw_rgba.extend_from_slice(&[29, 43, 83, 255]);
+    raw_rgba.extend_from_slice(&[20, 40, 60, 191]);
+
+    let (png_bytes, w, h) =
+        encode_screenshot_png(&raw_rgba, 2, 2, 1).expect("PNG encode should succeed");
+    assert_eq!((w, h), (2, 2));
+
+    let decoder = png::Decoder::new(&png_bytes[..]);
+    let mut reader = decoder.read_info().expect("PNG read info should succeed");
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    reader.next_frame(&mut buf).expect("PNG decode should succeed");
+
+    // 1行目: (29, 43, 83, 255), (15, 30, 45, 255)
+    assert_eq!(&buf[0..4], &[29, 43, 83, 255]);
+    assert_eq!(&buf[4..8], &[15, 30, 45, 255]);
+    // 2行目: (50, 100, 25, 255), (0, 0, 0, 255)
+    assert_eq!(&buf[8..12], &[50, 100, 25, 255]);
+    assert_eq!(&buf[12..16], &[0, 0, 0, 255]);
+
+    // GifRecorder::push_rgba_flipped でも同様に全ピクセル alpha=255 に保護されること
+    let mut gif = GifRecorder::new(2, 2, 4);
+    gif.push_rgba_flipped(&raw_rgba, 2, 2);
+    assert_eq!(gif.len(), 1);
+    let frame = &gif.frames[0];
+    assert_eq!(&frame[0..4], &[29, 43, 83, 255]);
+    assert_eq!(&frame[4..8], &[15, 30, 45, 255]);
+    assert_eq!(&frame[8..12], &[50, 100, 25, 255]);
+    assert_eq!(&frame[12..16], &[0, 0, 0, 255]);
+}

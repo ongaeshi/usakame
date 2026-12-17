@@ -5723,6 +5723,7 @@ pub(crate) fn apply_gl_scissor(clip: Option<PixelSpan>) {
 }
 
 struct BlendMaterials {
+    normal: Material,
     add: Material,
     mul: Material,
     erase: Material,
@@ -5777,6 +5778,32 @@ fn ensure_blend_materials() {
             BlendFactor::Zero,
             BlendFactor::One,
         ));
+        let normal = load_material(
+            ShaderSource::Glsl {
+                vertex: BLEND_VERTEX_SHADER,
+                fragment: BLEND_ADD_FRAGMENT_SHADER,
+            },
+            MaterialParams {
+                pipeline_params: PipelineParams {
+                    color_blend: Some(BlendState::new(
+                        Equation::Add,
+                        BlendFactor::Value(BlendValue::SourceAlpha),
+                        BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
+                    )),
+                    // Porter-Duff source-over: out_A = src_A + dst_A * (1 - src_A)
+                    // 不透明画面(dst_A=1)でのアルファ低下や、透明サーフェス(dst_A=0)での src_A^2 減衰を防ぐ
+                    alpha_blend: Some(BlendState::new(
+                        Equation::Add,
+                        BlendFactor::One,
+                        BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
+                    )),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .expect("failed to load normal blend material");
+
         let add = load_material(
             ShaderSource::Glsl {
                 vertex: BLEND_VERTEX_SHADER,
@@ -5824,10 +5851,11 @@ fn ensure_blend_materials() {
             },
             MaterialParams {
                 pipeline_params: PipelineParams {
+                    // RGB はそのまま保持し、アルファのみ (1 - src_A) で削る（straight alpha 合成時の二重暗化・色ズレ防止）
                     color_blend: Some(BlendState::new(
                         Equation::Add,
                         BlendFactor::Zero,
-                        BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
+                        BlendFactor::One,
                     )),
                     alpha_blend: Some(BlendState::new(
                         Equation::Add,
@@ -5841,40 +5869,27 @@ fn ensure_blend_materials() {
         )
         .expect("failed to load erase blend material");
 
-        *slot = Some(BlendMaterials { add, mul, erase });
+        *slot = Some(BlendMaterials {
+            normal,
+            add,
+            mul,
+            erase,
+        });
     });
 }
 
 pub(crate) fn apply_gl_blend(mode: BlendMode) {
-    match mode {
-        BlendMode::Normal => {
-            gl_use_default_material();
+    ensure_blend_materials();
+    BLEND_MATERIALS.with(|cell| {
+        if let Some(ref mats) = *cell.borrow() {
+            match mode {
+                BlendMode::Normal => gl_use_material(&mats.normal),
+                BlendMode::Add => gl_use_material(&mats.add),
+                BlendMode::Mul => gl_use_material(&mats.mul),
+                BlendMode::Erase => gl_use_material(&mats.erase),
+            }
         }
-        BlendMode::Add => {
-            ensure_blend_materials();
-            BLEND_MATERIALS.with(|cell| {
-                if let Some(ref mats) = *cell.borrow() {
-                    gl_use_material(&mats.add);
-                }
-            });
-        }
-        BlendMode::Mul => {
-            ensure_blend_materials();
-            BLEND_MATERIALS.with(|cell| {
-                if let Some(ref mats) = *cell.borrow() {
-                    gl_use_material(&mats.mul);
-                }
-            });
-        }
-        BlendMode::Erase => {
-            ensure_blend_materials();
-            BLEND_MATERIALS.with(|cell| {
-                if let Some(ref mats) = *cell.borrow() {
-                    gl_use_material(&mats.erase);
-                }
-            });
-        }
-    }
+    });
 }
 
 fn parse_blend_mode(obj: &Rc<RObject>) -> BlendMode {
@@ -14936,6 +14951,22 @@ pub fn scale_rgba_nearest(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// 最終仮想画面（不透明フレーム）を PNG / --strip / GIF へ書き出す際、
+/// 意図しない半透明ピクセルの漏れを防ぐため黒背景と合成して A=255 に固定する。
+fn flatten_opaque_on_black_rgba(rgba: &mut [u8]) {
+    for px in rgba.chunks_exact_mut(4) {
+        let a = px[3];
+        if a != 255 {
+            let a16 = a as u16;
+            px[0] = ((px[0] as u16 * a16 + 127) / 255) as u8;
+            px[1] = ((px[1] as u16 * a16 + 127) / 255) as u8;
+            px[2] = ((px[2] as u16 * a16 + 127) / 255) as u8;
+            px[3] = 255;
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn encode_screenshot_png(
     rgba: &[u8],
     width: usize,
@@ -14960,6 +14991,7 @@ pub fn encode_screenshot_png(
             bytes.swap(top_start + i, bottom_start + i);
         }
     }
+    flatten_opaque_on_black_rgba(&mut bytes);
 
     let (scaled_bytes, out_w, out_h) = scale_rgba_nearest(&bytes, width, height, scale);
 
@@ -15024,6 +15056,7 @@ fn capture_render_target_upright(render_target: &RenderTarget) -> (usize, usize,
         upright[dst_start..dst_start + row_bytes]
             .copy_from_slice(&image.bytes[src_start..src_start + row_bytes]);
     }
+    flatten_opaque_on_black_rgba(&mut upright);
     (width, height, upright)
 }
 
@@ -15262,6 +15295,7 @@ impl GifRecorder {
             buf[dst_start..dst_start + row_bytes]
                 .copy_from_slice(&rgba[src_start..src_start + row_bytes]);
         }
+        flatten_opaque_on_black_rgba(&mut buf);
 
         self.frames.push_back(buf);
     }
