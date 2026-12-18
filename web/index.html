@@ -3,6 +3,9 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <title>Usakame Retro Engine</title>
     <style>
         * {
@@ -113,24 +116,43 @@
             border-color: #fff1e8;
             font-weight: bold;
         }
+        #fs-exit-btn {
+            display: none;
+            position: fixed;
+            top: calc(env(safe-area-inset-top) + 6px);
+            right: calc(env(safe-area-inset-right) + 6px);
+            z-index: 1000;
+            opacity: 0.65;
+            backdrop-filter: blur(2px);
+        }
+        #fs-exit-btn:active {
+            opacity: 1;
+        }
+        html.uk-pseudo-fullscreen #fs-exit-btn {
+            display: inline-block;
+        }
         html:fullscreen #status-bar,
-        html:-webkit-full-screen #status-bar {
+        html:-webkit-full-screen #status-bar,
+        html.uk-pseudo-fullscreen #status-bar {
             display: none;
         }
         html:fullscreen #app,
-        html:-webkit-full-screen #app {
+        html:-webkit-full-screen #app,
+        html.uk-pseudo-fullscreen #app {
             padding: 0;
             gap: 0;
         }
         html:fullscreen body.pad-hidden #app,
-        html:-webkit-full-screen body.pad-hidden #app {
+        html:-webkit-full-screen body.pad-hidden #app,
+        html.uk-pseudo-fullscreen body.pad-hidden #app {
             grid-template-rows: 1fr;
             grid-template-areas: "canvas";
             padding: 0;
             gap: 0;
         }
         html:fullscreen #glcanvas,
-        html:-webkit-full-screen #glcanvas {
+        html:-webkit-full-screen #glcanvas,
+        html.uk-pseudo-fullscreen #glcanvas {
             border: none;
             box-shadow: none;
         }
@@ -296,10 +318,17 @@
                 width: clamp(46px, 12dvh, 58px);
                 height: clamp(46px, 12dvh, 58px);
             }
+            html:fullscreen body:not(.pad-hidden) #app,
+            html:-webkit-full-screen body:not(.pad-hidden) #app,
+            html.uk-pseudo-fullscreen body:not(.pad-hidden) #app {
+                padding: 0;
+                gap: 0;
+            }
         }
     </style>
 </head>
 <body class="pad-hidden">
+    <button id="fs-exit-btn" class="toolbar-btn" type="button" aria-label="Exit Fullscreen">[EXIT]</button>
     <div id="app">
         <div id="status-bar">
             <div id="status">Usakame Retro Engine (256x256)</div>
@@ -758,39 +787,104 @@
                 ro.observe(wrapEl);
             }
             window.addEventListener("resize", fitCanvas);
+            if (window.visualViewport) {
+                window.visualViewport.addEventListener("resize", fitCanvas);
+            }
 
-            const canFullscreen = Boolean(
-                document.fullscreenEnabled || document.webkitFullscreenEnabled
+            const fsExitBtn = document.getElementById("fs-exit-btn");
+            const canNativeFullscreen = Boolean(
+                (document.fullscreenEnabled || document.webkitFullscreenEnabled) &&
+                (document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen)
             );
+            let pseudoFullscreen = false;
+
+            function isFullscreenActive() {
+                return Boolean(
+                    document.fullscreenElement ||
+                    document.webkitFullscreenElement ||
+                    pseudoFullscreen
+                );
+            }
+
             function syncFullscreenBtn() {
-                if (!fsToggleBtn) return;
-                const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
-                fsToggleBtn.classList.toggle("active", isFs);
-                fsToggleBtn.setAttribute("aria-pressed", isFs ? "true" : "false");
-                fsToggleBtn.textContent = isFs ? "[EXIT]" : "[FULL]";
+                const isFs = isFullscreenActive();
+                document.documentElement.classList.toggle("uk-pseudo-fullscreen", pseudoFullscreen);
+                if (fsToggleBtn) {
+                    fsToggleBtn.classList.toggle("active", isFs);
+                    fsToggleBtn.setAttribute("aria-pressed", isFs ? "true" : "false");
+                    fsToggleBtn.textContent = isFs ? "[EXIT]" : "[FULL]";
+                }
                 fitCanvas();
                 requestAnimationFrame(fitCanvas);
             }
-            if (fsToggleBtn) {
-                if (!canFullscreen) {
-                    fsToggleBtn.style.display = "none";
-                } else {
-                    fsToggleBtn.addEventListener("click", (e) => {
-                        e.stopPropagation();
-                        const root = document.documentElement;
-                        if (document.fullscreenElement || document.webkitFullscreenElement) {
-                            const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
-                            if (exitFn) exitFn.call(document).catch(() => {});
-                        } else {
-                            const reqFn = root.requestFullscreen || root.webkitRequestFullscreen;
-                            if (reqFn) reqFn.call(root).catch(() => {});
+
+            function setPseudoFullscreen(active) {
+                pseudoFullscreen = Boolean(active);
+                syncFullscreenBtn();
+            }
+
+            function enterFullscreen() {
+                if (canNativeFullscreen) {
+                    const root = document.documentElement;
+                    const reqFn = root.requestFullscreen || root.webkitRequestFullscreen;
+                    if (reqFn) {
+                        try {
+                            const ret = reqFn.call(root);
+                            if (ret && typeof ret.catch === "function") {
+                                ret.catch(() => setPseudoFullscreen(true));
+                            }
+                            return;
+                        } catch (_) {
+                            setPseudoFullscreen(true);
+                            return;
                         }
-                        canvasEl.focus();
-                    });
-                    document.addEventListener("fullscreenchange", syncFullscreenBtn);
-                    document.addEventListener("webkitfullscreenchange", syncFullscreenBtn);
+                    }
+                }
+                setPseudoFullscreen(true);
+            }
+
+            function exitFullscreen() {
+                if (document.fullscreenElement || document.webkitFullscreenElement) {
+                    const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+                    if (exitFn) {
+                        try {
+                            const ret = exitFn.call(document);
+                            if (ret && typeof ret.catch === "function") {
+                                ret.catch(() => {});
+                            }
+                        } catch (_) {}
+                    }
+                }
+                if (pseudoFullscreen) {
+                    setPseudoFullscreen(false);
                 }
             }
+
+            if (fsToggleBtn) {
+                fsToggleBtn.addEventListener("click", (e) => {
+                    e.stopPropagation();
+                    if (isFullscreenActive()) {
+                        exitFullscreen();
+                    } else {
+                        enterFullscreen();
+                    }
+                    canvasEl.focus();
+                });
+            }
+            if (fsExitBtn) {
+                fsExitBtn.addEventListener("click", (e) => {
+                    e.stopPropagation();
+                    exitFullscreen();
+                    canvasEl.focus();
+                });
+            }
+            document.addEventListener("fullscreenchange", syncFullscreenBtn);
+            document.addEventListener("webkitfullscreenchange", syncFullscreenBtn);
+            window.addEventListener("keydown", (e) => {
+                if (e.key === "Escape" && pseudoFullscreen) {
+                    exitFullscreen();
+                }
+            });
 
             if (customBundle) {
                 const rewriteBundleUrl = (url) => {
