@@ -53,8 +53,9 @@ description: >-
 詳細: [references/feel-visuals-and-sound.md](references/feel-visuals-and-sound.md)
 
 1. **手触り演出の実装**: ヒットストップ、画面揺れ（`camera` オフセット）、被弾フラッシュ、ノックバック、先行入力、コヨーテタイム、撃破パーティクルを追加する。
-2. **連続フレーム目視確認（`--strip`）**:
+2. **連続フレーム目視確認（`--strip` / `--capture-on`）**:
    - `uk run game.rb scene=play --inputs play.json --strip tmp/strip.png --frames 1..120 --step 10` でジャンプ軌道・ノックバック・弾幕視認性・UI 遷移を 1 枚のコンタクトシート PNG で確認する。
+   - `uk run game.rb --capture-on parry,catch --strip --capture-pad 3` で `trace_event` 発火時の前後フレームを自動収録し、点滅 UI は `--strip --frames 1..60 --step 10` または高デューティ比（`(@tick % 40) < 30`）で撮り逃しを防ぐ。
 3. **厳格チェックとアセット品質保証**:
    - `uk check game.rb --strict -g --frames 180` でテキストはみ出し・未使用 `@SPRITE` / `@OBJECTS`・実行時例外をゼロにする。
    - `uk spr game.rb -s`、`uk map game.rb -s`、`uk sfx game.rb --check-only -q` で全アセットの音割れ・無音・視認性を検証する。

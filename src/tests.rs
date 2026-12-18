@@ -527,6 +527,7 @@ fn test_cli_arg_parsing() {
             trace_output: None,
             trace_vars: Vec::new(),
             capture_on: Vec::new(),
+            capture_pad: 2,
         }
     );
 
@@ -550,6 +551,7 @@ fn test_cli_arg_parsing() {
             trace_output: None,
             trace_vars: Vec::new(),
             capture_on: Vec::new(),
+            capture_pad: 2,
         }
     );
 
@@ -577,6 +579,7 @@ fn test_cli_arg_parsing() {
             trace_output: None,
             trace_vars: Vec::new(),
             capture_on: Vec::new(),
+            capture_pad: 2,
         }
     );
 
@@ -602,6 +605,7 @@ fn test_cli_arg_parsing() {
             trace_output: None,
             trace_vars: Vec::new(),
             capture_on: Vec::new(),
+            capture_pad: 2,
         }
     );
 
@@ -626,6 +630,7 @@ fn test_cli_arg_parsing() {
             trace_output: None,
             trace_vars: Vec::new(),
             capture_on: Vec::new(),
+            capture_pad: 2,
         }
     );
 
@@ -653,6 +658,7 @@ fn test_cli_arg_parsing() {
             trace_output: None,
             trace_vars: Vec::new(),
             capture_on: Vec::new(),
+            capture_pad: 2,
         }
     );
 
@@ -692,6 +698,7 @@ fn test_cli_arg_parsing() {
             trace_output: None,
             trace_vars: Vec::new(),
             capture_on: Vec::new(),
+            capture_pad: 2,
         }
     );
 
@@ -9012,6 +9019,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             trace_output: None,
             trace_vars: Vec::new(),
             capture_on: Vec::new(),
+            capture_pad: 2,
         }
     );
 
@@ -9042,6 +9050,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             trace_output: None,
             trace_vars: Vec::new(),
             capture_on: Vec::new(),
+            capture_pad: 2,
         }
     );
 
@@ -9067,6 +9076,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             trace_output: None,
             trace_vars: Vec::new(),
             capture_on: Vec::new(),
+            capture_pad: 2,
         }
     );
 
@@ -9594,6 +9604,7 @@ fn test_phase5_5_step3_cli_strip_and_filmstrip_png() {
             trace_output: None,
             trace_vars: Vec::new(),
             capture_on: Vec::new(),
+            capture_pad: 2,
         }
     );
 
@@ -9635,6 +9646,7 @@ fn test_phase5_5_step3_cli_strip_and_filmstrip_png() {
             trace_output: None,
             trace_vars: Vec::new(),
             capture_on: Vec::new(),
+            capture_pad: 2,
         }
     );
 
@@ -9675,6 +9687,7 @@ fn test_phase5_5_step3_cli_strip_and_filmstrip_png() {
             trace_output: None,
             trace_vars: Vec::new(),
             capture_on: Vec::new(),
+            capture_pad: 2,
         }
     );
 
@@ -9780,6 +9793,7 @@ fn test_phase5_5_step4_deterministic_replay_and_trace() {
             trace_output: Some(PathBuf::from("trace.json")),
             trace_vars: vec!["$px".to_string(), "$py".to_string(), "$hp".to_string()],
             capture_on: Vec::new(),
+            capture_pad: 2,
         }
     );
 
@@ -10427,6 +10441,7 @@ fn test_phase5_5_step6_input_recording_roundtrip() {
             trace_output: None,
             trace_vars: Vec::new(),
             capture_on: Vec::new(),
+            capture_pad: 2,
         }
     );
 
@@ -10453,6 +10468,7 @@ fn test_phase5_5_step6_input_recording_roundtrip() {
             trace_output: None,
             trace_vars: Vec::new(),
             capture_on: Vec::new(),
+            capture_pad: 2,
         }
     );
 
@@ -11544,6 +11560,105 @@ fn test_phase6_phase_c_capture_on_cli_parsing() {
 
     assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--capture-on="].map(String::from)).is_err());
     assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--capture-on"].map(String::from)).is_err());
+}
+
+#[test]
+fn test_capture_pad_cli_parsing() {
+    let parsed_default = cli::parse_cli_args(
+        ["uk", "run", "game.rb", "--capture-on", "parry", "--strip"]
+            .map(String::from),
+    )
+    .unwrap();
+    match parsed_default {
+        cli::CliAction::Run { capture_pad, .. } => assert_eq!(capture_pad, 2),
+        other => panic!("unexpected action: {:?}", other),
+    }
+
+    let parsed_custom = cli::parse_cli_args(
+        ["uk", "run", "game.rb", "--capture-on", "parry", "--strip", "--capture-pad", "4"]
+            .map(String::from),
+    )
+    .unwrap();
+    match parsed_custom {
+        cli::CliAction::Run { capture_pad, .. } => assert_eq!(capture_pad, 4),
+        other => panic!("unexpected action: {:?}", other),
+    }
+
+    let parsed_eq_zero = cli::parse_cli_args(
+        ["uk", "run", "game.rb", "--capture-on=parry", "--strip", "--capture-pad=0"]
+            .map(String::from),
+    )
+    .unwrap();
+    match parsed_eq_zero {
+        cli::CliAction::Run { capture_pad, .. } => assert_eq!(capture_pad, 0),
+        other => panic!("unexpected action: {:?}", other),
+    }
+
+    assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--capture-pad"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--capture-pad=-1"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--capture-pad=abc"].map(String::from)).is_err());
+}
+
+#[test]
+fn test_capture_on_strip_window_pre_post_and_overlap() {
+    // 1. pad = 0: records only the exact event frame
+    let mut win0 = CaptureOnStripWindow::new(0, 2, 2);
+    for f in 1..=5 {
+        win0.on_frame(f, 2, 2, vec![f as u8; 16], f == 3);
+        assert!(!win0.is_pending_post());
+    }
+    let f0: Vec<u64> = win0.frames.iter().map(|(f, _)| *f).collect();
+    assert_eq!(f0, vec![3]);
+
+    // 2. pad = 2: captures 2 pre-event + event + 2 post-event frames and waits for post frames
+    let mut win2 = CaptureOnStripWindow::new(2, 2, 2);
+    win2.on_frame(1, 2, 2, vec![1; 16], false);
+    win2.on_frame(2, 2, 2, vec![2; 16], false);
+    win2.on_frame(3, 2, 2, vec![3; 16], false);
+    assert!(!win2.is_pending_post());
+
+    // Event fires at frame 4 -> pre-ring [2, 3] + frame 4, post_remaining = 2
+    win2.on_frame(4, 2, 2, vec![4; 16], true);
+    assert!(win2.is_pending_post());
+
+    // Frame 5 (post 1)
+    win2.on_frame(5, 2, 2, vec![5; 16], false);
+    assert!(win2.is_pending_post());
+
+    // Frame 6 (post 2) -> countdown completes
+    win2.on_frame(6, 2, 2, vec![6; 16], false);
+    assert!(!win2.is_pending_post());
+
+    let f2: Vec<u64> = win2.frames.iter().map(|(f, _)| *f).collect();
+    assert_eq!(f2, vec![2, 3, 4, 5, 6]);
+
+    // 3. Overlapping events: second event at frame 5 extends post window to frame 7 without duplicates
+    let mut win_overlap = CaptureOnStripWindow::new(2, 2, 2);
+    for f in 1..=7 {
+        let fired = f == 4 || f == 5;
+        win_overlap.on_frame(f, 2, 2, vec![f as u8; 16], fired);
+        if f >= 4 && f < 7 {
+            assert!(win_overlap.is_pending_post(), "expected pending post at frame {}", f);
+        }
+    }
+    assert!(!win_overlap.is_pending_post());
+    let f_ov: Vec<u64> = win_overlap.frames.iter().map(|(f, _)| *f).collect();
+    assert_eq!(f_ov, vec![2, 3, 4, 5, 6, 7]);
+
+    // 4. Early event at frame 1 (fewer than pad pre-frames) & dimension change reset
+    let mut win_early = CaptureOnStripWindow::new(2, 2, 2);
+    win_early.on_frame(1, 2, 2, vec![1; 16], true);
+    win_early.on_frame(2, 2, 2, vec![2; 16], false);
+    win_early.on_frame(3, 2, 2, vec![3; 16], false);
+    assert!(!win_early.is_pending_post());
+    assert_eq!(
+        win_early.frames.iter().map(|(f, _)| *f).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    // Dimension change clears buffered frames
+    win_early.on_frame(4, 4, 4, vec![4; 64], false);
+    assert!(win_early.frames.is_empty());
+    assert!(!win_early.is_pending_post());
 }
 
 #[test]

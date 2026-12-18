@@ -109,6 +109,7 @@ pub enum CliAction {
         trace_output: Option<PathBuf>,
         trace_vars: Vec<String>,
         capture_on: Vec<String>,
+        capture_pad: u32,
     },
     /// `uk run-with-edit [script.rb]` / `uk run --edit [script.rb]` (ゲームとエディタを同時起動)
     RunWithEdit {
@@ -283,6 +284,7 @@ USAGE:
         --trace <trace.json>            Record per-frame inputs, states, and events to JSON
         --trace-vars <v1,v2,...>        Auto-sample global or scene @ivar variables each frame into trace JSON
         --capture-on <ev1,ev2,...>      Auto-save PNG (or --strip) when trace_event(:name) fires (default: 600F max)
+        --capture-pad <N>               Pre/post frames around each --capture-on --strip event (default: 2)
     uk run-with-edit [script.rb]        Run game and editors simultaneously with live sync
     uk edit [spr|map|all] [script.rb]   Launch built-in Sprite / Tilemap Editor (default: spr)
     uk preview [kind] [script] [opts]   Live hot-reload asset viewer or headless dump (spr [default], sfx, map)
@@ -416,6 +418,7 @@ where
                 trace_output: None,
                 trace_vars: Vec::new(),
                 capture_on: Vec::new(),
+                capture_pad: 2,
             });
         }
 
@@ -1281,6 +1284,7 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
     let mut record_output: Option<OutputTarget> = None;
     let mut replay_opts = ReplayTraceCliOpts::default();
     let mut capture_on: Vec<String> = Vec::new();
+    let mut capture_pad: u32 = 2;
 
     let mut i = 0;
     while i < args.len() {
@@ -1418,6 +1422,21 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
                 let spec = &arg["--capture-on=".len()..];
                 parse_capture_on_spec(spec, &mut capture_on)?;
             }
+            "--capture-pad" => {
+                i += 1;
+                let s = args
+                    .get(i)
+                    .ok_or_else(|| "Missing argument for --capture-pad".to_string())?;
+                capture_pad = s
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid --capture-pad frame count: {}", s))?;
+            }
+            arg if arg.starts_with("--capture-pad=") => {
+                let s = &arg["--capture-pad=".len()..];
+                capture_pad = s
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid --capture-pad frame count: {}", s))?;
+            }
             "--record" => {
                 if let Some(next) = args.get(i + 1)
                     && !should_treat_output_arg_as_omitted(next, false, false)
@@ -1526,6 +1545,7 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
         trace_output: replay_opts.trace_output,
         trace_vars: replay_opts.trace_vars,
         capture_on,
+        capture_pad,
     })
 }
 

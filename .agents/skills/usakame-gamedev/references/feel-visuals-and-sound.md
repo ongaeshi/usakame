@@ -29,7 +29,18 @@ uk run game.rb scene=play --inputs tmp/play.json --strip tmp/strip.png --frames 
 
 # 特定ステージの開幕〜アクションをガチャキーで確認
 uk run game.rb stage=2 -g --strip tmp/stage2_strip.png --frames 1..150 --step 15
+
+# 決定的瞬間（パリィ・捕獲・ステージクリア等）の前後フレームを自動収録
+uk run game.rb --capture-on parry,catch,stage_clear --strip tmp/events_strip.png --capture-pad 3 -g
 ```
+
+### 点滅 UI 撮り逃し・決定的瞬間キャプチャのベストプラクティス
+- **点滅 UI の撮り逃し防止（タイトル `PRESS [Z] TO START` / 警告表示など）**:
+  - `(frame / 30) % 2 == 0` のような 50% デューティ比で完全非表示にすると、単発 `-s -f 30` 撮影時に文字が消えたフレームを撮ってしまう。
+  - **高デューティ比＋明度差**: `(@tick % 40) < 30`（75% 表示、フレーム 0 から表示開始）にするか、完全非表示ではなく色変化（例: `col = (@tick % 40) < 30 ? 7 : 6`）にする。
+  - **撮影側の対策**: 点滅 UI を含む画面は単発 `-s -f 30` だけでなく、`--strip --frames 1..60 --step 10` で 1 周期ぶんまとめて確認する。
+- **決定的瞬間の確実な捕捉（`--capture-on` + `--strip` + `--capture-pad`）**:
+  - 当て推量の `-f` 指定ではなく `trace_event(:parry)` 等の発火に連動して前後フレーム（デフォルト `--capture-pad 2` で計 5 コマ）を自動収録すると、ヒットストップ・フラッシュ・ノックバックの連続変化を 1 枚で検証できる。
 
 ### 目視チェックリスト
 - [ ] **視認性**: 背景（`bg(..., dim: 0.4)` 等）に対して、プレイヤー・敵・弾・アイテムの輪郭が埋もれていないか？
