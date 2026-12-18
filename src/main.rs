@@ -14103,6 +14103,7 @@ pub struct GameRuntime {
     initial_globals: HashMap<String, Rc<RObject>>,
     initial_tail_maps: HashMap<String, Tilemap>,
     headless: bool,
+    no_draw: bool,
     base_dir: Option<std::path::PathBuf>,
     ephemeral_save_unless_env: bool,
 }
@@ -14169,9 +14170,31 @@ impl GameRuntime {
         base_dir: Option<&std::path::Path>,
         ephemeral_save_unless_env: bool,
     ) -> Result<Self, ScriptError> {
+        Self::new_with_named_args_and_no_draw(
+            tail_data,
+            mrb_bytes,
+            headless,
+            script_args,
+            named_args,
+            base_dir,
+            ephemeral_save_unless_env,
+            false,
+        )
+    }
+
+    pub fn new_with_named_args_and_no_draw(
+        tail_data: &str,
+        mrb_bytes: &[u8],
+        headless: bool,
+        script_args: &[String],
+        named_args: &std::collections::BTreeMap<String, String>,
+        base_dir: Option<&std::path::Path>,
+        ephemeral_save_unless_env: bool,
+        no_draw: bool,
+    ) -> Result<Self, ScriptError> {
         let (mut sprites_map, mut banks_map, palettes_map, sprite_names_map) =
             parse_tail_resources_full(tail_data, base_dir);
-        let mut bgs_map = bg::parse_tail_bgs(tail_data, base_dir);
+        let mut bgs_map = bg::parse_tail_bgs_with_options(tail_data, base_dir, no_draw);
         static EMPTY_ALIASES: std::sync::LazyLock<HashMap<char, i32>> = std::sync::LazyLock::new(HashMap::new);
         let (parsed_store, map_aliases_map) = parse_tail_maps_and_objects(tail_data, &EMPTY_ALIASES, &sprite_names_map);
         let tail_objects = parsed_store
@@ -14336,6 +14359,7 @@ impl GameRuntime {
             initial_globals,
             initial_tail_maps,
             headless,
+            no_draw,
             base_dir: base_dir.map(|p| p.to_path_buf()),
             ephemeral_save_unless_env,
         })
@@ -14355,7 +14379,7 @@ impl GameRuntime {
 
     /// ランタイムを初期状態から再生成してリスタートする（トップレベルを再実行し、グローバル変数も初期化）
     pub fn restart(&mut self, tail_data: &str, mrb_bytes: &[u8]) -> Result<(), ScriptError> {
-        let new_rt = Self::new_with_named_args(
+        let new_rt = Self::new_with_named_args_and_no_draw(
             tail_data,
             mrb_bytes,
             self.headless,
@@ -14363,6 +14387,7 @@ impl GameRuntime {
             &self.named_args,
             self.base_dir.as_deref(),
             self.ephemeral_save_unless_env,
+            self.no_draw,
         )?;
         if *self.config.borrow() != AppConfig::default() {
             let cfg = self.config.borrow().clone();
@@ -14380,7 +14405,11 @@ impl GameRuntime {
     pub fn hot_reload(&mut self, new_tail_data: &str, new_mrb_bytes: &[u8]) -> Result<(), ScriptError> {
         let (mut new_sprites_map, mut new_banks_map, new_palettes_map, new_names_map) =
             parse_tail_resources_full(new_tail_data, self.base_dir.as_deref());
-        let mut new_bgs_map = bg::parse_tail_bgs(new_tail_data, self.base_dir.as_deref());
+        let mut new_bgs_map = bg::parse_tail_bgs_with_options(
+            new_tail_data,
+            self.base_dir.as_deref(),
+            self.no_draw,
+        );
         static EMPTY_ALIASES: std::sync::LazyLock<HashMap<char, i32>> = std::sync::LazyLock::new(HashMap::new);
         let (new_parsed_store, new_aliases_map) =
             parse_tail_maps_and_objects(new_tail_data, &EMPTY_ALIASES, &new_names_map);
@@ -17070,7 +17099,7 @@ pub fn verify_ruby_script_file_headless_with_report(
         engine_srand(s);
     }
     let (source, tail_data, mrb_bytes) = cli::compile_ruby_script_file(path)?;
-    let mut runtime = GameRuntime::new_with_named_args(
+    let mut runtime = GameRuntime::new_with_named_args_and_no_draw(
         &tail_data,
         &mrb_bytes,
         true,
@@ -17078,6 +17107,7 @@ pub fn verify_ruby_script_file_headless_with_report(
         named_args,
         path.parent(),
         false,
+        replay_opts.no_draw,
     )
     .map_err(|e| e.full_message)?;
     verify_sound_definitions_and_calls(&source, &tail_data, &runtime)?;
@@ -17109,7 +17139,7 @@ pub fn verify_ruby_script_file_headless_multi_seed(
             let run_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                 || -> Result<(u64, HeadlessCheckReport), String> {
                     engine_srand(seed);
-                    let mut runtime = GameRuntime::new_with_named_args(
+                    let mut runtime = GameRuntime::new_with_named_args_and_no_draw(
                         &tail_data,
                         &mrb_bytes,
                         true,
@@ -17117,6 +17147,7 @@ pub fn verify_ruby_script_file_headless_multi_seed(
                         named_args,
                         path.parent(),
                         false,
+                        replay_opts.no_draw,
                     )
                     .map_err(|e| format!("[seed={}] {}", seed, e.full_message))?;
 

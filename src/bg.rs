@@ -1,5 +1,9 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::hash::{Hash, Hasher};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::SystemTime;
 
 use macroquad::prelude::*;
 
@@ -15,12 +19,97 @@ const BG_CITY_JPG: &[u8] = include_bytes!("../assets/bg/city.jpg");
 pub struct BgImage {
     pub width: u16,
     pub height: u16,
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<Vec<u8>>,
     pub texture: Option<Texture2D>,
+}
+
+#[derive(Clone)]
+struct DecodedBg {
+    width: u16,
+    height: u16,
+    rgba: Arc<Vec<u8>>,
+}
+
+impl DecodedBg {
+    fn to_bg_image(&self) -> BgImage {
+        BgImage::from_shared_rgba(self.width, self.height, Arc::clone(&self.rgba))
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct BytesCacheKey {
+    len: usize,
+    hash1: u64,
+    hash2: u64,
+    fmt_tag: u8,
+}
+
+struct FileCacheEntry {
+    len: u64,
+    modified: Option<SystemTime>,
+    decoded: DecodedBg,
+}
+
+#[derive(Default)]
+struct BgDecodeCache {
+    by_file: HashMap<PathBuf, FileCacheEntry>,
+    by_bytes: HashMap<BytesCacheKey, DecodedBg>,
+    decode_count: usize,
+}
+
+static BG_DECODE_CACHE: LazyLock<Mutex<BgDecodeCache>> =
+    LazyLock::new(|| Mutex::new(BgDecodeCache::default()));
+
+fn image_format_tag(fmt: Option<ImageFormat>) -> u8 {
+    match fmt {
+        None => 0,
+        Some(ImageFormat::Png) => 1,
+        Some(ImageFormat::Jpeg) => 2,
+        Some(ImageFormat::Bmp) => 3,
+        Some(ImageFormat::Tga) => 4,
+        Some(ImageFormat::Gif) => 5,
+        _ => 6,
+    }
+}
+
+fn compute_bytes_cache_key(bytes: &[u8], fmt: Option<ImageFormat>) -> BytesCacheKey {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let hash1 = hasher.finish();
+
+    let mut fnv: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        fnv ^= b as u64;
+        fnv = fnv.wrapping_mul(0x100000001b3);
+    }
+
+    BytesCacheKey {
+        len: bytes.len(),
+        hash1,
+        hash2: fnv,
+        fmt_tag: image_format_tag(fmt),
+    }
+}
+
+#[cfg(test)]
+pub fn bg_decode_count_for_test() -> usize {
+    BG_DECODE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .decode_count
 }
 
 impl BgImage {
     pub fn from_rgba(width: u16, height: u16, rgba: Vec<u8>) -> Self {
+        Self {
+            width,
+            height,
+            rgba: Arc::new(rgba),
+            texture: None,
+        }
+    }
+
+    pub fn from_shared_rgba(width: u16, height: u16, rgba: Arc<Vec<u8>>) -> Self {
         Self {
             width,
             height,
@@ -33,6 +122,24 @@ impl BgImage {
         let img = Image::from_file_with_format(bytes, fmt)
             .map_err(|e| format!("Failed to decode BG image: {:?}", e))?;
         Ok(Self::from_rgba(img.width, img.height, img.bytes))
+    }
+
+    pub fn from_encoded_bytes_cached(bytes: &[u8], fmt: Option<ImageFormat>) -> Result<Self, String> {
+        let key = compute_bytes_cache_key(bytes, fmt);
+        let mut cache = BG_DECODE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.by_bytes.get(&key) {
+            return Ok(entry.to_bg_image());
+        }
+        let img = Image::from_file_with_format(bytes, fmt)
+            .map_err(|e| format!("Failed to decode BG image: {:?}", e))?;
+        let decoded = DecodedBg {
+            width: img.width,
+            height: img.height,
+            rgba: Arc::new(img.bytes),
+        };
+        cache.decode_count += 1;
+        cache.by_bytes.insert(key, decoded.clone());
+        Ok(decoded.to_bg_image())
     }
 
     pub fn build_texture(&mut self) {
@@ -61,9 +168,137 @@ pub fn detect_image_format_from_path(path: &str) -> Option<ImageFormat> {
     }
 }
 
+fn validate_png_header(bytes: &[u8]) -> Result<(u16, u16), String> {
+    const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if bytes.len() < 24 || bytes[0..8] != PNG_MAGIC || &bytes[12..16] != b"IHDR" {
+        return Err("Invalid PNG header".to_string());
+    }
+    let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    if w == 0 || h == 0 {
+        return Err("PNG has zero dimensions".to_string());
+    }
+    Ok((w.min(u16::MAX as u32) as u16, h.min(u16::MAX as u32) as u16))
+}
+
+fn validate_jpeg_header(bytes: &[u8]) -> Result<(u16, u16), String> {
+    if bytes.len() < 3 || bytes[0] != 0xFF || bytes[1] != 0xD8 || bytes[2] != 0xFF {
+        return Err("Invalid JPEG header".to_string());
+    }
+    Ok((0, 0))
+}
+
+fn validate_gif_header(bytes: &[u8]) -> Result<(u16, u16), String> {
+    if bytes.len() < 10 || (&bytes[0..6] != b"GIF87a" && &bytes[0..6] != b"GIF89a") {
+        return Err("Invalid GIF header".to_string());
+    }
+    let w = u16::from_le_bytes([bytes[6], bytes[7]]);
+    let h = u16::from_le_bytes([bytes[8], bytes[9]]);
+    if w == 0 || h == 0 {
+        return Err("GIF has zero dimensions".to_string());
+    }
+    Ok((w, h))
+}
+
+fn validate_bmp_header(bytes: &[u8]) -> Result<(u16, u16), String> {
+    if bytes.len() < 26 || &bytes[0..2] != b"BM" {
+        return Err("Invalid BMP header".to_string());
+    }
+    Ok((0, 0))
+}
+
+fn validate_tga_header(bytes: &[u8]) -> Result<(u16, u16), String> {
+    if bytes.len() < 18 {
+        return Err("Invalid TGA header".to_string());
+    }
+    let image_type = bytes[2];
+    if !matches!(image_type, 1 | 2 | 3 | 9 | 10 | 11) {
+        return Err("Unsupported TGA image type".to_string());
+    }
+    let w = u16::from_le_bytes([bytes[12], bytes[13]]);
+    let h = u16::from_le_bytes([bytes[14], bytes[15]]);
+    if w == 0 || h == 0 {
+        return Err("TGA has zero dimensions".to_string());
+    }
+    Ok((w, h))
+}
+
+pub fn validate_image_header(bytes: &[u8], fmt: Option<ImageFormat>) -> Result<(u16, u16), String> {
+    match fmt {
+        Some(ImageFormat::Png) => validate_png_header(bytes),
+        Some(ImageFormat::Jpeg) => validate_jpeg_header(bytes),
+        Some(ImageFormat::Gif) => validate_gif_header(bytes),
+        Some(ImageFormat::Bmp) => validate_bmp_header(bytes),
+        Some(ImageFormat::Tga) => validate_tga_header(bytes),
+        Some(_) | None => validate_png_header(bytes)
+            .or_else(|_| validate_jpeg_header(bytes))
+            .or_else(|_| validate_gif_header(bytes))
+            .or_else(|_| validate_bmp_header(bytes))
+            .map_err(|_| "Unrecognized image header".to_string()),
+    }
+}
+
+fn validate_image_file_header(path: &Path, fmt: Option<ImageFormat>) -> Result<(u16, u16), String> {
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("Failed to open file: {}", e))?;
+    let mut buf = [0u8; 64];
+    let n = file
+        .read(&mut buf)
+        .map_err(|e| format!("Failed to read header: {}", e))?;
+    validate_image_header(&buf[..n], fmt)
+}
+
+fn load_bg_file_cached(path: &Path, fmt: Option<ImageFormat>) -> Result<BgImage, String> {
+    let canon_path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let meta = std::fs::metadata(path).ok();
+    let file_len = meta.as_ref().map(|m| m.len());
+    let file_modified = meta.as_ref().and_then(|m| m.modified().ok());
+
+    if let Some(len) = file_len {
+        let cache = BG_DECODE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.by_file.get(&canon_path)
+            && entry.len == len
+            && entry.modified == file_modified
+        {
+            return Ok(entry.decoded.to_bg_image());
+        }
+    }
+
+    let bytes = std::fs::read(path).map_err(|e| format!("Failed to read file: {}", e))?;
+    let img = BgImage::from_encoded_bytes_cached(&bytes, fmt)?;
+
+    if let Some(len) = file_len {
+        let mut cache = BG_DECODE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.by_file.insert(
+            canon_path,
+            FileCacheEntry {
+                len,
+                modified: file_modified,
+                decoded: DecodedBg {
+                    width: img.width,
+                    height: img.height,
+                    rgba: Arc::clone(&img.rgba),
+                },
+            },
+        );
+    }
+
+    Ok(img)
+}
+
 /// `@BG <name_or_id> <path_or_base64>` ブロックをパースして `HashMap<String, BgImage>` を返す。
 /// キーは先頭の `:` を除いた正規化文字列（例: `"sky"`, `"300"`）。
 pub fn parse_tail_bgs(tail_data: &str, base_dir: Option<&Path>) -> HashMap<String, BgImage> {
+    parse_tail_bgs_with_options(tail_data, base_dir, false)
+}
+
+/// `skip_decode` が `true` の場合（`--no-draw` 時）、外部 `@BG` 画像や Base64 画像の
+/// ピクセルデコードをスキップし、ファイルの存在・ヘッダ形式の簡易検証のみを行う。
+pub fn parse_tail_bgs_with_options(
+    tail_data: &str,
+    base_dir: Option<&Path>,
+    skip_decode: bool,
+) -> HashMap<String, BgImage> {
     let mut bgs = HashMap::new();
     let mut current_key: Option<String> = None;
     let mut current_lines: Vec<String> = Vec::new();
@@ -85,41 +320,58 @@ pub fn parse_tail_bgs(tail_data: &str, base_dir: Option<&Path>) -> HashMap<Strin
         let path_candidate = if let Some(dir) = base_dir {
             dir.join(trimmed)
         } else {
-            std::path::PathBuf::from(trimmed)
+            PathBuf::from(trimmed)
         };
 
         if path_candidate.is_file() {
             let fmt = detect_image_format_from_path(trimmed);
-            match std::fs::read(&path_candidate) {
-                Ok(bytes) => match BgImage::from_encoded_bytes(&bytes, fmt) {
-                    Ok(bg) => {
-                        out.insert(key, bg);
+            if skip_decode {
+                match validate_image_file_header(&path_candidate, fmt) {
+                    Ok((w, h)) => {
+                        out.insert(key, BgImage::from_rgba(w, h, Vec::new()));
                     }
                     Err(e) => {
                         eprintln!(
-                            "Warning: Failed to decode @BG {} ({}): {}",
+                            "Warning: Invalid @BG {} ({}): {}",
                             key,
                             path_candidate.display(),
                             e
                         );
                     }
-                },
-                Err(e) => {
-                    eprintln!(
-                        "Warning: Failed to read @BG {} ({}): {}",
-                        key,
-                        path_candidate.display(),
-                        e
-                    );
+                }
+            } else {
+                match load_bg_file_cached(&path_candidate, fmt) {
+                    Ok(bg) => {
+                        out.insert(key, bg);
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "Warning: Failed to load @BG {} ({}): {}",
+                            key,
+                            path_candidate.display(),
+                            e
+                        );
+                    }
                 }
             }
         } else if let Ok(bytes) = decode_base64(trimmed) {
-            match BgImage::from_encoded_bytes(&bytes, None) {
-                Ok(bg) => {
-                    out.insert(key, bg);
+            if skip_decode {
+                match validate_image_header(&bytes, None) {
+                    Ok((w, h)) => {
+                        out.insert(key, BgImage::from_rgba(w, h, Vec::new()));
+                    }
+                    Err(e) => {
+                        eprintln!("Warning: Invalid Base64 @BG {}: {}", key, e);
+                    }
                 }
-                Err(e) => {
-                    eprintln!("Warning: Failed to decode Base64 @BG {}: {}", key, e);
+            } else {
+                match BgImage::from_encoded_bytes_cached(&bytes, None) {
+                    Ok(bg) => {
+                        out.insert(key, bg);
+                    }
+                    Err(e) => {
+                        eprintln!("Warning: Failed to decode Base64 @BG {}: {}", key, e);
+                    }
                 }
             }
         }
@@ -173,11 +425,15 @@ pub fn generate_preset_bg(name: &str) -> Option<BgImage> {
         "training" | "checker" => Some(gen_preset_training()),
         "space" => Some(gen_preset_space()),
         "cyber" => Some(gen_preset_cyber()),
-        "sky" => BgImage::from_encoded_bytes(BG_SKY_JPG, Some(ImageFormat::Jpeg)).ok(),
-        "mountain" => BgImage::from_encoded_bytes(BG_MOUNTAIN_JPG, Some(ImageFormat::Jpeg)).ok(),
-        "forest" => BgImage::from_encoded_bytes(BG_FOREST_JPG, Some(ImageFormat::Jpeg)).ok(),
-        "cave" => BgImage::from_encoded_bytes(BG_CAVE_JPG, Some(ImageFormat::Jpeg)).ok(),
-        "city" => BgImage::from_encoded_bytes(BG_CITY_JPG, Some(ImageFormat::Jpeg)).ok(),
+        "sky" => BgImage::from_encoded_bytes_cached(BG_SKY_JPG, Some(ImageFormat::Jpeg)).ok(),
+        "mountain" => {
+            BgImage::from_encoded_bytes_cached(BG_MOUNTAIN_JPG, Some(ImageFormat::Jpeg)).ok()
+        }
+        "forest" => {
+            BgImage::from_encoded_bytes_cached(BG_FOREST_JPG, Some(ImageFormat::Jpeg)).ok()
+        }
+        "cave" => BgImage::from_encoded_bytes_cached(BG_CAVE_JPG, Some(ImageFormat::Jpeg)).ok(),
+        "city" => BgImage::from_encoded_bytes_cached(BG_CITY_JPG, Some(ImageFormat::Jpeg)).ok(),
         _ => None,
     }
 }
