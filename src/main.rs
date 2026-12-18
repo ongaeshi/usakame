@@ -15386,6 +15386,88 @@ pub fn save_filmstrip_png(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// Ring-buffer + post-event countdown collector for `--capture-on ... --strip`.
+/// Records `pad_frames` pre-event frames, the event frame itself, and `pad_frames`
+/// post-event frames without duplicating frame numbers when events overlap.
+pub struct CaptureOnStripWindow {
+    pub pad_frames: usize,
+    pub dims: (usize, usize),
+    pub pre_ring: std::collections::VecDeque<(u64, Vec<u8>)>,
+    pub frames: Vec<(u64, Vec<u8>)>,
+    pub post_remaining: usize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CaptureOnStripWindow {
+    pub fn new(pad_frames: u32, width: usize, height: usize) -> Self {
+        let pad = pad_frames as usize;
+        Self {
+            pad_frames: pad,
+            dims: (width, height),
+            pre_ring: std::collections::VecDeque::with_capacity(pad.clamp(1, 256)),
+            frames: Vec::new(),
+            post_remaining: 0,
+        }
+    }
+
+    pub fn is_pending_post(&self) -> bool {
+        self.post_remaining > 0
+    }
+
+    fn reset_if_dims_changed(&mut self, width: usize, height: usize) {
+        if self.dims != (width, height) {
+            self.dims = (width, height);
+            self.pre_ring.clear();
+            self.frames.clear();
+            self.post_remaining = 0;
+        }
+    }
+
+    fn push_recorded_frame(&mut self, frame_num: u64, rgba: Vec<u8>) {
+        if self.frames.iter().any(|(f, _)| *f == frame_num) {
+            return;
+        }
+        self.frames.push((frame_num, rgba));
+    }
+
+    fn push_pre_ring(&mut self, frame_num: u64, rgba: Vec<u8>) {
+        if self.pad_frames == 0 {
+            return;
+        }
+        if self.pre_ring.len() >= self.pad_frames {
+            self.pre_ring.pop_front();
+        }
+        self.pre_ring.push_back((frame_num, rgba));
+    }
+
+    pub fn on_frame(
+        &mut self,
+        frame_num: u64,
+        width: usize,
+        height: usize,
+        rgba: Vec<u8>,
+        event_fired: bool,
+    ) {
+        self.reset_if_dims_changed(width, height);
+        if event_fired {
+            while let Some((pf, prgba)) = self.pre_ring.pop_front() {
+                self.push_recorded_frame(pf, prgba);
+            }
+            self.push_recorded_frame(frame_num, rgba);
+            self.post_remaining = self.post_remaining.max(self.pad_frames);
+        } else if self.post_remaining > 0 {
+            self.post_remaining -= 1;
+            if self.pad_frames > 0 {
+                self.push_pre_ring(frame_num, rgba.clone());
+            }
+            self.push_recorded_frame(frame_num, rgba);
+        } else {
+            self.push_pre_ring(frame_num, rgba);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub const DEFAULT_GIF_MAX_FRAMES: usize = 300; // 30fps * 10秒 = 300フレーム (60fps換算で600フレーム分)
 #[cfg(not(target_arch = "wasm32"))]
 pub const GIF_CAPTURE_INTERVAL: u64 = 2; // 60fpsの2フレームに1回 (30fps) キャプチャ
@@ -15853,6 +15935,7 @@ async fn run_native_with_hot_reload(
     trace_output: Option<PathBuf>,
     trace_vars: Vec<String>,
     capture_on: Vec<String>,
+    capture_pad: u32,
 ) {
     let input_script: Option<InputScript> = match inputs_path.as_ref() {
         Some(p) => match load_input_script_file(p) {
@@ -15949,6 +16032,8 @@ async fn run_native_with_hot_reload(
     let mut gif_recorder = GifRecorder::new(cur_virt_w as usize, cur_virt_h as usize, max_gif_frames);
     let mut strip_frames: Vec<(u64, Vec<u8>)> = Vec::new();
     let mut strip_dims: (usize, usize) = (cur_virt_w as usize, cur_virt_h as usize);
+    let mut capture_strip_window =
+        CaptureOnStripWindow::new(capture_pad, cur_virt_w as usize, cur_virt_h as usize);
     let strip_step_u64 = (strip_step.max(1)) as u64;
     let mut fuzzer = InputFuzzer::new(0xdeadbeef);
     let start_frame_u64 = (start_frame.max(1)) as u64;
@@ -16350,20 +16435,29 @@ async fn run_native_with_hot_reload(
                     .window_scale
                     .round()
                     .max(1.0) as usize;
-                if !frame_matched_events.is_empty() {
+                let event_fired_this_frame = !frame_matched_events.is_empty();
+                if is_auto_strip
+                    && (capture_pad > 0
+                        || event_fired_this_frame
+                        || capture_strip_window.is_pending_post())
+                {
+                    let (w, h, upright) = capture_render_target_upright(&render_target);
+                    capture_strip_window.on_frame(
+                        frame_count,
+                        w,
+                        h,
+                        upright,
+                        event_fired_this_frame,
+                    );
+                }
+                if event_fired_this_frame {
                     if is_auto_strip {
-                        let (w, h, upright) = capture_render_target_upright(&render_target);
-                        if strip_dims != (w, h) {
-                            strip_frames.clear();
-                            strip_dims = (w, h);
-                        }
-                        strip_frames.push((frame_count, upright));
                         for ev_name in &frame_matched_events {
                             captured_events.insert(ev_name.clone());
                         }
                         println!(
-                            "[capture-on] Captured event(s) {:?} at frame {} for strip",
-                            frame_matched_events, frame_count
+                            "[capture-on] Captured event(s) {:?} at frame {} for strip (pad +/-{}F)",
+                            frame_matched_events, frame_count, capture_pad
                         );
                     } else {
                         for ev_name in &frame_matched_events {
@@ -16395,8 +16489,9 @@ async fn run_native_with_hot_reload(
                 }
 
                 let all_events_captured = captured_events.len() >= capture_on.len();
+                let waiting_post_pad = is_auto_strip && capture_strip_window.is_pending_post();
                 let reached_max_frames = frame_count >= end_frame_u64;
-                if all_events_captured || reached_max_frames {
+                if (all_events_captured && !waiting_post_pad) || reached_max_frames {
                     if let Some(ref mut rec) = input_recorder {
                         match rec.flush_to_file() {
                             Ok(path) => {
@@ -16424,34 +16519,36 @@ async fn run_native_with_hot_reload(
                         println!("[trace] Saved to {}", tp.display());
                     }
                     if is_auto_strip {
-                        if strip_frames.is_empty() {
+                        if capture_strip_window.frames.is_empty() {
                             println!(
                                 "[capture-on] No target events fired within {} frames; skipping strip output.",
                                 frame_count
                             );
                             std::process::exit(0);
                         }
-                        let strip_scale = if strip_dims.0 < 128 && strip_dims.1 < 128 {
+                        let strip_scale = if capture_strip_window.dims.0 < 128
+                            && capture_strip_window.dims.1 < 128
+                        {
                             2
                         } else {
                             1
                         };
-                        let captured_count = strip_frames.len();
+                        let captured_count = capture_strip_window.frames.len();
                         let explicit_path = screenshot_output
                             .as_ref()
                             .and_then(|t| t.as_explicit_path());
                         match save_filmstrip_png(
-                            &strip_frames,
-                            strip_dims.0,
-                            strip_dims.1,
+                            &capture_strip_window.frames,
+                            capture_strip_window.dims.0,
+                            capture_strip_window.dims.1,
                             strip_scale,
                             &script_path,
                             explicit_path,
                         ) {
                             Ok((path, out_w, out_h)) => {
                                 println!(
-                                    "[strip] Auto saved to {} ({}x{}, {} event frame(s)) at frame {}",
-                                    path, out_w, out_h, captured_count, frame_count
+                                    "[strip] Auto saved to {} ({}x{}, {} frame(s), pad +/-{}F) at frame {}",
+                                    path, out_w, out_h, captured_count, capture_pad, frame_count
                                 );
                                 std::process::exit(0);
                             }
@@ -17911,6 +18008,7 @@ fn main() {
                     None,
                     Vec::new(),
                     Vec::new(),
+                    2,
                 ),
             );
         }
@@ -17931,6 +18029,7 @@ fn main() {
             trace_output,
             trace_vars,
             capture_on,
+            capture_pad,
         } => {
             let compile_res = cli::compile_ruby_script_file(&script_path);
             let initial_error = match &compile_res {
@@ -17974,6 +18073,7 @@ fn main() {
                     trace_output,
                     trace_vars,
                     capture_on,
+                    capture_pad,
                 ),
             );
         }
