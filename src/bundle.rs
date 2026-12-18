@@ -425,16 +425,35 @@ pub fn load_merged_tail_data(script_path: &Path, embedded_tail: &str) -> (String
     (merged, res_paths)
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct PackOptions {
+    pub resize_bg: bool,
+    pub max_bg_size: Option<(u32, u32)>,
+}
+
 /// 対象スクリプトとその外部リソース（`.spr`, `.map`, `.sfx`, `.res`）を結合し、
 /// 完全に自立した単一の Ruby スクリプト文字列を生成する。
 pub fn pack_script_to_standalone_source(script_path: &Path) -> Result<String, String> {
+    pack_script_to_standalone_source_with_bg_hook(script_path, None)
+}
+
+/// `@BG` 外部画像バイト列の変換フック（リサイズ等）付きで単一 Ruby スクリプト文字列を生成する。
+pub fn pack_script_to_standalone_source_with_bg_hook(
+    script_path: &Path,
+    bg_transform: Option<&dyn Fn(&str, &Path, &[u8]) -> Result<Vec<u8>, String>>,
+) -> Result<String, String> {
     let full_source = std::fs::read_to_string(script_path)
         .map_err(|e| format!("Failed to read script `{}`: {}", script_path.display(), e))?;
 
     let (ruby_code, embedded_tail) = split_ruby_source_and_tail(&full_source);
     let (merged_tail, _) = load_merged_tail_data(script_path, embedded_tail);
     let parent_dir = script_path.parent().unwrap_or_else(|| Path::new(""));
-    let final_tail = inline_bank_file_paths_in_tail(&merged_tail, parent_dir);
+    let final_tail = if let Some(transform) = bg_transform {
+        let per_file = |path: &Path, bytes: &[u8]| transform(&full_source, path, bytes);
+        inline_bank_file_paths_in_tail_with_bg_hook(&merged_tail, parent_dir, Some(&per_file))
+    } else {
+        inline_bank_file_paths_in_tail_with_bg_hook(&merged_tail, parent_dir, None)
+    };
 
     let trimmed_code = ruby_code.trim_end();
     if final_tail.trim().is_empty() {
@@ -444,8 +463,37 @@ pub fn pack_script_to_standalone_source(script_path: &Path) -> Result<String, St
     }
 }
 
+fn prepare_bg_bytes_for_inline(
+    path: &Path,
+    bg_transform: Option<&dyn Fn(&Path, &[u8]) -> Result<Vec<u8>, String>>,
+) -> std::io::Result<Vec<u8>> {
+    let bytes = std::fs::read(path)?;
+    if let Some(transform) = bg_transform {
+        match transform(path, &bytes) {
+            Ok(resized) => return Ok(resized),
+            Err(e) => {
+                eprintln!(
+                    "Warning: Failed to resize @BG `{}` ({}); embedding original bytes.",
+                    path.display(),
+                    e
+                );
+            }
+        }
+    }
+    Ok(bytes)
+}
+
 /// `@BANK <id> path/to/image.png` / `@BG <name> path/to/image.png` / `@PNG <id> path/to/image.png` のような外部ファイル参照を Base64 にインライン化する
 pub fn inline_bank_file_paths_in_tail(tail_data: &str, base_dir: &Path) -> String {
+    inline_bank_file_paths_in_tail_with_bg_hook(tail_data, base_dir, None)
+}
+
+/// `@BG` 外部画像の変換フック付きで外部ファイル参照を Base64 にインライン化する。
+pub fn inline_bank_file_paths_in_tail_with_bg_hook(
+    tail_data: &str,
+    base_dir: &Path,
+    bg_transform: Option<&dyn Fn(&Path, &[u8]) -> Result<Vec<u8>, String>>,
+) -> String {
     let mut out_lines = Vec::new();
     let mut in_bank_block = false;
     let mut current_bank_id = None;
@@ -469,7 +517,7 @@ pub fn inline_bank_file_paths_in_tail(tail_data: &str, base_dir: &Path) -> Strin
                 if !inline_content.is_empty() {
                     let path_candidate = base_dir.join(&inline_content);
                     if path_candidate.is_file() {
-                        if let Ok(bytes) = std::fs::read(&path_candidate) {
+                        if let Ok(bytes) = prepare_bg_bytes_for_inline(&path_candidate, bg_transform) {
                             let b64 = encode_base64(&bytes);
                             out_lines.push(format!("@BG {}", bg_name));
                             out_lines.push(b64);
@@ -585,7 +633,7 @@ pub fn inline_bank_file_paths_in_tail(tail_data: &str, base_dir: &Path) -> Strin
             } else if current_bg_name.is_some() {
                 let path_candidate = base_dir.join(trimmed);
                 if path_candidate.is_file() {
-                    if let Ok(bytes) = std::fs::read(&path_candidate) {
+                    if let Ok(bytes) = prepare_bg_bytes_for_inline(&path_candidate, bg_transform) {
                         let b64 = encode_base64(&bytes);
                         out_lines.push(b64);
                         in_bg_block = false;

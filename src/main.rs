@@ -5431,6 +5431,69 @@ fn collect_unused_resource_warnings(
     warnings
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn collect_oversized_bg_warnings(runtime: &GameRuntime) -> Vec<String> {
+    const MAX_BG_ENCODED_BYTES: usize = 256 * 1024;
+    let cfg = runtime.config.borrow();
+    let vw = cfg.screen_width.max(1);
+    let vh = cfg.screen_height.max(1);
+    let virtual_area = (vw as u64) * (vh as u64);
+
+    let bgs = runtime.bgs.borrow();
+    let mut entries: Vec<(&String, &bg::BgImage)> = bgs.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+
+    let mut warnings = Vec::new();
+    for (name, img) in entries {
+        if img.is_preset {
+            continue;
+        }
+        let w = img.width as u32;
+        let h = img.height as u32;
+        let area = (w as u64) * (h as u64);
+        let over_dims = w > vw.saturating_mul(2) || h > vh.saturating_mul(2);
+        let over_area = area > virtual_area.saturating_mul(4);
+        let over_bytes = img.encoded_bytes > MAX_BG_ENCODED_BYTES;
+
+        if over_dims || over_area || over_bytes {
+            let mut reasons = Vec::new();
+            if over_dims {
+                reasons.push(format!("dimensions {}x{} exceed 2x virtual {}x{}", w, h, vw, vh));
+            } else if over_area {
+                reasons.push(format!("pixel area {}x{} exceeds 4x virtual {}x{}", w, h, vw, vh));
+            }
+            if over_bytes {
+                reasons.push(format!(
+                    "encoded size {:.1} KB exceeds 256 KB",
+                    img.encoded_bytes as f64 / 1024.0
+                ));
+            }
+            let dim_label = if w > 0 && h > 0 {
+                format!("{}x{}", w, h)
+            } else {
+                "unknown dimensions".to_string()
+            };
+            let size_label = if img.encoded_bytes > 0 {
+                format!(", {:.1} KB", img.encoded_bytes as f64 / 1024.0)
+            } else {
+                String::new()
+            };
+            warnings.push(format!(
+                "[WARNING] Oversized @BG :{} ({}{}) for virtual screen {}x{}: {} — consider resizing to fit {}x{} (or run `uk pack --resize-bg`)",
+                name,
+                dim_label,
+                size_label,
+                vw,
+                vh,
+                reasons.join("; "),
+                vw,
+                vh
+            ));
+        }
+    }
+    warnings
+}
+
 /// 引数（Integer, Float, Symbol, String）から対応するスロットID（0フレーム目）を取得する
 fn resolve_sprite_arg(
     arg: &RObject,
@@ -16941,6 +17004,7 @@ fn run_headless_check_loop_with_replay(
         runtime,
         replay_opts.no_draw,
     ));
+    warnings.extend(collect_oversized_bg_warnings(runtime));
     let stats = if stats_enabled {
         Some(runtime.stats_collector.borrow().clone())
     } else {
@@ -17701,8 +17765,14 @@ fn main() {
         cli::CliAction::Pack {
             script_path,
             output_path,
+            resize_bg,
+            max_bg_size,
         } => {
-            if let Err(err) = cli::cmd_pack(&script_path, output_path.as_deref()) {
+            let opts = bundle::PackOptions {
+                resize_bg,
+                max_bg_size,
+            };
+            if let Err(err) = cli::cmd_pack_with_options(&script_path, output_path.as_deref(), &opts) {
                 eprintln!("Error: {}", err);
                 std::process::exit(1);
             }

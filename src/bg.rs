@@ -21,6 +21,8 @@ pub struct BgImage {
     pub height: u16,
     pub rgba: Arc<Vec<u8>>,
     pub texture: Option<Texture2D>,
+    pub encoded_bytes: usize,
+    pub is_preset: bool,
 }
 
 #[derive(Clone)]
@@ -28,11 +30,13 @@ struct DecodedBg {
     width: u16,
     height: u16,
     rgba: Arc<Vec<u8>>,
+    encoded_bytes: usize,
 }
 
 impl DecodedBg {
     fn to_bg_image(&self) -> BgImage {
         BgImage::from_shared_rgba(self.width, self.height, Arc::clone(&self.rgba))
+            .with_encoded_bytes(self.encoded_bytes)
     }
 }
 
@@ -106,6 +110,8 @@ impl BgImage {
             height,
             rgba: Arc::new(rgba),
             texture: None,
+            encoded_bytes: 0,
+            is_preset: false,
         }
     }
 
@@ -115,13 +121,25 @@ impl BgImage {
             height,
             rgba,
             texture: None,
+            encoded_bytes: 0,
+            is_preset: false,
         }
+    }
+
+    pub fn with_encoded_bytes(mut self, encoded_bytes: usize) -> Self {
+        self.encoded_bytes = encoded_bytes;
+        self
+    }
+
+    pub fn with_preset(mut self, is_preset: bool) -> Self {
+        self.is_preset = is_preset;
+        self
     }
 
     pub fn from_encoded_bytes(bytes: &[u8], fmt: Option<ImageFormat>) -> Result<Self, String> {
         let img = Image::from_file_with_format(bytes, fmt)
             .map_err(|e| format!("Failed to decode BG image: {:?}", e))?;
-        Ok(Self::from_rgba(img.width, img.height, img.bytes))
+        Ok(Self::from_rgba(img.width, img.height, img.bytes).with_encoded_bytes(bytes.len()))
     }
 
     pub fn from_encoded_bytes_cached(bytes: &[u8], fmt: Option<ImageFormat>) -> Result<Self, String> {
@@ -136,6 +154,7 @@ impl BgImage {
             width: img.width,
             height: img.height,
             rgba: Arc::new(img.bytes),
+            encoded_bytes: bytes.len(),
         };
         cache.decode_count += 1;
         cache.by_bytes.insert(key, decoded.clone());
@@ -168,6 +187,67 @@ pub fn detect_image_format_from_path(path: &str) -> Option<ImageFormat> {
     }
 }
 
+/// `@BG` 画像をアスペクト比を維持したまま `(max_w, max_h)` 以内にリサイズして再エンコードする。
+/// 既に収まっている場合は元のバイト列をそのまま返す。
+pub fn resize_bg_bytes_to_fit(
+    bytes: &[u8],
+    fmt: Option<ImageFormat>,
+    max_w: u32,
+    max_h: u32,
+) -> Result<Vec<u8>, String> {
+    let max_w = max_w.max(1);
+    let max_h = max_h.max(1);
+    let img = Image::from_file_with_format(bytes, fmt)
+        .map_err(|e| format!("Failed to decode @BG image for resize: {:?}", e))?;
+    if img.width == 0 || img.height == 0 {
+        return Err("BG image has zero dimensions".to_string());
+    }
+    if (img.width as u32) <= max_w && (img.height as u32) <= max_h {
+        return Ok(bytes.to_vec());
+    }
+
+    let scale = (max_w as f64 / img.width as f64).min(max_h as f64 / img.height as f64);
+    let new_w = ((img.width as f64 * scale).round() as u32).max(1);
+    let new_h = ((img.height as f64 * scale).round() as u32).max(1);
+
+    let src_rgba = image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes)
+        .ok_or_else(|| "Failed to construct RGBA buffer for @BG resize".to_string())?;
+    let resized = image::imageops::resize(
+        &src_rgba,
+        new_w,
+        new_h,
+        image::imageops::FilterType::Lanczos3,
+    );
+
+    let is_jpeg = fmt == Some(ImageFormat::Jpeg) || bytes.starts_with(&[0xFF, 0xD8, 0xFF]);
+    let all_opaque = resized.pixels().all(|p| p[3] == 255);
+
+    let mut out = Vec::new();
+    if is_jpeg && all_opaque {
+        let mut rgb = Vec::with_capacity((new_w as usize) * (new_h as usize) * 3);
+        for p in resized.pixels() {
+            rgb.push(p[0]);
+            rgb.push(p[1]);
+            rgb.push(p[2]);
+        }
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85);
+        encoder
+            .encode(&rgb, new_w, new_h, image::ColorType::Rgb8)
+            .map_err(|e| format!("Failed to encode resized JPEG @BG: {}", e))?;
+    } else {
+        let mut encoder = png::Encoder::new(&mut out, new_w, new_h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| format!("Failed to write resized PNG @BG header: {}", e))?;
+        writer
+            .write_image_data(resized.as_raw())
+            .map_err(|e| format!("Failed to encode resized PNG @BG: {}", e))?;
+    }
+    Ok(out)
+}
+
 fn validate_png_header(bytes: &[u8]) -> Result<(u16, u16), String> {
     const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     if bytes.len() < 24 || bytes[0..8] != PNG_MAGIC || &bytes[12..16] != b"IHDR" {
@@ -184,6 +264,47 @@ fn validate_png_header(bytes: &[u8]) -> Result<(u16, u16), String> {
 fn validate_jpeg_header(bytes: &[u8]) -> Result<(u16, u16), String> {
     if bytes.len() < 3 || bytes[0] != 0xFF || bytes[1] != 0xD8 || bytes[2] != 0xFF {
         return Err("Invalid JPEG header".to_string());
+    }
+    // Scan JPEG markers for SOF0..SOF15 (excluding DHT 0xC4, JPG 0xC8, DAC 0xCC) to extract dimensions.
+    let mut i = 2usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        while i < bytes.len() && bytes[i] == 0xFF {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let marker = bytes[i];
+        i += 1;
+        if marker == 0x00 || marker == 0x01 || (0xD0..=0xD9).contains(&marker) {
+            continue;
+        }
+        if marker == 0xDA {
+            // Start of Scan: image data follows, stop header scan.
+            break;
+        }
+        if i + 2 > bytes.len() {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+        if seg_len < 2 {
+            break;
+        }
+        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            if i + 7 <= bytes.len() {
+                let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]);
+                let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]);
+                if w > 0 && h > 0 {
+                    return Ok((w, h));
+                }
+            }
+            break;
+        }
+        i = i.saturating_add(seg_len);
     }
     Ok((0, 0))
 }
@@ -245,7 +366,20 @@ fn validate_image_file_header(path: &Path, fmt: Option<ImageFormat>) -> Result<(
     let n = file
         .read(&mut buf)
         .map_err(|e| format!("Failed to read header: {}", e))?;
-    validate_image_header(&buf[..n], fmt)
+    let res = validate_image_header(&buf[..n], fmt)?;
+    if res == (0, 0) && (fmt == Some(ImageFormat::Jpeg) || buf[..n].starts_with(&[0xFF, 0xD8, 0xFF])) {
+        // Read up to 64KB to locate JPEG SOF marker past EXIF/APP segments.
+        let mut ext_buf = Vec::with_capacity(64 * 1024);
+        ext_buf.extend_from_slice(&buf[..n]);
+        let mut rest = [0u8; 64 * 1024];
+        if let Ok(m) = file.read(&mut rest) {
+            ext_buf.extend_from_slice(&rest[..m]);
+            if let Ok(dims) = validate_jpeg_header(&ext_buf) {
+                return Ok(dims);
+            }
+        }
+    }
+    Ok(res)
 }
 
 fn load_bg_file_cached(path: &Path, fmt: Option<ImageFormat>) -> Result<BgImage, String> {
@@ -278,6 +412,7 @@ fn load_bg_file_cached(path: &Path, fmt: Option<ImageFormat>) -> Result<BgImage,
                     width: img.width,
                     height: img.height,
                     rgba: Arc::clone(&img.rgba),
+                    encoded_bytes: img.encoded_bytes,
                 },
             },
         );
@@ -328,7 +463,13 @@ pub fn parse_tail_bgs_with_options(
             if skip_decode {
                 match validate_image_file_header(&path_candidate, fmt) {
                     Ok((w, h)) => {
-                        out.insert(key, BgImage::from_rgba(w, h, Vec::new()));
+                        let file_len = std::fs::metadata(&path_candidate)
+                            .map(|m| m.len() as usize)
+                            .unwrap_or(0);
+                        out.insert(
+                            key,
+                            BgImage::from_rgba(w, h, Vec::new()).with_encoded_bytes(file_len),
+                        );
                     }
                     Err(e) => {
                         eprintln!(
@@ -358,7 +499,10 @@ pub fn parse_tail_bgs_with_options(
             if skip_decode {
                 match validate_image_header(&bytes, None) {
                     Ok((w, h)) => {
-                        out.insert(key, BgImage::from_rgba(w, h, Vec::new()));
+                        out.insert(
+                            key,
+                            BgImage::from_rgba(w, h, Vec::new()).with_encoded_bytes(bytes.len()),
+                        );
                     }
                     Err(e) => {
                         eprintln!("Warning: Invalid Base64 @BG {}: {}", key, e);
@@ -421,7 +565,7 @@ pub fn is_preset_bg_name(name: &str) -> bool {
 }
 
 pub fn generate_preset_bg(name: &str) -> Option<BgImage> {
-    match name {
+    let img = match name {
         "training" | "checker" => Some(gen_preset_training()),
         "space" => Some(gen_preset_space()),
         "cyber" => Some(gen_preset_cyber()),
@@ -435,7 +579,8 @@ pub fn generate_preset_bg(name: &str) -> Option<BgImage> {
         "cave" => BgImage::from_encoded_bytes_cached(BG_CAVE_JPG, Some(ImageFormat::Jpeg)).ok(),
         "city" => BgImage::from_encoded_bytes_cached(BG_CITY_JPG, Some(ImageFormat::Jpeg)).ok(),
         _ => None,
-    }
+    };
+    img.map(|b| b.with_preset(true))
 }
 
 #[inline]

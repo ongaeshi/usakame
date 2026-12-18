@@ -152,10 +152,12 @@ pub enum CliAction {
         start_id: i32,
         tile_size: Option<(u16, u16)>,
     },
-    /// `uk pack [script.rb] [-o <output>]` (外部リソースを __END__ に集約して単一 .rb に結合)
+    /// `uk pack [script.rb] [-o <output>] [--resize-bg] [--max-bg-size <WxH>]` (外部リソースを __END__ に集約して単一 .rb に結合)
     Pack {
         script_path: PathBuf,
         output_path: Option<PathBuf>,
+        resize_bg: bool,
+        max_bg_size: Option<(u32, u32)>,
     },
     /// `uk unpack [script.rb]` (`__END__` から外部リソース .spr, .map, .sfx を抽出)
     Unpack { script_path: PathBuf },
@@ -330,7 +332,10 @@ USAGE:
         --title <text>                  Portal page title for multi-game export (default: Usakame Games)
         --pad                           Enable on-screen virtual gamepad by default
         --release                       Prefer/build release uk.wasm for smaller download size
-    uk pack [script.rb] [-o <output>]   Pack external resources into single standalone script
+    uk pack [script.rb] [options]       Pack external resources into single standalone script
+        -o, --output <out.rb>           Write packed script to specified output path
+        --resize-bg                     Resize external @BG images to fit virtual resolution before Base64 inline
+        --max-bg-size <WxH>             Max dimensions for resized @BG images (e.g. 256x256, implies --resize-bg)
     uk unpack [script.rb]               Unpack resources from script into .spr, .map, .sfx files
     uk save-init [script.rb] [options]  Initialize or rotate save_id / save_salt in config(...)
         --id <save_id>                  Specify custom save_id
@@ -671,6 +676,8 @@ where
         "pack" => {
             let mut script_path: Option<PathBuf> = None;
             let mut output_path: Option<PathBuf> = None;
+            let mut resize_bg = false;
+            let mut max_bg_size: Option<(u32, u32)> = None;
             let mut i = 1;
             while i < rest.len() {
                 match rest[i].as_str() {
@@ -680,6 +687,22 @@ where
                             .get(i)
                             .ok_or_else(|| "Missing argument for -o / --output".to_string())?;
                         output_path = Some(PathBuf::from(out));
+                    }
+                    "--resize-bg" => {
+                        resize_bg = true;
+                    }
+                    "--max-bg-size" => {
+                        i += 1;
+                        let spec = rest
+                            .get(i)
+                            .ok_or_else(|| "Missing argument for --max-bg-size".to_string())?;
+                        max_bg_size = Some(parse_pack_bg_size(spec)?);
+                        resize_bg = true;
+                    }
+                    arg if arg.starts_with("--max-bg-size=") => {
+                        let spec = &arg["--max-bg-size=".len()..];
+                        max_bg_size = Some(parse_pack_bg_size(spec)?);
+                        resize_bg = true;
                     }
                     arg if arg.starts_with('-') => {
                         return Err(format!("Unknown option for `uk pack`: {}", arg));
@@ -697,6 +720,8 @@ where
             Ok(CliAction::Pack {
                 script_path: script_path.unwrap_or_else(|| PathBuf::from("game.rb")),
                 output_path,
+                resize_bg,
+                max_bg_size,
             })
         }
         "unpack" => {
@@ -2179,10 +2204,55 @@ pub fn compile_ruby_script_file(path: &Path) -> Result<(String, String, Vec<u8>)
     Ok((full_source, final_tail, mrb_bytes))
 }
 
+fn parse_pack_bg_size(spec: &str) -> Result<(u32, u32), String> {
+    let trimmed = spec.trim();
+    let sep = trimmed
+        .find(['x', 'X'])
+        .ok_or_else(|| format!("Invalid --max-bg-size `{}` (expected WxH, e.g. 256x256)", spec))?;
+    let w_str = trimmed[..sep].trim();
+    let h_str = trimmed[sep + 1..].trim();
+    let w: u32 = w_str
+        .parse()
+        .map_err(|_| format!("Invalid width in --max-bg-size `{}`", spec))?;
+    let h: u32 = h_str
+        .parse()
+        .map_err(|_| format!("Invalid height in --max-bg-size `{}`", spec))?;
+    if w == 0 || h == 0 {
+        return Err(format!("--max-bg-size dimensions must be > 0: `{}`", spec));
+    }
+    Ok((w, h))
+}
+
 /// `uk pack <script.rb> [-o <output>]` の実装:
 /// 外部リソース（`.spr`, `.map`, `.sfx`, `.res`）を `__END__` に統合した単一の `.rb` ファイルを出力する。
 pub fn cmd_pack(script_path: &Path, output_path: Option<&Path>) -> Result<PathBuf, String> {
-    let packed_source = crate::bundle::pack_script_to_standalone_source(script_path)?;
+    cmd_pack_with_options(
+        script_path,
+        output_path,
+        &crate::bundle::PackOptions::default(),
+    )
+}
+
+/// `PackOptions`（`@BG` 自動リサイズ等）付きで `uk pack` を実行する。
+pub fn cmd_pack_with_options(
+    script_path: &Path,
+    output_path: Option<&Path>,
+    options: &crate::bundle::PackOptions,
+) -> Result<PathBuf, String> {
+    let packed_source = if options.resize_bg || options.max_bg_size.is_some() {
+        let explicit_max = options.max_bg_size;
+        let hook = |full_source: &str, path: &Path, bytes: &[u8]| -> Result<Vec<u8>, String> {
+            let (max_w, max_h) = explicit_max.unwrap_or_else(|| {
+                let cfg = crate::config::parse_config_from_source(full_source);
+                (cfg.screen_width.max(1), cfg.screen_height.max(1))
+            });
+            let fmt = crate::bg::detect_image_format_from_path(&path.to_string_lossy());
+            crate::bg::resize_bg_bytes_to_fit(bytes, fmt, max_w, max_h)
+        };
+        crate::bundle::pack_script_to_standalone_source_with_bg_hook(script_path, Some(&hook))?
+    } else {
+        crate::bundle::pack_script_to_standalone_source(script_path)?
+    };
     let target = match output_path {
         Some(p) => p.to_path_buf(),
         None => script_path.to_path_buf(),
