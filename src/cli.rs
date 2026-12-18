@@ -168,7 +168,7 @@ pub enum CliAction {
         rotate: bool,
         print_only: bool,
     },
-    /// `uk check [script.rb] [--frames <N>] [--gacha] [--strict] [--stats] [--seeds <spec>] [--jobs <N|auto>] [--no-draw] [-a key=val]` (ヘッドレス構文・実行検証)
+    /// `uk check [script.rb] [--frames <N>] [--gacha] [--strict] [--stats] [--seeds <spec>] [--jobs <N|auto>] [--no-draw] [--stop-on-event <ev1,ev2,...>] [-a key=val]` (ヘッドレス構文・実行検証)
     Check {
         script_path: PathBuf,
         script_args: Vec<String>,
@@ -184,6 +184,7 @@ pub enum CliAction {
         jobs: Option<usize>,
         trace_output: Option<PathBuf>,
         trace_vars: Vec<String>,
+        stop_on_event: Vec<String>,
     },
     /// `uk preview spr [script.rb] [target] [-s [out.png]] [--scale N] [--check-only] [-q|--quiet]` / `uk spr ...`
     PreviewSpr {
@@ -319,6 +320,7 @@ USAGE:
         --no-draw                       Skip draw() calls in headless loop for fast logic simulation
         --trace <trace.json>            Record per-frame inputs, states, and events to JSON
         --trace-vars <v1,v2,...>        Auto-sample global or scene @ivar variables each frame into trace JSON
+        --stop-on-event <ev1,ev2,...>   Stop current run/seed early when trace_event(:name) fires
         --capture-on <ev1,ev2,...>      Auto-save PNG (or --strip) when trace_event(:name) fires (default: 600F max)
     uk build [script.rb] [-o <output>]  Build a standalone single binary from script
     uk browser [script.rb|dir] [options] Run script or exported static dir in browser
@@ -1242,7 +1244,7 @@ fn parse_frames_spec(spec: &str) -> Result<(Option<u32>, u32), String> {
     }
 }
 
-fn parse_capture_on_spec(spec: &str, out: &mut Vec<String>) -> Result<(), String> {
+fn parse_event_list_spec(spec: &str, flag_name: &str, out: &mut Vec<String>) -> Result<(), String> {
     let mut added = 0usize;
     for raw in spec.split(',') {
         let norm = raw.trim().trim_start_matches(':').trim();
@@ -1255,9 +1257,13 @@ fn parse_capture_on_spec(spec: &str, out: &mut Vec<String>) -> Result<(), String
         added += 1;
     }
     if added == 0 {
-        return Err("Empty event list for --capture-on".to_string());
+        return Err(format!("Empty event list for {}", flag_name));
     }
     Ok(())
+}
+
+fn parse_capture_on_spec(spec: &str, out: &mut Vec<String>) -> Result<(), String> {
+    parse_event_list_spec(spec, "--capture-on", out)
 }
 
 fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
@@ -1609,6 +1615,7 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
     let mut no_draw: bool = false;
     let mut seeds: Option<Vec<u64>> = None;
     let mut jobs: Option<usize> = None;
+    let mut stop_on_event: Vec<String> = Vec::new();
     let mut replay_opts = ReplayTraceCliOpts::default();
 
     let mut i = 0;
@@ -1651,6 +1658,17 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
             }
             "--no-draw" => {
                 no_draw = true;
+            }
+            "--stop-on-event" => {
+                i += 1;
+                let spec = args
+                    .get(i)
+                    .ok_or_else(|| "Missing argument for --stop-on-event".to_string())?;
+                parse_event_list_spec(spec, "--stop-on-event", &mut stop_on_event)?;
+            }
+            arg if arg.starts_with("--stop-on-event=") => {
+                let spec = &arg["--stop-on-event=".len()..];
+                parse_event_list_spec(spec, "--stop-on-event", &mut stop_on_event)?;
             }
             "--seeds" => {
                 i += 1;
@@ -1730,6 +1748,7 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
         jobs,
         trace_output: replay_opts.trace_output,
         trace_vars: replay_opts.trace_vars,
+        stop_on_event,
     })
 }
 

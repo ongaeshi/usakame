@@ -16855,6 +16855,7 @@ pub struct HeadlessReplayOptions<'a> {
     pub trace_vars: &'a [String],
     pub stats: bool,
     pub no_draw: bool,
+    pub stop_on_event: Vec<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -16862,6 +16863,7 @@ pub struct HeadlessReplayOptions<'a> {
 pub struct HeadlessCheckReport {
     pub warnings: Vec<String>,
     pub stats: Option<StatsCollector>,
+    pub frames: u32,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -16964,7 +16966,9 @@ fn run_headless_check_loop_with_replay(
     runtime.check_diagnostics.borrow_mut().enabled = true;
     let trace_file_enabled = replay_opts.trace_output.is_some();
     let stats_enabled = replay_opts.stats;
-    runtime.trace_state.borrow_mut().enabled = trace_file_enabled || stats_enabled;
+    let stop_on_event_active = !replay_opts.stop_on_event.is_empty();
+    let trace_state_enabled = trace_file_enabled || stats_enabled || stop_on_event_active;
+    runtime.trace_state.borrow_mut().enabled = trace_state_enabled;
     {
         let mut sc = runtime.stats_collector.borrow_mut();
         sc.enabled = stats_enabled;
@@ -16983,8 +16987,10 @@ fn run_headless_check_loop_with_replay(
         });
 
     let mut fuzzer = InputFuzzer::new(0xdeadbeef);
+    let mut executed_frames: u32 = 0;
     for frame in 1..=frames {
-        if trace_file_enabled || stats_enabled {
+        executed_frames = frame;
+        if trace_state_enabled {
             runtime.trace_state.borrow_mut().begin_frame(frame as u64);
         }
         if stats_enabled {
@@ -17052,6 +17058,16 @@ fn run_headless_check_loop_with_replay(
                 .end_frame(&scene_name, frame_sfx, &events);
         }
 
+        let should_stop = if stop_on_event_active {
+            let ts = runtime.trace_state.borrow();
+            ts.current_events.iter().any(|ev| {
+                let norm = ev.name.trim_start_matches(':');
+                replay_opts.stop_on_event.iter().any(|target| target == norm)
+            })
+        } else {
+            false
+        };
+
         if trace_file_enabled {
             let vars = collect_trace_vars_from_vm(
                 &runtime.vm,
@@ -17062,6 +17078,10 @@ fn run_headless_check_loop_with_replay(
                 .trace_state
                 .borrow_mut()
                 .end_frame(&btns, mouse, vars);
+        }
+
+        if should_stop {
+            break;
         }
     }
 
@@ -17089,7 +17109,11 @@ fn run_headless_check_loop_with_replay(
     } else {
         None
     };
-    Ok(HeadlessCheckReport { warnings, stats })
+    Ok(HeadlessCheckReport {
+        warnings,
+        stats,
+        frames: executed_frames,
+    })
 }
 
 /// ガチャキー（擬似ボタン連打）の有効・無効を指定可能なヘッドレス検証（警告リスト付き）。
@@ -17305,6 +17329,7 @@ pub fn verify_ruby_script_file_headless_multi_seed(
                         trace_vars: replay_opts.trace_vars,
                         stats: true,
                         no_draw: replay_opts.no_draw,
+                        stop_on_event: replay_opts.stop_on_event.clone(),
                     };
                     let report = run_headless_check_loop_with_replay(
                         &source,
@@ -17520,6 +17545,7 @@ fn main() {
             jobs,
             trace_output,
             trace_vars,
+            stop_on_event,
         } => {
             let loaded_inputs = match inputs_path.as_ref() {
                 Some(p) => match load_input_script_file(p) {
@@ -17538,6 +17564,7 @@ fn main() {
                 trace_vars: &trace_vars,
                 stats,
                 no_draw,
+                stop_on_event: stop_on_event.clone(),
             };
             if let Some(seed_list) = seeds {
                 let effective_jobs = jobs.unwrap_or(1);
@@ -17596,6 +17623,9 @@ fn main() {
                         if effective_jobs > 1 {
                             flags.push(format!("jobs={}", effective_jobs.min(seed_list.len())));
                         }
+                        if !stop_on_event.is_empty() {
+                            flags.push(format!("stop-on-event={}", stop_on_event.join(",")));
+                        }
                         let mode_str = if flags.is_empty() {
                             String::new()
                         } else {
@@ -17648,6 +17678,9 @@ fn main() {
                         if no_draw {
                             flags.push("no-draw".to_string());
                         }
+                        if !stop_on_event.is_empty() {
+                            flags.push(format!("stop-on-event={}", stop_on_event.join(",")));
+                        }
                         let mode_str = if flags.is_empty() {
                             String::new()
                         } else {
@@ -17662,7 +17695,7 @@ fn main() {
                         println!(
                             "✓ [uk check] '{}': Syntax and {} frame(s) headless execution verified successfully{}.",
                             script_path.display(),
-                            frames,
+                            report.frames,
                             mode_str
                         );
                     }

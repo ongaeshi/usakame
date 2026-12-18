@@ -4887,6 +4887,7 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             jobs: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            stop_on_event: Vec::new(),
         }
     );
 
@@ -4916,6 +4917,7 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             jobs: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            stop_on_event: Vec::new(),
         }
     );
 
@@ -4942,6 +4944,7 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             jobs: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            stop_on_event: Vec::new(),
         }
     );
 
@@ -9105,6 +9108,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             jobs: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            stop_on_event: Vec::new(),
         }
     );
 
@@ -9130,6 +9134,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             jobs: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            stop_on_event: Vec::new(),
         }
     );
 
@@ -9421,6 +9426,7 @@ fn test_phase5_5_step2_cli_strict_and_check_warnings() {
             jobs: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            stop_on_event: Vec::new(),
         }
     );
     assert!(cli::parse_cli_args(["uk", "run", "game.rb", "--strict"].map(String::from)).is_err());
@@ -9807,6 +9813,7 @@ fn test_phase5_5_step4_deterministic_replay_and_trace() {
             jobs: None,
             trace_output: Some(PathBuf::from("out/trace.json")),
             trace_vars: vec!["$score".to_string(), "$scene".to_string()],
+            stop_on_event: Vec::new(),
         }
     );
 
@@ -9910,6 +9917,7 @@ end
         trace_vars: &trace_vars,
         stats: false,
         no_draw: false,
+        stop_on_event: Vec::new(),
     };
     verify_ruby_script_file_headless_with_replay(
         &game_path,
@@ -9929,6 +9937,7 @@ end
         trace_vars: &trace_vars,
         stats: false,
         no_draw: false,
+        stop_on_event: Vec::new(),
     };
     verify_ruby_script_file_headless_with_replay(
         &game_path,
@@ -10021,6 +10030,7 @@ fn test_phase5_5_step5_stats_and_verification_hooks() {
             jobs: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            stop_on_event: Vec::new(),
         }
     );
 
@@ -10100,6 +10110,7 @@ __END__
             trace_vars: &[],
             stats: true,
             no_draw: false,
+            stop_on_event: Vec::new(),
         },
     )
     .expect("stats check should succeed");
@@ -10209,6 +10220,7 @@ fn test_phase5_5_step7_multi_seed_and_no_draw() {
             jobs: None,
             trace_output: None,
             trace_vars: Vec::new(),
+            stop_on_event: Vec::new(),
         }
     );
 
@@ -10272,6 +10284,7 @@ __END__
             trace_vars: &[],
             stats: true,
             no_draw: true,
+            stop_on_event: Vec::new(),
         },
     )
     .expect("--no-draw should skip draw() without error");
@@ -10318,6 +10331,7 @@ __END__
             trace_vars: &[],
             stats: true,
             no_draw: true,
+            stop_on_event: Vec::new(),
         },
         1,
     )
@@ -10557,6 +10571,7 @@ end
             trace_vars: &vars,
             stats: false,
             no_draw: false,
+            stop_on_event: Vec::new(),
         },
     )
     .expect("first replay should succeed");
@@ -10574,6 +10589,7 @@ end
             trace_vars: &vars,
             stats: false,
             no_draw: false,
+            stop_on_event: Vec::new(),
         },
     )
     .expect("second replay should succeed");
@@ -10794,6 +10810,7 @@ fn test_phase6_phase_a_cli_jobs_parsing() {
             jobs: Some(4),
             trace_output: None,
             trace_vars: Vec::new(),
+            stop_on_event: Vec::new(),
         }
     );
 
@@ -10882,6 +10899,7 @@ end
             trace_vars: &[],
             stats: true,
             no_draw: true,
+            stop_on_event: Vec::new(),
         },
     )
     .expect("single run should pass");
@@ -10914,6 +10932,7 @@ end
                 trace_vars: &[],
                 stats: true,
                 no_draw: true,
+                stop_on_event: Vec::new(),
             },
             jobs,
         )
@@ -11029,6 +11048,7 @@ end
         trace_vars: &[],
         stats: true,
         no_draw: true,
+        stop_on_event: Vec::new(),
     };
 
     let report_j1 = verify_ruby_script_file_headless_multi_seed(
@@ -11116,6 +11136,7 @@ def draw; cls(0); end
             trace_vars: &[],
             stats: true,
             no_draw: true,
+            stop_on_event: Vec::new(),
         },
     )
     .expect("single run should succeed");
@@ -11162,6 +11183,7 @@ def draw; cls(0); end
             trace_vars: &[],
             stats: true,
             no_draw: true,
+            stop_on_event: Vec::new(),
         },
         4,
     )
@@ -12271,6 +12293,7 @@ run HeroScene.new
             trace_vars: &trace_vars,
             stats: false,
             no_draw: true,
+            stop_on_event: Vec::new(),
         },
     )
     .expect("trace_vars with @ivar should succeed");
@@ -12331,6 +12354,7 @@ def draw; cls(0); end
             trace_vars: &vars_no_scene,
             stats: false,
             no_draw: true,
+            stop_on_event: Vec::new(),
         },
     )
     .expect("trace_vars without scene should succeed");
@@ -12346,6 +12370,248 @@ def draw; cls(0); end
     } else {
         panic!("expected vars in no-scene trace: {:?}", ns_parsed);
     }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_stop_on_event_cli_parsing() {
+    let parsed = cli::parse_cli_args(
+        [
+            "uk",
+            "check",
+            "game.rb",
+            "--stop-on-event",
+            ":clear, dead ,clear",
+            "--frames",
+            "1200",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    match parsed {
+        cli::CliAction::Check {
+            stop_on_event,
+            frames,
+            ..
+        } => {
+            assert_eq!(stop_on_event, vec!["clear".to_string(), "dead".to_string()]);
+            assert_eq!(frames, 1200);
+        }
+        other => panic!("unexpected action: {:?}", other),
+    }
+
+    let parsed_eq = cli::parse_cli_args(
+        [
+            "uk",
+            "check",
+            "game.rb",
+            "--stop-on-event=boss_dead,stage_clear",
+            "--seeds",
+            "1..5",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    match parsed_eq {
+        cli::CliAction::Check {
+            stop_on_event,
+            seeds,
+            ..
+        } => {
+            assert_eq!(
+                stop_on_event,
+                vec!["boss_dead".to_string(), "stage_clear".to_string()]
+            );
+            assert_eq!(seeds, Some(vec![1, 2, 3, 4, 5]));
+        }
+        other => panic!("unexpected action: {:?}", other),
+    }
+
+    assert!(
+        cli::parse_cli_args(["uk", "check", "game.rb", "--stop-on-event="].map(String::from))
+            .is_err()
+    );
+    assert!(
+        cli::parse_cli_args(["uk", "check", "game.rb", "--stop-on-event", " , : "].map(String::from))
+            .is_err()
+    );
+    assert!(
+        cli::parse_cli_args(["uk", "check", "game.rb", "--stop-on-event"].map(String::from))
+            .is_err()
+    );
+}
+
+#[test]
+fn test_stop_on_event_single_check_early_termination() {
+    let temp_dir = std::env::temp_dir().join(format!("uk_stop_on_event_single_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let script_path = temp_dir.join("early_stop.rb");
+    std::fs::write(
+        &script_path,
+        r#"
+$f = 0
+def update
+  $f += 1
+  trace_event(:tick)
+  trace_event(:clear, { frame: $f }) if $f == 7
+end
+def draw
+  cls(0)
+end
+def uk_verify
+  { verified_at: $f }
+end
+"#,
+    )
+    .unwrap();
+
+    // 1. Early stop with stats, trace_output, and post-loop uk_verify hook
+    let trace_path = temp_dir.join("trace.json");
+    let stop_events = vec!["clear".to_string(), "dead".to_string()];
+    let report = verify_ruby_script_file_headless_with_report(
+        &script_path,
+        60,
+        false,
+        &[],
+        &std::collections::BTreeMap::new(),
+        &HeadlessReplayOptions {
+            trace_output: Some(&trace_path),
+            stats: true,
+            no_draw: true,
+            stop_on_event: stop_events.clone(),
+            ..HeadlessReplayOptions::default()
+        },
+    )
+    .expect("single check with --stop-on-event should succeed");
+
+    assert_eq!(report.frames, 7);
+    let st = report.stats.as_ref().expect("stats should be present");
+    assert_eq!(st.total_frames, 7);
+    assert_eq!(st.event_counts.get("clear").copied(), Some(1));
+    assert_eq!(st.event_counts.get("tick").copied(), Some(7));
+    assert_eq!(st.verify_hook_results.len(), 1);
+    assert_eq!(st.verify_hook_results[0].0, "uk_verify");
+
+    let trace_json = std::fs::read_to_string(&trace_path).unwrap();
+    let parsed = save::SaveValue::from_json_str(&trace_json).unwrap();
+    if let save::SaveValue::Object(ref root) = parsed
+        && let Some(save::SaveValue::Array(frames)) = root.get("frames")
+    {
+        assert_eq!(frames.len(), 7);
+    } else {
+        panic!("expected 7 frames in trace JSON: {:?}", parsed);
+    }
+
+    // 2. Early stop without stats and without trace_output
+    let report_no_stats = verify_ruby_script_file_headless_with_report(
+        &script_path,
+        60,
+        false,
+        &[],
+        &std::collections::BTreeMap::new(),
+        &HeadlessReplayOptions {
+            stats: false,
+            no_draw: true,
+            stop_on_event: stop_events,
+            ..HeadlessReplayOptions::default()
+        },
+    )
+    .expect("single check without stats should also stop early");
+    assert_eq!(report_no_stats.frames, 7);
+    assert!(report_no_stats.stats.is_none());
+
+    // 3. Non-matching event does not stop early
+    let report_no_match = verify_ruby_script_file_headless_with_report(
+        &script_path,
+        20,
+        false,
+        &[],
+        &std::collections::BTreeMap::new(),
+        &HeadlessReplayOptions {
+            stats: true,
+            no_draw: true,
+            stop_on_event: vec!["never_fired".to_string()],
+            ..HeadlessReplayOptions::default()
+        },
+    )
+    .expect("non-matching stop_on_event should run all frames");
+    assert_eq!(report_no_match.frames, 20);
+    assert_eq!(report_no_match.stats.as_ref().unwrap().total_frames, 20);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_stop_on_event_multi_seed_frame_stats() {
+    let temp_dir = std::env::temp_dir().join(format!("uk_stop_on_event_seeds_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let script_path = temp_dir.join("multi_stop.rb");
+    std::fs::write(
+        &script_path,
+        r#"
+$f = 0
+$target = 3 + rand(12)
+$outcome = (rand(2) == 0) ? :clear : :dead
+
+def update
+  $f += 1
+  if $f == $target
+    trace_event($outcome)
+  end
+end
+
+def draw
+  cls(0)
+end
+"#,
+    )
+    .unwrap();
+
+    let seeds = vec![1, 2, 3, 4, 5, 6];
+    let multi_report = verify_ruby_script_file_headless_multi_seed(
+        &script_path,
+        30,
+        false,
+        &[],
+        &std::collections::BTreeMap::new(),
+        &seeds,
+        &HeadlessReplayOptions {
+            stats: true,
+            no_draw: true,
+            stop_on_event: vec!["clear".to_string(), "dead".to_string()],
+            ..HeadlessReplayOptions::default()
+        },
+        2,
+    )
+    .expect("multi-seed check with --stop-on-event should succeed");
+
+    assert_eq!(multi_report.seed_reports.len(), seeds.len());
+    assert_eq!(multi_report.summary.frames_per_seed, 30);
+
+    let mut per_seed_executed: Vec<f64> = Vec::new();
+    for (_seed, rep) in &multi_report.seed_reports {
+        assert!(
+            rep.frames >= 3 && rep.frames < 30,
+            "expected early stop in 3..30, got {}",
+            rep.frames
+        );
+        let st = rep.stats.as_ref().expect("per-seed stats should exist");
+        assert_eq!(st.total_frames, rep.frames as u64);
+        per_seed_executed.push(rep.frames as f64);
+    }
+
+    let expected_stats = MetricStats::from_values(&per_seed_executed).unwrap();
+    assert_eq!(multi_report.summary.total_frames, expected_stats);
+    assert!(
+        multi_report.summary.total_frames.max < 30.0,
+        "summary max frames should reflect early stop, got {}",
+        multi_report.summary.total_frames.max
+    );
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
