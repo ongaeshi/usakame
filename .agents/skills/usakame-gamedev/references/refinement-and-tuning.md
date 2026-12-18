@@ -4,25 +4,66 @@
 
 ---
 
-## 1. テスト用 CLI 引数フック（通常実行時はゼロ負荷）
+## 1. テスト用 CLI 引数フックとクラスベースシーン構成
 
-スクリプト冒頭に `arg(...)` フックを入れておくと、コードを書き換えずに任意ステージ・ボット・無敵状態で検証できます。
-
-```ruby
-$scene = arg(:scene, :title)   # 例: uk check game.rb scene=play
-$stage = arg(:stage, 1)        # 例: uk check game.rb stage=3
-$bot_mode = arg(:bot, :none)   # :none | :idle | :mash | :human
-$god_mode = arg(:god, false)   # 無敵デバッグ
-```
-
-`update` の末尾には `trace` / `trace_event` を仕込みます（`--trace` と `--stats` がどちらも無効の通常実行では no-op で負荷ゼロです）。
+スクリプト冒頭で `$cfg` ハッシュに `arg(...)` をまとめておくと、コードを書き換えずに任意シーン・ステージ・ボット・無敵状態で検証でき、クラスベースシーン（`TitleScene` / `GameScene` / `EffectSystem`）とも綺麗に分離できます。
 
 ```ruby
-trace({ scene: $scene, stage: $stage, px: $px.to_i, py: $py.to_i, hp: $hp, score: $score })
-trace_event(:hit, { hp: $hp }) if took_damage
-trace_event(:clear, { stage: $stage }) if cleared
-trace_event(:dead, { frame: $frame }) if died
+$cfg = {
+  scene: arg(:scene, :title),   # 例: uk check game.rb scene=play
+  stage: arg(:stage, 1),        # 例: uk check game.rb stage=3
+  bot: arg(:bot, :none),        # :none | :idle | :mash | :human
+  god: arg(:god, false)         # 無敵デバッグ
+}
+
+class GameScene
+  attr_reader :px, :py, :hp, :max_hp, :score, :frame,
+              :survived_frames, :hit_count, :kill_count, :total_spawned
+
+  def initialize(stage = $cfg[:stage])
+    @stage = stage
+    @px = 128.0
+    @py = 200.0
+    @hp = 3
+    @max_hp = 3
+    @score = 0
+    @frame = 0
+    @survived_frames = 0
+    @hit_count = 0
+    @kill_count = 0
+    @total_spawned = 0
+    @fx = EffectSystem.new
+    @bot = BotInput.new($cfg[:bot])
+  end
+
+  def update
+    @frame += 1
+    @bot.update(self)
+    # ... ゲーム更新 ...
+
+    # --trace / --stats 無効時は no-op で負荷ゼロ
+    trace({ stage: @stage, px: @px.to_i, py: @py.to_i, hp: @hp, score: @score })
+    trace_event(:hit, { hp: @hp }) if took_damage
+    trace_event(:clear, { stage: @stage }) if cleared
+    trace_event(:dead, { frame: @frame }) if died
+  end
+end
+
+class TitleScene
+  def update
+    run GameScene.new($cfg[:stage]) if btnp(1)
+  end
+
+  def draw
+    cls(1)
+    print_text("PRESS Z TO START", 64, 120, 7)
+  end
+end
+
+run($cfg[:scene] == :play ? GameScene.new($cfg[:stage]) : TitleScene.new)
 ```
+
+> **Tip**: `--trace-vars @px,@py,@hp` を指定すると、`current_scene` のインスタンス変数（`@px`, `@py`, `@hp`）を自動で毎フレームサンプリングできるため、計測用のグローバル変数同期は不要です。
 
 ---
 
@@ -34,44 +75,49 @@ trace_event(:dead, { frame: $frame }) if died
 2. **判断間隔（Decision Cadence）**: 毎フレーム方向転換せず、`6〜12` フレーム単位で行動方針を維持する。
 3. **見落とし率（Miss Rate）**: 一定確率（例: `rand(100) < 15`）で回避や攻撃タイミングを逃す。
 
-### 入力ラッパーの実装例（mrubyedge 準拠）
+### 入力ラッパーの実装例（クラスベース / mrubyedge 準拠）
 
 ```ruby
-$bot_timer = 0
-$bot_dir = :none
-$bot_act1 = false
-
-def update_bot_input
-  return if $bot_mode == :none
-  if $bot_mode == :idle
-    $bot_dir = :none
-    $bot_act1 = false
-    return
-  end
-  if $bot_mode == :mash
-    $bot_dir = ($frame / 20) % 2 == 0 ? :right : :left
-    $bot_act1 = ($frame % 4 == 0)
-    return
+class BotInput
+  def initialize(mode)
+    @mode = mode
+    @timer = 0
+    @dir = :none
+    @act1 = false
   end
 
-  # :human ボット: 8フレームごとに状況判断し、15%で見落とす
-  $bot_timer -= 1
-  if $bot_timer <= 0
-    $bot_timer = 6 + rand(6)
-    if rand(100) < 15
-      $bot_act1 = false
+  def update(scene)
+    return if @mode == :none
+    if @mode == :idle
+      @dir = :none
+      @act1 = false
       return
     end
-    # 最も近い脅威から離れる／目標へ向かう簡易ヒューリスティック
-    $bot_dir = choose_human_dir
-    $bot_act1 = should_human_attack?
-  end
-end
+    if @mode == :mash
+      @dir = (scene.frame / 20) % 2 == 0 ? :right : :left
+      @act1 = (scene.frame % 4 == 0)
+      return
+    end
 
-def input_down?(key)
-  return btn(key) if $bot_mode == :none
-  return $bot_act1 if key == 1
-  $bot_dir == key
+    # :human ボット: 6〜11フレームごとに状況判断し、15%で見落とす
+    @timer -= 1
+    if @timer <= 0
+      @timer = 6 + rand(6)
+      if rand(100) < 15
+        @act1 = false
+        return
+      end
+      # 最も近い脅威から離れる／目標へ向かう簡易ヒューリスティック
+      @dir = scene.choose_human_dir
+      @act1 = scene.should_human_attack?
+    end
+  end
+
+  def down?(key)
+    return btn(key) if @mode == :none
+    return @act1 if key == 1
+    @dir == key
+  end
 end
 ```
 

@@ -12042,3 +12042,310 @@ __END__
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_current_scene_api_and_verify_hooks_with_scene() {
+    use std::collections::BTreeMap;
+    let temp_dir = std::env::temp_dir().join("usakame_test_current_scene_hooks");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    // 1. No active scene: current_scene is nil, 1-arg hooks receive nil
+    let no_scene_path = temp_dir.join("no_scene.rb");
+    std::fs::write(
+        &no_scene_path,
+        r#"
+$seen_in_update = :unset
+def update
+  $seen_in_update = current_scene
+end
+def draw; cls(0); end
+def uk_verify(scene)
+  raise "expected nil scene" unless scene.nil?
+  raise "expected nil current_scene" unless current_scene.nil?
+  raise "expected nil in update" unless $seen_in_update.nil?
+  true
+end
+def check_balance(scene)
+  { has_scene: scene.nil? ? 0 : 1 }
+end
+"#,
+    )
+    .unwrap();
+    let rep_no_scene = verify_ruby_script_file_headless_with_report(
+        &no_scene_path,
+        3,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions {
+            stats: true,
+            ..HeadlessReplayOptions::default()
+        },
+    )
+    .expect("no-scene 1-arg hooks should succeed");
+    let stats_no_scene = rep_no_scene.stats.unwrap();
+    assert_eq!(stats_no_scene.verify_hook_results.len(), 2);
+
+    // 2. Active class-based scene: 1-arg uk_verify_once(scene), uk_verify(scene), check_balance(scene)
+    let scene_hooks_path = temp_dir.join("scene_hooks.rb");
+    std::fs::write(
+        &scene_hooks_path,
+        r#"
+class PlayScene
+  attr_reader :px, :hp, :ticks
+  def initialize
+    @px = 10
+    @hp = 3
+    @ticks = 0
+  end
+  def update
+    @ticks += 1
+    @px += 2
+    raise "current_scene mismatch" unless current_scene.is_a?(PlayScene) && current_scene.px == @px
+  end
+  def draw
+    cls(1)
+  end
+end
+
+def uk_verify_once(scene)
+  raise "expected PlayScene in uk_verify_once" unless scene.is_a?(PlayScene)
+  true
+end
+
+def uk_verify(scene)
+  raise "expected PlayScene in uk_verify" unless scene.is_a?(PlayScene)
+  raise "current_scene mismatch" unless current_scene.is_a?(PlayScene) && current_scene.px == scene.px
+  raise "unexpected px=#{scene.px}" unless scene.px == 20
+  true
+end
+
+def check_balance(scene)
+  { px: scene.px, hp: scene.hp, ticks: scene.ticks }
+end
+
+run PlayScene.new
+"#,
+    )
+    .unwrap();
+    let rep_scene = verify_ruby_script_file_headless_with_report(
+        &scene_hooks_path,
+        5,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions {
+            stats: true,
+            ..HeadlessReplayOptions::default()
+        },
+    )
+    .expect("1-arg scene hooks should succeed");
+    let stats_scene = rep_scene.stats.unwrap();
+    assert_eq!(stats_scene.verify_hook_results.len(), 3);
+    assert_eq!(stats_scene.verify_hook_results[0].0, "uk_verify_once");
+    assert_eq!(stats_scene.verify_hook_results[1].0, "uk_verify");
+    assert_eq!(stats_scene.verify_hook_results[2].0, "check_balance");
+
+    // 3. 0-arg backward compatibility with current_scene helper inside hook
+    let zero_arg_path = temp_dir.join("zero_arg_hooks.rb");
+    std::fs::write(
+        &zero_arg_path,
+        r#"
+class MiniScene
+  attr_reader :score
+  def initialize
+    @score = 42
+  end
+  def update; end
+  def draw; cls(0); end
+end
+
+def uk_verify
+  raise "expected MiniScene" unless current_scene.is_a?(MiniScene)
+  true
+end
+
+def check_balance
+  { score: current_scene.score }
+end
+
+run MiniScene.new
+"#,
+    )
+    .unwrap();
+    let rep_zero = verify_ruby_script_file_headless_with_report(
+        &zero_arg_path,
+        2,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions {
+            stats: true,
+            ..HeadlessReplayOptions::default()
+        },
+    )
+    .expect("0-arg hooks with current_scene should succeed");
+    assert_eq!(rep_zero.stats.unwrap().verify_hook_results.len(), 2);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_trace_vars_ivar_and_cli_parsing() {
+    use std::collections::BTreeMap;
+    let act = cli::parse_cli_args(
+        [
+            "uk",
+            "check",
+            "game.rb",
+            "--trace",
+            "trace.json",
+            "--trace-vars",
+            "@px,@py,score,$hp",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    match act {
+        cli::CliAction::Check { trace_vars, .. } => {
+            assert_eq!(
+                trace_vars,
+                vec![
+                    "@px".to_string(),
+                    "@py".to_string(),
+                    "$score".to_string(),
+                    "$hp".to_string(),
+                ]
+            );
+        }
+        other => panic!("unexpected action: {:?}", other),
+    }
+
+    let temp_dir = std::env::temp_dir().join("usakame_test_trace_vars_ivar");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    // Class-based scene with @px, @py and global $score
+    let script_path = temp_dir.join("scene_trace.rb");
+    let trace_path = temp_dir.join("trace.json");
+    std::fs::write(
+        &script_path,
+        r#"
+$score = 100
+class HeroScene
+  def initialize
+    @px = 10
+    @py = 20
+  end
+  def update
+    @px += 5
+    @py -= 2
+    $score += 10
+  end
+  def draw
+    cls(0)
+  end
+end
+run HeroScene.new
+"#,
+    )
+    .unwrap();
+
+    let trace_vars = vec![
+        "@px".to_string(),
+        "@py".to_string(),
+        "@missing".to_string(),
+        "$score".to_string(),
+    ];
+    verify_ruby_script_file_headless_with_report(
+        &script_path,
+        3,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions {
+            inputs: None,
+            seed: Some(1),
+            trace_output: Some(&trace_path),
+            trace_vars: &trace_vars,
+            stats: false,
+            no_draw: true,
+        },
+    )
+    .expect("trace_vars with @ivar should succeed");
+
+    let trace_json = std::fs::read_to_string(&trace_path).unwrap();
+    let parsed = save::SaveValue::from_json_str(&trace_json).unwrap();
+    let frames = match parsed {
+        save::SaveValue::Object(ref root) => match root.get("frames") {
+            Some(save::SaveValue::Array(arr)) => arr.clone(),
+            other => panic!("expected frames array, got {:?}", other),
+        },
+        other => panic!("expected root object, got {:?}", other),
+    };
+    assert_eq!(frames.len(), 3);
+    if let save::SaveValue::Object(ref f0) = frames[0]
+        && let Some(save::SaveValue::Object(vars0)) = f0.get("vars")
+    {
+        assert_eq!(vars0.get("@px"), Some(&save::SaveValue::Int(15)));
+        assert_eq!(vars0.get("@py"), Some(&save::SaveValue::Int(18)));
+        assert_eq!(vars0.get("@missing"), Some(&save::SaveValue::Null));
+        assert_eq!(vars0.get("score"), Some(&save::SaveValue::Int(110)));
+    } else {
+        panic!("expected vars in frame 0: {:?}", frames[0]);
+    }
+    if let save::SaveValue::Object(ref f2) = frames[2]
+        && let Some(save::SaveValue::Object(vars2)) = f2.get("vars")
+    {
+        assert_eq!(vars2.get("@px"), Some(&save::SaveValue::Int(25)));
+        assert_eq!(vars2.get("@py"), Some(&save::SaveValue::Int(14)));
+        assert_eq!(vars2.get("score"), Some(&save::SaveValue::Int(130)));
+    } else {
+        panic!("expected vars in frame 2: {:?}", frames[2]);
+    }
+
+    // Without active scene, @px should be Null
+    let no_scene_path = temp_dir.join("no_scene_trace.rb");
+    let no_scene_trace = temp_dir.join("no_scene_trace.json");
+    std::fs::write(
+        &no_scene_path,
+        r#"
+$score = 7
+def update; end
+def draw; cls(0); end
+"#,
+    )
+    .unwrap();
+    let vars_no_scene = vec!["@px".to_string(), "$score".to_string()];
+    verify_ruby_script_file_headless_with_report(
+        &no_scene_path,
+        1,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions {
+            inputs: None,
+            seed: Some(1),
+            trace_output: Some(&no_scene_trace),
+            trace_vars: &vars_no_scene,
+            stats: false,
+            no_draw: true,
+        },
+    )
+    .expect("trace_vars without scene should succeed");
+    let ns_json = std::fs::read_to_string(&no_scene_trace).unwrap();
+    let ns_parsed = save::SaveValue::from_json_str(&ns_json).unwrap();
+    if let save::SaveValue::Object(ref root) = ns_parsed
+        && let Some(save::SaveValue::Array(ns_frames)) = root.get("frames")
+        && let save::SaveValue::Object(ref f0) = ns_frames[0]
+        && let Some(save::SaveValue::Object(vars0)) = f0.get("vars")
+    {
+        assert_eq!(vars0.get("@px"), Some(&save::SaveValue::Null));
+        assert_eq!(vars0.get("score"), Some(&save::SaveValue::Int(7)));
+    } else {
+        panic!("expected vars in no-scene trace: {:?}", ns_parsed);
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

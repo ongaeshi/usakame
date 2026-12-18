@@ -34,37 +34,41 @@
 
 ## 3. 不変条件（Invariants）のコード化（`uk_verify` / `check_balance`）
 
-Usakame の `uk check` は、スクリプトに `def uk_verify` または `def check_balance` が定義されているとヘッドレス実行の末尾で自動呼び出しします。
+Usakame の `uk check` は、スクリプトに `def uk_verify` または `def check_balance`（および `def uk_verify_once`）が定義されているとヘッドレス実行の末尾で自動呼び出しします。引数を 1 つ取る形式（`def uk_verify(scene)` / `def check_balance(scene)`）にすると、アクティブな `current_scene`（未設定時は `nil`）が自動で渡されます。
 
 * 例外を `raise` する、または `false` を返すと `uk check` が非ゼロ終了します。
 * `Hash`（数値項目を含む）を返すと、`uk check --seeds` 実行時に全シードの **mean / min / max / median** が自動集計されます。
 
-### 実装例（mrubyedge 準拠）
+### 実装例（クラスベースシーン / mrubyedge 準拠）
 
 ```ruby
 # 構造的不変条件の検証（マップ整合性・到達性・パズル可解性など）
-def uk_verify
+def uk_verify(scene)
   # 例1: 必須オブジェクトが配置されているか
   spawns = map_objects(:player)
   raise "Missing :player spawn in @OBJECTS" if spawns.empty?
 
-  # 例2: 座標・HP・スコアが NaN や異常値になっていないか
-  raise "Invalid HP: #{$hp}" if $hp < 0 || $hp > $max_hp
-  raise "Player escaped screen: (#{$px}, #{$py})" if $px < -16 || $px > 272
+  # 例2: GameScene の座標・HP・スコアが異常値になっていないか
+  if scene.is_a?(GameScene)
+    raise "Invalid HP: #{scene.hp}" if scene.hp < 0 || scene.hp > scene.max_hp
+    raise "Player escaped screen: (#{scene.px}, #{scene.py})" if scene.px < -16 || scene.px > 272
+  end
 
   true
 end
 
 # 複数シード統計（uk check --seeds 1..20 --no-draw --stats）用の数値メトリクス返却
-def check_balance
+def check_balance(scene)
+  return {} unless scene.is_a?(GameScene)
+
   # 致命的な破綻があれば false / raise で即座に検知
-  return false if $total_spawned == 0 && $frame > 120
+  return false if scene.total_spawned == 0 && scene.frame > 120
 
   {
-    score: $score,
-    survived_frames: $survived_frames,
-    hits: $hit_count,
-    kills: $kill_count
+    score: scene.score,
+    survived_frames: scene.survived_frames,
+    hits: scene.hit_count,
+    kills: scene.kill_count
   }
 end
 ```
@@ -75,5 +79,5 @@ end
 
 - [ ] 2〜3 案を比較し、選んだ 1 案の「コア操作」「リスク＆リターン」「敗北条件」を 3 行以内で言語化した。
 - [ ] 放置・連打・安全地帯待ちが最適解にならない仕組みをルールに組み込んだ。
-- [ ] `def uk_verify` でマップ／状態破綻を検知し、`def check_balance` で評価指標 Hash を返す設計にした。
+- [ ] `def uk_verify(scene)` でマップ／状態破綻を検知し、`def check_balance(scene)` で評価指標 Hash を返す設計にした。
 - [ ] 使用する Ruby 構文が `docs/mrubyedge_api.md` の制約に違反していない（`array.sample`, `hash.key?`, `gsub`, ブロック引数の配列展開などを使わない）。

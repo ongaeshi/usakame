@@ -4619,6 +4619,7 @@ impl TraceState {
 
 fn collect_trace_vars_from_vm(
     vm: &VM,
+    current_scene: Option<&Rc<RObject>>,
     trace_vars: &[String],
 ) -> Option<std::collections::BTreeMap<String, save::SaveValue>> {
     if trace_vars.is_empty() {
@@ -4626,13 +4627,26 @@ fn collect_trace_vars_from_vm(
     }
     let mut map = std::collections::BTreeMap::new();
     for var_name in trace_vars {
-        let key = var_name.trim_start_matches('$').to_string();
-        let val = vm
-            .globals
-            .get(var_name)
-            .and_then(|obj| robject_to_save_value(obj.as_ref(), 0).ok())
-            .unwrap_or(save::SaveValue::Null);
-        map.insert(key, val);
+        if var_name.starts_with('@') {
+            let val = current_scene
+                .and_then(|scene| {
+                    scene
+                        .ivar
+                        .borrow()
+                        .get(var_name)
+                        .and_then(|obj| robject_to_save_value(obj.as_ref(), 0).ok())
+                })
+                .unwrap_or(save::SaveValue::Null);
+            map.insert(var_name.clone(), val);
+        } else {
+            let key = var_name.trim_start_matches('$').to_string();
+            let val = vm
+                .globals
+                .get(var_name)
+                .and_then(|obj| robject_to_save_value(obj.as_ref(), 0).ok())
+                .unwrap_or(save::SaveValue::Null);
+            map.insert(key, val);
+        }
     }
     Some(map)
 }
@@ -7707,18 +7721,43 @@ fn parse_reset_state_arg(vm: &VM, args: &[Rc<RObject>], index: usize) -> bool {
     }
 }
 
-fn class_has_method(class: &Rc<mrubyedge::yamrb::value::RClass>, name: &str) -> bool {
+fn class_find_method(
+    class: &Rc<mrubyedge::yamrb::value::RClass>,
+    name: &str,
+) -> Option<mrubyedge::yamrb::value::RProc> {
     let mut cur = Some(class.clone());
     while let Some(c) = cur {
-        if c.module.procs.borrow().contains_key(name) {
-            return true;
+        if let Some(proc_rc) = c.module.procs.borrow().get(name) {
+            return Some(proc_rc.clone());
         }
         for mixed in c.module.mixed_in_modules.borrow().iter() {
-            if mixed.procs.borrow().contains_key(name) {
-                return true;
+            if let Some(proc_rc) = mixed.procs.borrow().get(name) {
+                return Some(proc_rc.clone());
             }
         }
         cur = c.super_class.clone();
+    }
+    None
+}
+
+fn class_has_method(class: &Rc<mrubyedge::yamrb::value::RClass>, name: &str) -> bool {
+    class_find_method(class, name).is_some()
+}
+
+fn proc_accepts_one_arg(proc_obj: &mrubyedge::yamrb::value::RProc) -> bool {
+    let Some(ref irep) = proc_obj.irep else {
+        return false;
+    };
+    for op in &irep.code {
+        if matches!(op.code, mrubyedge::rite::insn::OpCode::ENTER)
+            && let Ok(a) = op.operand.as_w()
+        {
+            let required = ((a >> 18) & 0x1f) as usize;
+            let optional = ((a >> 13) & 0x1f) as usize;
+            let rest = ((a >> 12) & 0x1) as usize;
+            let post = ((a >> 7) & 0x1f) as usize;
+            return required + post <= 1 && (rest > 0 || required + optional + post >= 1);
+        }
     }
     false
 }
@@ -9369,6 +9408,7 @@ fn register_engine_api(
     input_state: Rc<RefCell<InputState>>,
     sprite_names: Rc<RefCell<HashMap<String, Vec<i32>>>>,
     map_aliases: Rc<RefCell<HashMap<char, i32>>>,
+    current_scene: Rc<RefCell<Option<Rc<RObject>>>>,
     next_scene: Rc<RefCell<Option<NextSceneRequest>>>,
     is_hot_reloading: Rc<RefCell<bool>>,
     save_store: Rc<RefCell<save::SaveStore>>,
@@ -9493,6 +9533,20 @@ fn register_engine_api(
         obj_class.clone(),
         "scene",
         Box::new(move |vm, args| scene_fn(vm, args)),
+    );
+
+    // current_scene: 現在アクティブなシーンオブジェクトを返す（未設定時は nil）
+    let current_scene_for_api = current_scene.clone();
+    mrb_define_cmethod(
+        vm,
+        obj_class.clone(),
+        "current_scene",
+        Box::new(move |_vm, _args| {
+            Ok(current_scene_for_api
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| Rc::new(RObject::nil())))
+        }),
     );
 
     // restart / reset: ゲームの先頭からのリスタートを要求する
@@ -14135,6 +14189,7 @@ pub fn render_error_overlay(err: &ScriptError) {
 pub struct GameRuntime {
     pub vm: VM,
     pub current_scene: Option<Rc<RObject>>,
+    pub current_scene_ref: Rc<RefCell<Option<Rc<RObject>>>>,
     pub next_scene: Rc<RefCell<Option<NextSceneRequest>>>,
     pub is_hot_reloading: Rc<RefCell<bool>>,
     pub sprites: Rc<RefCell<HashMap<i32, SpriteData>>>,
@@ -14315,6 +14370,7 @@ impl GameRuntime {
         let input_state = Rc::new(RefCell::new(InputState::new_with_headless(headless)));
         let sprite_names = Rc::new(RefCell::new(sprite_names_map));
         let map_aliases = Rc::new(RefCell::new(map_aliases_map));
+        let current_scene_ref = Rc::new(RefCell::new(None));
         let next_scene = Rc::new(RefCell::new(None));
         let is_hot_reloading = Rc::new(RefCell::new(false));
         let check_diagnostics = Rc::new(RefCell::new(CheckDiagnostics::default()));
@@ -14339,6 +14395,7 @@ impl GameRuntime {
             input_state.clone(),
             sprite_names.clone(),
             map_aliases.clone(),
+            current_scene_ref.clone(),
             next_scene.clone(),
             is_hot_reloading.clone(),
             save_store.clone(),
@@ -14391,6 +14448,7 @@ impl GameRuntime {
         Ok(Self {
             vm,
             current_scene: None,
+            current_scene_ref,
             next_scene,
             is_hot_reloading,
             sprites,
@@ -14537,6 +14595,7 @@ impl GameRuntime {
             self.input_state.clone(),
             self.sprite_names.clone(),
             self.map_aliases.clone(),
+            self.current_scene_ref.clone(),
             self.next_scene.clone(),
             self.is_hot_reloading.clone(),
             self.save_store.clone(),
@@ -14693,6 +14752,7 @@ impl GameRuntime {
             self.input_state.clone(),
             self.sprite_names.clone(),
             self.map_aliases.clone(),
+            self.current_scene_ref.clone(),
             self.next_scene.clone(),
             self.is_hot_reloading.clone(),
             self.save_store.clone(),
@@ -14728,7 +14788,9 @@ impl GameRuntime {
 
         // ホットリロード時に現在のシーンインスタンス（およびインスタンス変数）を維持し、新VMのクラス定義に再束縛する
         if let Some(ref current) = self.current_scene {
-            self.current_scene = Some(rebind_object_to_vm(current, &new_vm));
+            let rebound = rebind_object_to_vm(current, &new_vm);
+            self.current_scene = Some(rebound.clone());
+            *self.current_scene_ref.borrow_mut() = Some(rebound);
         }
         if let Some(ref mut req) = *self.next_scene.borrow_mut() {
             req.scene = rebind_object_to_vm(&req.scene, &new_vm);
@@ -14763,7 +14825,8 @@ impl GameRuntime {
     pub fn apply_pending_scene_transition(&mut self) {
         let req_opt = self.next_scene.borrow_mut().take();
         if let Some(req) = req_opt {
-            self.current_scene = Some(req.scene);
+            self.current_scene = Some(req.scene.clone());
+            *self.current_scene_ref.borrow_mut() = Some(req.scene);
             if req.reset_state {
                 self.reset_scene_draw_state();
             }
@@ -16232,7 +16295,11 @@ async fn run_native_with_hot_reload(
             }
 
             if trace_enabled {
-                let vars = collect_trace_vars_from_vm(&rt.vm, &trace_vars);
+                let vars = collect_trace_vars_from_vm(
+                    &rt.vm,
+                    rt.current_scene.as_ref(),
+                    &trace_vars,
+                );
                 rt.trace_state
                     .borrow_mut()
                     .end_frame(&frame_btns, frame_mouse, vars);
@@ -16856,8 +16923,16 @@ fn run_verification_hooks(
     hook_names.push("check_balance");
     let mut results = Vec::new();
     for hook_name in hook_names {
-        if class_has_method(&runtime.vm.object_class, hook_name) {
-            let val = mrb_funcall(&mut runtime.vm, None, hook_name, &[]).map_err(|_| {
+        if let Some(proc_rc) = class_find_method(&runtime.vm.object_class, hook_name) {
+            let args: Vec<Rc<RObject>> = if proc_accepts_one_arg(&proc_rc) {
+                vec![runtime
+                    .current_scene
+                    .clone()
+                    .unwrap_or_else(|| Rc::new(RObject::nil()))]
+            } else {
+                Vec::new()
+            };
+            let val = mrb_funcall(&mut runtime.vm, None, hook_name, &args).map_err(|_| {
                 let err = ScriptError::from_vm(&mut runtime.vm, hook_name);
                 format!(
                     "Verification hook `{}` failed: {}",
@@ -16978,7 +17053,11 @@ fn run_headless_check_loop_with_replay(
         }
 
         if trace_file_enabled {
-            let vars = collect_trace_vars_from_vm(&runtime.vm, replay_opts.trace_vars);
+            let vars = collect_trace_vars_from_vm(
+                &runtime.vm,
+                runtime.current_scene.as_ref(),
+                replay_opts.trace_vars,
+            );
             runtime
                 .trace_state
                 .borrow_mut()
