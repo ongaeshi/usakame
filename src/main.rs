@@ -4619,6 +4619,7 @@ impl TraceState {
 
 fn collect_trace_vars_from_vm(
     vm: &VM,
+    current_scene: Option<&Rc<RObject>>,
     trace_vars: &[String],
 ) -> Option<std::collections::BTreeMap<String, save::SaveValue>> {
     if trace_vars.is_empty() {
@@ -4626,13 +4627,26 @@ fn collect_trace_vars_from_vm(
     }
     let mut map = std::collections::BTreeMap::new();
     for var_name in trace_vars {
-        let key = var_name.trim_start_matches('$').to_string();
-        let val = vm
-            .globals
-            .get(var_name)
-            .and_then(|obj| robject_to_save_value(obj.as_ref(), 0).ok())
-            .unwrap_or(save::SaveValue::Null);
-        map.insert(key, val);
+        if var_name.starts_with('@') {
+            let val = current_scene
+                .and_then(|scene| {
+                    scene
+                        .ivar
+                        .borrow()
+                        .get(var_name)
+                        .and_then(|obj| robject_to_save_value(obj.as_ref(), 0).ok())
+                })
+                .unwrap_or(save::SaveValue::Null);
+            map.insert(var_name.clone(), val);
+        } else {
+            let key = var_name.trim_start_matches('$').to_string();
+            let val = vm
+                .globals
+                .get(var_name)
+                .and_then(|obj| robject_to_save_value(obj.as_ref(), 0).ok())
+                .unwrap_or(save::SaveValue::Null);
+            map.insert(key, val);
+        }
     }
     Some(map)
 }
@@ -7644,18 +7658,43 @@ fn parse_reset_state_arg(vm: &VM, args: &[Rc<RObject>], index: usize) -> bool {
     }
 }
 
-fn class_has_method(class: &Rc<mrubyedge::yamrb::value::RClass>, name: &str) -> bool {
+fn class_find_method(
+    class: &Rc<mrubyedge::yamrb::value::RClass>,
+    name: &str,
+) -> Option<mrubyedge::yamrb::value::RProc> {
     let mut cur = Some(class.clone());
     while let Some(c) = cur {
-        if c.module.procs.borrow().contains_key(name) {
-            return true;
+        if let Some(proc_rc) = c.module.procs.borrow().get(name) {
+            return Some(proc_rc.clone());
         }
         for mixed in c.module.mixed_in_modules.borrow().iter() {
-            if mixed.procs.borrow().contains_key(name) {
-                return true;
+            if let Some(proc_rc) = mixed.procs.borrow().get(name) {
+                return Some(proc_rc.clone());
             }
         }
         cur = c.super_class.clone();
+    }
+    None
+}
+
+fn class_has_method(class: &Rc<mrubyedge::yamrb::value::RClass>, name: &str) -> bool {
+    class_find_method(class, name).is_some()
+}
+
+fn proc_accepts_one_arg(proc_obj: &mrubyedge::yamrb::value::RProc) -> bool {
+    let Some(ref irep) = proc_obj.irep else {
+        return false;
+    };
+    for op in &irep.code {
+        if matches!(op.code, mrubyedge::rite::insn::OpCode::ENTER)
+            && let Ok(a) = op.operand.as_w()
+        {
+            let required = ((a >> 18) & 0x1f) as usize;
+            let optional = ((a >> 13) & 0x1f) as usize;
+            let rest = ((a >> 12) & 0x1) as usize;
+            let post = ((a >> 7) & 0x1f) as usize;
+            return required + post <= 1 && (rest > 0 || required + optional + post >= 1);
+        }
     }
     false
 }
@@ -9306,6 +9345,7 @@ fn register_engine_api(
     input_state: Rc<RefCell<InputState>>,
     sprite_names: Rc<RefCell<HashMap<String, Vec<i32>>>>,
     map_aliases: Rc<RefCell<HashMap<char, i32>>>,
+    current_scene: Rc<RefCell<Option<Rc<RObject>>>>,
     next_scene: Rc<RefCell<Option<NextSceneRequest>>>,
     is_hot_reloading: Rc<RefCell<bool>>,
     save_store: Rc<RefCell<save::SaveStore>>,
@@ -9430,6 +9470,20 @@ fn register_engine_api(
         obj_class.clone(),
         "scene",
         Box::new(move |vm, args| scene_fn(vm, args)),
+    );
+
+    // current_scene: 現在アクティブなシーンオブジェクトを返す（未設定時は nil）
+    let current_scene_for_api = current_scene.clone();
+    mrb_define_cmethod(
+        vm,
+        obj_class.clone(),
+        "current_scene",
+        Box::new(move |_vm, _args| {
+            Ok(current_scene_for_api
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| Rc::new(RObject::nil())))
+        }),
     );
 
     // restart / reset: ゲームの先頭からのリスタートを要求する
@@ -14072,6 +14126,7 @@ pub fn render_error_overlay(err: &ScriptError) {
 pub struct GameRuntime {
     pub vm: VM,
     pub current_scene: Option<Rc<RObject>>,
+    pub current_scene_ref: Rc<RefCell<Option<Rc<RObject>>>>,
     pub next_scene: Rc<RefCell<Option<NextSceneRequest>>>,
     pub is_hot_reloading: Rc<RefCell<bool>>,
     pub sprites: Rc<RefCell<HashMap<i32, SpriteData>>>,
@@ -14103,6 +14158,7 @@ pub struct GameRuntime {
     initial_globals: HashMap<String, Rc<RObject>>,
     initial_tail_maps: HashMap<String, Tilemap>,
     headless: bool,
+    no_draw: bool,
     base_dir: Option<std::path::PathBuf>,
     ephemeral_save_unless_env: bool,
 }
@@ -14169,9 +14225,31 @@ impl GameRuntime {
         base_dir: Option<&std::path::Path>,
         ephemeral_save_unless_env: bool,
     ) -> Result<Self, ScriptError> {
+        Self::new_with_named_args_and_no_draw(
+            tail_data,
+            mrb_bytes,
+            headless,
+            script_args,
+            named_args,
+            base_dir,
+            ephemeral_save_unless_env,
+            false,
+        )
+    }
+
+    pub fn new_with_named_args_and_no_draw(
+        tail_data: &str,
+        mrb_bytes: &[u8],
+        headless: bool,
+        script_args: &[String],
+        named_args: &std::collections::BTreeMap<String, String>,
+        base_dir: Option<&std::path::Path>,
+        ephemeral_save_unless_env: bool,
+        no_draw: bool,
+    ) -> Result<Self, ScriptError> {
         let (mut sprites_map, mut banks_map, palettes_map, sprite_names_map) =
             parse_tail_resources_full(tail_data, base_dir);
-        let mut bgs_map = bg::parse_tail_bgs(tail_data, base_dir);
+        let mut bgs_map = bg::parse_tail_bgs_with_options(tail_data, base_dir, no_draw);
         static EMPTY_ALIASES: std::sync::LazyLock<HashMap<char, i32>> = std::sync::LazyLock::new(HashMap::new);
         let (parsed_store, map_aliases_map) = parse_tail_maps_and_objects(tail_data, &EMPTY_ALIASES, &sprite_names_map);
         let tail_objects = parsed_store
@@ -14229,6 +14307,7 @@ impl GameRuntime {
         let input_state = Rc::new(RefCell::new(InputState::new_with_headless(headless)));
         let sprite_names = Rc::new(RefCell::new(sprite_names_map));
         let map_aliases = Rc::new(RefCell::new(map_aliases_map));
+        let current_scene_ref = Rc::new(RefCell::new(None));
         let next_scene = Rc::new(RefCell::new(None));
         let is_hot_reloading = Rc::new(RefCell::new(false));
         let check_diagnostics = Rc::new(RefCell::new(CheckDiagnostics::default()));
@@ -14253,6 +14332,7 @@ impl GameRuntime {
             input_state.clone(),
             sprite_names.clone(),
             map_aliases.clone(),
+            current_scene_ref.clone(),
             next_scene.clone(),
             is_hot_reloading.clone(),
             save_store.clone(),
@@ -14305,6 +14385,7 @@ impl GameRuntime {
         Ok(Self {
             vm,
             current_scene: None,
+            current_scene_ref,
             next_scene,
             is_hot_reloading,
             sprites,
@@ -14336,6 +14417,7 @@ impl GameRuntime {
             initial_globals,
             initial_tail_maps,
             headless,
+            no_draw,
             base_dir: base_dir.map(|p| p.to_path_buf()),
             ephemeral_save_unless_env,
         })
@@ -14355,7 +14437,7 @@ impl GameRuntime {
 
     /// ランタイムを初期状態から再生成してリスタートする（トップレベルを再実行し、グローバル変数も初期化）
     pub fn restart(&mut self, tail_data: &str, mrb_bytes: &[u8]) -> Result<(), ScriptError> {
-        let new_rt = Self::new_with_named_args(
+        let new_rt = Self::new_with_named_args_and_no_draw(
             tail_data,
             mrb_bytes,
             self.headless,
@@ -14363,6 +14445,7 @@ impl GameRuntime {
             &self.named_args,
             self.base_dir.as_deref(),
             self.ephemeral_save_unless_env,
+            self.no_draw,
         )?;
         if *self.config.borrow() != AppConfig::default() {
             let cfg = self.config.borrow().clone();
@@ -14380,7 +14463,11 @@ impl GameRuntime {
     pub fn hot_reload(&mut self, new_tail_data: &str, new_mrb_bytes: &[u8]) -> Result<(), ScriptError> {
         let (mut new_sprites_map, mut new_banks_map, new_palettes_map, new_names_map) =
             parse_tail_resources_full(new_tail_data, self.base_dir.as_deref());
-        let mut new_bgs_map = bg::parse_tail_bgs(new_tail_data, self.base_dir.as_deref());
+        let mut new_bgs_map = bg::parse_tail_bgs_with_options(
+            new_tail_data,
+            self.base_dir.as_deref(),
+            self.no_draw,
+        );
         static EMPTY_ALIASES: std::sync::LazyLock<HashMap<char, i32>> = std::sync::LazyLock::new(HashMap::new);
         let (new_parsed_store, new_aliases_map) =
             parse_tail_maps_and_objects(new_tail_data, &EMPTY_ALIASES, &new_names_map);
@@ -14445,6 +14532,7 @@ impl GameRuntime {
             self.input_state.clone(),
             self.sprite_names.clone(),
             self.map_aliases.clone(),
+            self.current_scene_ref.clone(),
             self.next_scene.clone(),
             self.is_hot_reloading.clone(),
             self.save_store.clone(),
@@ -14601,6 +14689,7 @@ impl GameRuntime {
             self.input_state.clone(),
             self.sprite_names.clone(),
             self.map_aliases.clone(),
+            self.current_scene_ref.clone(),
             self.next_scene.clone(),
             self.is_hot_reloading.clone(),
             self.save_store.clone(),
@@ -14636,7 +14725,9 @@ impl GameRuntime {
 
         // ホットリロード時に現在のシーンインスタンス（およびインスタンス変数）を維持し、新VMのクラス定義に再束縛する
         if let Some(ref current) = self.current_scene {
-            self.current_scene = Some(rebind_object_to_vm(current, &new_vm));
+            let rebound = rebind_object_to_vm(current, &new_vm);
+            self.current_scene = Some(rebound.clone());
+            *self.current_scene_ref.borrow_mut() = Some(rebound);
         }
         if let Some(ref mut req) = *self.next_scene.borrow_mut() {
             req.scene = rebind_object_to_vm(&req.scene, &new_vm);
@@ -14671,7 +14762,8 @@ impl GameRuntime {
     pub fn apply_pending_scene_transition(&mut self) {
         let req_opt = self.next_scene.borrow_mut().take();
         if let Some(req) = req_opt {
-            self.current_scene = Some(req.scene);
+            self.current_scene = Some(req.scene.clone());
+            *self.current_scene_ref.borrow_mut() = Some(req.scene);
             if req.reset_state {
                 self.reset_scene_draw_state();
             }
@@ -16140,7 +16232,11 @@ async fn run_native_with_hot_reload(
             }
 
             if trace_enabled {
-                let vars = collect_trace_vars_from_vm(&rt.vm, &trace_vars);
+                let vars = collect_trace_vars_from_vm(
+                    &rt.vm,
+                    rt.current_scene.as_ref(),
+                    &trace_vars,
+                );
                 rt.trace_state
                     .borrow_mut()
                     .end_frame(&frame_btns, frame_mouse, vars);
@@ -16764,8 +16860,16 @@ fn run_verification_hooks(
     hook_names.push("check_balance");
     let mut results = Vec::new();
     for hook_name in hook_names {
-        if class_has_method(&runtime.vm.object_class, hook_name) {
-            let val = mrb_funcall(&mut runtime.vm, None, hook_name, &[]).map_err(|_| {
+        if let Some(proc_rc) = class_find_method(&runtime.vm.object_class, hook_name) {
+            let args: Vec<Rc<RObject>> = if proc_accepts_one_arg(&proc_rc) {
+                vec![runtime
+                    .current_scene
+                    .clone()
+                    .unwrap_or_else(|| Rc::new(RObject::nil()))]
+            } else {
+                Vec::new()
+            };
+            let val = mrb_funcall(&mut runtime.vm, None, hook_name, &args).map_err(|_| {
                 let err = ScriptError::from_vm(&mut runtime.vm, hook_name);
                 format!(
                     "Verification hook `{}` failed: {}",
@@ -16886,7 +16990,11 @@ fn run_headless_check_loop_with_replay(
         }
 
         if trace_file_enabled {
-            let vars = collect_trace_vars_from_vm(&runtime.vm, replay_opts.trace_vars);
+            let vars = collect_trace_vars_from_vm(
+                &runtime.vm,
+                runtime.current_scene.as_ref(),
+                replay_opts.trace_vars,
+            );
             runtime
                 .trace_state
                 .borrow_mut()
@@ -17070,7 +17178,7 @@ pub fn verify_ruby_script_file_headless_with_report(
         engine_srand(s);
     }
     let (source, tail_data, mrb_bytes) = cli::compile_ruby_script_file(path)?;
-    let mut runtime = GameRuntime::new_with_named_args(
+    let mut runtime = GameRuntime::new_with_named_args_and_no_draw(
         &tail_data,
         &mrb_bytes,
         true,
@@ -17078,6 +17186,7 @@ pub fn verify_ruby_script_file_headless_with_report(
         named_args,
         path.parent(),
         false,
+        replay_opts.no_draw,
     )
     .map_err(|e| e.full_message)?;
     verify_sound_definitions_and_calls(&source, &tail_data, &runtime)?;
@@ -17109,7 +17218,7 @@ pub fn verify_ruby_script_file_headless_multi_seed(
             let run_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                 || -> Result<(u64, HeadlessCheckReport), String> {
                     engine_srand(seed);
-                    let mut runtime = GameRuntime::new_with_named_args(
+                    let mut runtime = GameRuntime::new_with_named_args_and_no_draw(
                         &tail_data,
                         &mrb_bytes,
                         true,
@@ -17117,6 +17226,7 @@ pub fn verify_ruby_script_file_headless_multi_seed(
                         named_args,
                         path.parent(),
                         false,
+                        replay_opts.no_draw,
                     )
                     .map_err(|e| format!("[seed={}] {}", seed, e.full_message))?;
 

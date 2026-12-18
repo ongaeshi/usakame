@@ -37,6 +37,8 @@ Usakame では、シンプルなトップレベル関数によるループのほ
 * **描画ステートの自動リセット（`reset_state: true`）**:
   * デフォルト（`reset_state: true`）では、シーン遷移時にエンジン側の描画ステート（`camera()`, `clip()`, `pal()`）が初期状態にリセットされます。
   * 前のシーンの描画設定（カメラ位置やカラーパレット置換）を引き継ぎたい場合は、`run(new_scene, reset_state: false)` と指定します。
+* **アクティブシーンの参照（`current_scene`）**:
+  * `current_scene` を呼ぶと現在アクティブなシーンオブジェクトを返します（シーン未設定時やトップレベル実行時は `nil`）。検証フックや共通ヘルパーからシーン状態を参照したい場合に便利です。
 
 ```ruby
 class TitleScene
@@ -266,9 +268,9 @@ $init_scene  = arg(:scene, :title)  # => :boss (Symbol)
   * `uk run game.rb --gif [out.gif] -f 180 --start-frame 30 -g` で指定フレーム区間（30FPS換算）のアニメーション GIF を自動録画して終了します（パス省略時は `screenshots/screenshot_001.gif` の空き連番へ保存、`-g` でガチャキー自動連打も併用可能）。
   * `uk run game.rb --strip [out.png] --frames 60..240 --step 15` で指定区間の画面を `--step` フレーム間隔（デフォルト `15`、`--frames` 省略時は `120`）でキャプチャし、各コマにフレーム番号ラベル（`#60`, `#75` 等）を付けたグリッド状のコンタクトシート PNG を 1 枚に合成して終了します（出力パス省略時は `screenshots/<stem>_strip_001.png` の空き連番へ保存）。
   * `uk run game.rb --capture-on boss_spawn,upgrade [-f 600] [--strip [out.png]]` で `trace_event(:name)` が初回発火したフレームの仮想画面を自動撮影します（通常時は `screenshots/<stem>_event_<name>_f<frame>.png` に保存、`--strip` 併用時は発火フレームを 1 枚のコンタクトシート PNG に合成）。全対象イベントを撮影するか上限フレーム（デフォルト `600`）に達すると自動終了します。
-  * `uk check` / `uk run` ともに `--inputs <play.json>`（`frame` / `frames` 単位の `btns`, `mouse`, `click` 指定による決定論的入力再生）、`--seed <N>`（乱数シード固定、`--inputs` 指定時は未指定でも固定シード初期化）、`--trace <trace.json>`（`trace()` / `trace_event()` / `--trace-vars px,py,hp` のフレーム履歴 JSON 出力）を併用できます。
+  * `uk check` / `uk run` ともに `--inputs <play.json>`（`frame` / `frames` 単位の `btns`, `mouse`, `click` 指定による決定論的入力再生）、`--seed <N>`（乱数シード固定、`--inputs` 指定時は未指定でも固定シード初期化）、`--trace <trace.json>`（`trace()` / `trace_event()` / `--trace-vars px,py,hp` / `--trace-vars @px,@py,@hp` のフレーム履歴 JSON 出力。`@` 付き変数名はアクティブな `current_scene` のインスタンス変数を自動サンプリング）を併用できます。
   * `uk run game.rb --record [play.json] [--seed <N>]` を指定すると、人間プレイのボタン・マウス入力と使用シードを自動ランレングス圧縮（連続フレームは `"frames": "12..28"`、単発は `"frame": 10`、無入力省略）し、`--inputs` でそのまま再生可能な JSON として保存します（パス省略時は `screenshots/<stem>_record_001.json` へ自動連番保存。ウィンドウを閉じるか `F10` キーで保存、`--inputs` との同時指定は不可）。
-  * `uk check game.rb --stats`（`--gacha` / `--inputs` / `--arg` と併用可）を指定すると、シーン／ステージ別の滞在フレーム数、`trace_event` 回数、初回死亡フレーム（`trace_event(:dead)` 初回発火時の `time_to_first_death`）、1フレームあたりの `spr` 描画数・SFX 発火数・Idle 率を標準出力へサマリ出力します。また、スクリプトに `def uk_verify_once` / `def uk_verify` / `def check_balance` を定義しておくと `uk check` 時に自動実行され、例外または `false` を返した場合に検証失敗として検出できます（`uk_verify_once` は `--seeds` 実行時に先頭シードのみ 1 回実行され、BFS ソルバー等の重い静的検証の重複を回避できます）。
+  * `uk check game.rb --stats`（`--gacha` / `--inputs` / `--arg` と併用可）を指定すると、シーン／ステージ別の滞在フレーム数、`trace_event` 回数、初回死亡フレーム（`trace_event(:dead)` 初回発火時の `time_to_first_death`）、1フレームあたりの `spr` 描画数・SFX 発火数・Idle 率を標準出力へサマリ出力します。また、スクリプトに `def uk_verify_once` / `def uk_verify` / `def check_balance` を定義しておくと `uk check` 時に自動実行され、例外または `false` を返した場合に検証失敗として検出できます（`uk_verify_once` は `--seeds` 実行時に先頭シードのみ 1 回実行され、BFS ソルバー等の重い静的検証の重複を回避できます）。引数を 1 つ取る形式（`def uk_verify(scene)` / `def check_balance(scene)` / `def uk_verify_once(scene)`）にすると、`current_scene`（未設定時は `nil`）が自動で渡されます。
   * `uk check game.rb --seeds <spec> [--jobs <N|auto>] [--no-draw] [--stats]` を指定すると、単一プロセス内でスクリプトを 1 回だけコンパイルしたうえで複数シード（`1..20` / `1..=20` / `1,2,5`、`--seed` との同時指定は不可）を実行し、全シードのフレーム数・Idle 率・`time_to_first_death`（`dead_seeds` 比率付き）・`trace_event` 回数・検証フック返却 Hash 数値項目の **mean / min / max / median** を集約出力します。`--jobs N`（`-j N` / `--jobs auto`）でシードをマルチスレッド並列実行でき（スレッド独立の決定論 PRNG により `--jobs 1` と同一結果を保証）、`--no-draw` 併用時は `draw` をスキップして高速実行します（描画依存メトリクスは `N/A (no-draw)` 表記）。
 
 ### 2.7 背景描画 API（`bg` / `@BG`）

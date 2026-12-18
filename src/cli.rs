@@ -278,7 +278,7 @@ USAGE:
         --record [play.json]            Record human gameplay inputs to --inputs-compatible JSON
         --seed <N>                      Fix random seed for deterministic execution
         --trace <trace.json>            Record per-frame inputs, states, and events to JSON
-        --trace-vars <v1,v2,...>        Auto-sample global variables each frame into trace JSON
+        --trace-vars <v1,v2,...>        Auto-sample global or scene @ivar variables each frame into trace JSON
         --capture-on <ev1,ev2,...>      Auto-save PNG (or --strip) when trace_event(:name) fires (default: 600F max)
     uk run-with-edit [script.rb]        Run game and editors simultaneously with live sync
     uk edit [spr|map|all] [script.rb]   Launch built-in Sprite / Tilemap Editor (default: spr)
@@ -316,7 +316,7 @@ USAGE:
         -j, --jobs <N|auto>             Number of parallel worker threads for --seeds (default: 1)
         --no-draw                       Skip draw() calls in headless loop for fast logic simulation
         --trace <trace.json>            Record per-frame inputs, states, and events to JSON
-        --trace-vars <v1,v2,...>        Auto-sample global variables each frame into trace JSON
+        --trace-vars <v1,v2,...>        Auto-sample global or scene @ivar variables each frame into trace JSON
         --capture-on <ev1,ev2,...>      Auto-save PNG (or --strip) when trace_event(:name) fires (default: 600F max)
     uk build [script.rb] [-o <output>]  Build a standalone single binary from script
     uk browser [script.rb|dir] [options] Run script or exported static dir in browser
@@ -1106,7 +1106,7 @@ fn parse_trace_vars_spec(spec: &str, out: &mut Vec<String>) -> Result<(), String
         if trimmed.is_empty() {
             continue;
         }
-        let normalized = if trimmed.starts_with('$') {
+        let normalized = if trimmed.starts_with('$') || trimmed.starts_with('@') {
             trimmed.to_string()
         } else {
             format!("${}", trimmed)

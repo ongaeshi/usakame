@@ -11560,3 +11560,484 @@ fn test_phase6_phase_d_opaque_frame_alpha_protection() {
     assert_eq!(&frame[8..12], &[50, 100, 25, 255]);
     assert_eq!(&frame[12..16], &[0, 0, 0, 255]);
 }
+
+#[test]
+fn test_bg_no_draw_skips_decode_and_validates_header() {
+    let temp_dir = std::env::temp_dir().join("usakame_test_bg_no_draw");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let jpg_bytes = include_bytes!("../assets/bg/sky.jpg");
+    std::fs::write(temp_dir.join("valid.jpg"), jpg_bytes).unwrap();
+    std::fs::write(temp_dir.join("invalid.jpg"), b"not a valid jpeg file").unwrap();
+
+    // PNG ヘッダ検証用ファイル
+    let (png_bytes, _, _) = encode_screenshot_png(&[255, 0, 0, 255], 1, 1, 1).unwrap();
+    std::fs::write(temp_dir.join("valid.png"), &png_bytes).unwrap();
+
+    let tail = "@BG :ok_jpg valid.jpg\n@BG :ok_png valid.png\n@BG :bad_jpg invalid.jpg\n";
+    let bgs = bg::parse_tail_bgs_with_options(tail, Some(&temp_dir), true);
+
+    let ok_jpg = bgs.get("ok_jpg").expect("valid.jpg should pass header check");
+    assert!(
+        ok_jpg.rgba.is_empty(),
+        "no-draw mode should skip pixel decoding and keep rgba empty"
+    );
+
+    let ok_png = bgs.get("ok_png").expect("valid.png should pass header check");
+    assert_eq!((ok_png.width, ok_png.height), (1, 1));
+    assert!(ok_png.rgba.is_empty());
+
+    assert!(
+        !bgs.contains_key("bad_jpg"),
+        "invalid.jpg should fail header validation in no-draw mode"
+    );
+
+    // validate_image_header 単体テスト
+    assert!(bg::validate_image_header(jpg_bytes, Some(ImageFormat::Jpeg)).is_ok());
+    assert!(bg::validate_image_header(&png_bytes, Some(ImageFormat::Png)).is_ok());
+    assert!(bg::validate_image_header(b"GIF89a\x10\x00\x20\x00", Some(ImageFormat::Gif)).is_ok());
+    assert!(bg::validate_image_header(&[b'B', b'M', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], Some(ImageFormat::Bmp)).is_ok());
+    assert!(bg::validate_image_header(b"invalid", Some(ImageFormat::Jpeg)).is_err());
+    assert!(bg::validate_image_header(b"invalid", None).is_err());
+
+    // ヘッドレス検証 API (no_draw: true, 単一 & 並列 multi_seed) の結合テスト
+    let script_path = temp_dir.join("bg_no_draw_game.rb");
+    let script = r#"
+def update
+end
+def draw
+  cls(0)
+  bg(:ok_jpg)
+end
+__END__
+@BG :ok_jpg valid.jpg
+"#;
+    std::fs::write(&script_path, script).unwrap();
+
+    let single_opts = HeadlessReplayOptions {
+        no_draw: true,
+        ..HeadlessReplayOptions::default()
+    };
+    let report = verify_ruby_script_file_headless_with_report(
+        &script_path,
+        10,
+        false,
+        &[],
+        &std::collections::BTreeMap::new(),
+        &single_opts,
+    )
+    .expect("single-seed no_draw with @BG should succeed");
+    assert!(report.warnings.is_empty());
+
+    let multi_opts = HeadlessReplayOptions {
+        no_draw: true,
+        stats: true,
+        ..HeadlessReplayOptions::default()
+    };
+    let multi_report = verify_ruby_script_file_headless_multi_seed(
+        &script_path,
+        10,
+        false,
+        &[],
+        &std::collections::BTreeMap::new(),
+        &[1, 2, 3, 4],
+        &multi_opts,
+        2,
+    )
+    .expect("multi-seed no_draw with @BG should succeed");
+    assert_eq!(multi_report.seed_reports.len(), 4);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+
+#[test]
+fn test_bg_decode_cache_and_thread_safety() {
+    let temp_dir = std::env::temp_dir().join("usakame_test_bg_cache");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let jpg_bytes = include_bytes!("../assets/bg/city.jpg");
+    std::fs::write(temp_dir.join("cached_city.jpg"), jpg_bytes).unwrap();
+
+    let tail = "@BG :city cached_city.jpg\n";
+    let bgs1 = bg::parse_tail_bgs(tail, Some(&temp_dir));
+    let img1 = bgs1.get("city").expect("first load should succeed");
+    assert_eq!((img1.width, img1.height), (448, 256));
+    assert_eq!(img1.rgba.len(), 448 * 256 * 4);
+
+    let bgs2 = bg::parse_tail_bgs(tail, Some(&temp_dir));
+    let img2 = bgs2.get("city").expect("second load should succeed");
+    assert!(
+        std::sync::Arc::ptr_eq(&img1.rgba, &img2.rgba),
+        "repeated file load should share decoded rgba buffer via process cache"
+    );
+
+    // Base64 インライン版でも同一バイト列キャッシュが効くこと
+    let inlined = bundle::inline_bank_file_paths_in_tail(tail, &temp_dir);
+    let b64_1 = bg::parse_tail_bgs(&inlined, None);
+    let b64_2 = bg::parse_tail_bgs(&inlined, None);
+    let b64_img1 = b64_1.get("city").expect("base64 load 1 should succeed");
+    let b64_img2 = b64_2.get("city").expect("base64 load 2 should succeed");
+    assert!(
+        std::sync::Arc::ptr_eq(&b64_img1.rgba, &b64_img2.rgba),
+        "repeated base64 load should share decoded rgba buffer via process cache"
+    );
+
+    // 複数スレッドからの同時アクセスでも安全に同一キャッシュを共有すること
+    let thread_results: Vec<bg::BgImage> = std::thread::scope(|s| {
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let dir_ref = &temp_dir;
+            handles.push(s.spawn(move || {
+                let bgs = bg::parse_tail_bgs(tail, Some(dir_ref));
+                bgs.get("city").expect("thread load should succeed").clone()
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for t_img in &thread_results {
+        assert!(std::sync::Arc::ptr_eq(&img1.rgba, &t_img.rgba));
+    }
+
+    // 描画あり (--no-draw なし) の並列 multi_seed 実行も安全に通ること
+    let script_path = temp_dir.join("bg_draw_game.rb");
+    let script = r#"
+def update
+end
+def draw
+  cls(0)
+  bg(:city)
+end
+__END__
+@BG :city cached_city.jpg
+"#;
+    std::fs::write(&script_path, script).unwrap();
+    let multi_opts = HeadlessReplayOptions {
+        no_draw: false,
+        stats: true,
+        ..HeadlessReplayOptions::default()
+    };
+    let multi_report = verify_ruby_script_file_headless_multi_seed(
+        &script_path,
+        10,
+        false,
+        &[],
+        &std::collections::BTreeMap::new(),
+        &[1, 2, 3, 4],
+        &multi_opts,
+        4,
+    )
+    .expect("multi-seed with draw and @BG cache should succeed");
+    assert_eq!(multi_report.seed_reports.len(), 4);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_current_scene_api_and_verify_hooks_with_scene() {
+    use std::collections::BTreeMap;
+    let temp_dir = std::env::temp_dir().join("usakame_test_current_scene_hooks");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    // 1. No active scene: current_scene is nil, 1-arg hooks receive nil
+    let no_scene_path = temp_dir.join("no_scene.rb");
+    std::fs::write(
+        &no_scene_path,
+        r#"
+$seen_in_update = :unset
+def update
+  $seen_in_update = current_scene
+end
+def draw; cls(0); end
+def uk_verify(scene)
+  raise "expected nil scene" unless scene.nil?
+  raise "expected nil current_scene" unless current_scene.nil?
+  raise "expected nil in update" unless $seen_in_update.nil?
+  true
+end
+def check_balance(scene)
+  { has_scene: scene.nil? ? 0 : 1 }
+end
+"#,
+    )
+    .unwrap();
+    let rep_no_scene = verify_ruby_script_file_headless_with_report(
+        &no_scene_path,
+        3,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions {
+            stats: true,
+            ..HeadlessReplayOptions::default()
+        },
+    )
+    .expect("no-scene 1-arg hooks should succeed");
+    let stats_no_scene = rep_no_scene.stats.unwrap();
+    assert_eq!(stats_no_scene.verify_hook_results.len(), 2);
+
+    // 2. Active class-based scene: 1-arg uk_verify_once(scene), uk_verify(scene), check_balance(scene)
+    let scene_hooks_path = temp_dir.join("scene_hooks.rb");
+    std::fs::write(
+        &scene_hooks_path,
+        r#"
+class PlayScene
+  attr_reader :px, :hp, :ticks
+  def initialize
+    @px = 10
+    @hp = 3
+    @ticks = 0
+  end
+  def update
+    @ticks += 1
+    @px += 2
+    raise "current_scene mismatch" unless current_scene.is_a?(PlayScene) && current_scene.px == @px
+  end
+  def draw
+    cls(1)
+  end
+end
+
+def uk_verify_once(scene)
+  raise "expected PlayScene in uk_verify_once" unless scene.is_a?(PlayScene)
+  true
+end
+
+def uk_verify(scene)
+  raise "expected PlayScene in uk_verify" unless scene.is_a?(PlayScene)
+  raise "current_scene mismatch" unless current_scene.is_a?(PlayScene) && current_scene.px == scene.px
+  raise "unexpected px=#{scene.px}" unless scene.px == 20
+  true
+end
+
+def check_balance(scene)
+  { px: scene.px, hp: scene.hp, ticks: scene.ticks }
+end
+
+run PlayScene.new
+"#,
+    )
+    .unwrap();
+    let rep_scene = verify_ruby_script_file_headless_with_report(
+        &scene_hooks_path,
+        5,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions {
+            stats: true,
+            ..HeadlessReplayOptions::default()
+        },
+    )
+    .expect("1-arg scene hooks should succeed");
+    let stats_scene = rep_scene.stats.unwrap();
+    assert_eq!(stats_scene.verify_hook_results.len(), 3);
+    assert_eq!(stats_scene.verify_hook_results[0].0, "uk_verify_once");
+    assert_eq!(stats_scene.verify_hook_results[1].0, "uk_verify");
+    assert_eq!(stats_scene.verify_hook_results[2].0, "check_balance");
+
+    // 3. 0-arg backward compatibility with current_scene helper inside hook
+    let zero_arg_path = temp_dir.join("zero_arg_hooks.rb");
+    std::fs::write(
+        &zero_arg_path,
+        r#"
+class MiniScene
+  attr_reader :score
+  def initialize
+    @score = 42
+  end
+  def update; end
+  def draw; cls(0); end
+end
+
+def uk_verify
+  raise "expected MiniScene" unless current_scene.is_a?(MiniScene)
+  true
+end
+
+def check_balance
+  { score: current_scene.score }
+end
+
+run MiniScene.new
+"#,
+    )
+    .unwrap();
+    let rep_zero = verify_ruby_script_file_headless_with_report(
+        &zero_arg_path,
+        2,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions {
+            stats: true,
+            ..HeadlessReplayOptions::default()
+        },
+    )
+    .expect("0-arg hooks with current_scene should succeed");
+    assert_eq!(rep_zero.stats.unwrap().verify_hook_results.len(), 2);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_trace_vars_ivar_and_cli_parsing() {
+    use std::collections::BTreeMap;
+    let act = cli::parse_cli_args(
+        [
+            "uk",
+            "check",
+            "game.rb",
+            "--trace",
+            "trace.json",
+            "--trace-vars",
+            "@px,@py,score,$hp",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    match act {
+        cli::CliAction::Check { trace_vars, .. } => {
+            assert_eq!(
+                trace_vars,
+                vec![
+                    "@px".to_string(),
+                    "@py".to_string(),
+                    "$score".to_string(),
+                    "$hp".to_string(),
+                ]
+            );
+        }
+        other => panic!("unexpected action: {:?}", other),
+    }
+
+    let temp_dir = std::env::temp_dir().join("usakame_test_trace_vars_ivar");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    // Class-based scene with @px, @py and global $score
+    let script_path = temp_dir.join("scene_trace.rb");
+    let trace_path = temp_dir.join("trace.json");
+    std::fs::write(
+        &script_path,
+        r#"
+$score = 100
+class HeroScene
+  def initialize
+    @px = 10
+    @py = 20
+  end
+  def update
+    @px += 5
+    @py -= 2
+    $score += 10
+  end
+  def draw
+    cls(0)
+  end
+end
+run HeroScene.new
+"#,
+    )
+    .unwrap();
+
+    let trace_vars = vec![
+        "@px".to_string(),
+        "@py".to_string(),
+        "@missing".to_string(),
+        "$score".to_string(),
+    ];
+    verify_ruby_script_file_headless_with_report(
+        &script_path,
+        3,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions {
+            inputs: None,
+            seed: Some(1),
+            trace_output: Some(&trace_path),
+            trace_vars: &trace_vars,
+            stats: false,
+            no_draw: true,
+        },
+    )
+    .expect("trace_vars with @ivar should succeed");
+
+    let trace_json = std::fs::read_to_string(&trace_path).unwrap();
+    let parsed = save::SaveValue::from_json_str(&trace_json).unwrap();
+    let frames = match parsed {
+        save::SaveValue::Object(ref root) => match root.get("frames") {
+            Some(save::SaveValue::Array(arr)) => arr.clone(),
+            other => panic!("expected frames array, got {:?}", other),
+        },
+        other => panic!("expected root object, got {:?}", other),
+    };
+    assert_eq!(frames.len(), 3);
+    if let save::SaveValue::Object(ref f0) = frames[0]
+        && let Some(save::SaveValue::Object(vars0)) = f0.get("vars")
+    {
+        assert_eq!(vars0.get("@px"), Some(&save::SaveValue::Int(15)));
+        assert_eq!(vars0.get("@py"), Some(&save::SaveValue::Int(18)));
+        assert_eq!(vars0.get("@missing"), Some(&save::SaveValue::Null));
+        assert_eq!(vars0.get("score"), Some(&save::SaveValue::Int(110)));
+    } else {
+        panic!("expected vars in frame 0: {:?}", frames[0]);
+    }
+    if let save::SaveValue::Object(ref f2) = frames[2]
+        && let Some(save::SaveValue::Object(vars2)) = f2.get("vars")
+    {
+        assert_eq!(vars2.get("@px"), Some(&save::SaveValue::Int(25)));
+        assert_eq!(vars2.get("@py"), Some(&save::SaveValue::Int(14)));
+        assert_eq!(vars2.get("score"), Some(&save::SaveValue::Int(130)));
+    } else {
+        panic!("expected vars in frame 2: {:?}", frames[2]);
+    }
+
+    // Without active scene, @px should be Null
+    let no_scene_path = temp_dir.join("no_scene_trace.rb");
+    let no_scene_trace = temp_dir.join("no_scene_trace.json");
+    std::fs::write(
+        &no_scene_path,
+        r#"
+$score = 7
+def update; end
+def draw; cls(0); end
+"#,
+    )
+    .unwrap();
+    let vars_no_scene = vec!["@px".to_string(), "$score".to_string()];
+    verify_ruby_script_file_headless_with_report(
+        &no_scene_path,
+        1,
+        false,
+        &[],
+        &BTreeMap::new(),
+        &HeadlessReplayOptions {
+            inputs: None,
+            seed: Some(1),
+            trace_output: Some(&no_scene_trace),
+            trace_vars: &vars_no_scene,
+            stats: false,
+            no_draw: true,
+        },
+    )
+    .expect("trace_vars without scene should succeed");
+    let ns_json = std::fs::read_to_string(&no_scene_trace).unwrap();
+    let ns_parsed = save::SaveValue::from_json_str(&ns_json).unwrap();
+    if let save::SaveValue::Object(ref root) = ns_parsed
+        && let Some(save::SaveValue::Array(ns_frames)) = root.get("frames")
+        && let save::SaveValue::Object(ref f0) = ns_frames[0]
+        && let Some(save::SaveValue::Object(vars0)) = f0.get("vars")
+    {
+        assert_eq!(vars0.get("@px"), Some(&save::SaveValue::Null));
+        assert_eq!(vars0.get("score"), Some(&save::SaveValue::Int(7)));
+    } else {
+        panic!("expected vars in no-scene trace: {:?}", ns_parsed);
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
