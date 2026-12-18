@@ -819,6 +819,8 @@ fn test_cli_arg_parsing() {
         cli::CliAction::Pack {
             script_path: std::path::PathBuf::from("my_game.rb"),
             output_path: Some(std::path::PathBuf::from("packed.rb")),
+            resize_bg: false,
+            max_bg_size: None,
         }
     );
 
@@ -11559,4 +11561,484 @@ fn test_phase6_phase_d_opaque_frame_alpha_protection() {
     assert_eq!(&frame[4..8], &[15, 30, 45, 255]);
     assert_eq!(&frame[8..12], &[50, 100, 25, 255]);
     assert_eq!(&frame[12..16], &[0, 0, 0, 255]);
+}
+
+#[test]
+fn test_bg_no_draw_skips_decode_and_validates_header() {
+    let temp_dir = std::env::temp_dir().join("usakame_test_bg_no_draw");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let jpg_bytes = include_bytes!("../assets/bg/sky.jpg");
+    std::fs::write(temp_dir.join("valid.jpg"), jpg_bytes).unwrap();
+    std::fs::write(temp_dir.join("invalid.jpg"), b"not a valid jpeg file").unwrap();
+
+    // PNG ヘッダ検証用ファイル
+    let (png_bytes, _, _) = encode_screenshot_png(&[255, 0, 0, 255], 1, 1, 1).unwrap();
+    std::fs::write(temp_dir.join("valid.png"), &png_bytes).unwrap();
+
+    let tail = "@BG :ok_jpg valid.jpg\n@BG :ok_png valid.png\n@BG :bad_jpg invalid.jpg\n";
+    let bgs = bg::parse_tail_bgs_with_options(tail, Some(&temp_dir), true);
+
+    let ok_jpg = bgs.get("ok_jpg").expect("valid.jpg should pass header check");
+    assert!(
+        ok_jpg.rgba.is_empty(),
+        "no-draw mode should skip pixel decoding and keep rgba empty"
+    );
+
+    let ok_png = bgs.get("ok_png").expect("valid.png should pass header check");
+    assert_eq!((ok_png.width, ok_png.height), (1, 1));
+    assert!(ok_png.rgba.is_empty());
+
+    assert!(
+        !bgs.contains_key("bad_jpg"),
+        "invalid.jpg should fail header validation in no-draw mode"
+    );
+
+    // validate_image_header 単体テスト
+    assert!(bg::validate_image_header(jpg_bytes, Some(ImageFormat::Jpeg)).is_ok());
+    assert!(bg::validate_image_header(&png_bytes, Some(ImageFormat::Png)).is_ok());
+    assert!(bg::validate_image_header(b"GIF89a\x10\x00\x20\x00", Some(ImageFormat::Gif)).is_ok());
+    assert!(bg::validate_image_header(&[b'B', b'M', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], Some(ImageFormat::Bmp)).is_ok());
+    assert!(bg::validate_image_header(b"invalid", Some(ImageFormat::Jpeg)).is_err());
+    assert!(bg::validate_image_header(b"invalid", None).is_err());
+
+    // ヘッドレス検証 API (no_draw: true, 単一 & 並列 multi_seed) の結合テスト
+    let script_path = temp_dir.join("bg_no_draw_game.rb");
+    let script = r#"
+def update
+end
+def draw
+  cls(0)
+  bg(:ok_jpg)
+end
+__END__
+@BG :ok_jpg valid.jpg
+"#;
+    std::fs::write(&script_path, script).unwrap();
+
+    let single_opts = HeadlessReplayOptions {
+        no_draw: true,
+        ..HeadlessReplayOptions::default()
+    };
+    let report = verify_ruby_script_file_headless_with_report(
+        &script_path,
+        10,
+        false,
+        &[],
+        &std::collections::BTreeMap::new(),
+        &single_opts,
+    )
+    .expect("single-seed no_draw with @BG should succeed");
+    assert!(report.warnings.is_empty());
+
+    let multi_opts = HeadlessReplayOptions {
+        no_draw: true,
+        stats: true,
+        ..HeadlessReplayOptions::default()
+    };
+    let multi_report = verify_ruby_script_file_headless_multi_seed(
+        &script_path,
+        10,
+        false,
+        &[],
+        &std::collections::BTreeMap::new(),
+        &[1, 2, 3, 4],
+        &multi_opts,
+        2,
+    )
+    .expect("multi-seed no_draw with @BG should succeed");
+    assert_eq!(multi_report.seed_reports.len(), 4);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_bg_decode_cache_and_thread_safety() {
+    let temp_dir = std::env::temp_dir().join("usakame_test_bg_cache");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let jpg_bytes = include_bytes!("../assets/bg/city.jpg");
+    std::fs::write(temp_dir.join("cached_city.jpg"), jpg_bytes).unwrap();
+
+    let tail = "@BG :city cached_city.jpg\n";
+    let bgs1 = bg::parse_tail_bgs(tail, Some(&temp_dir));
+    let img1 = bgs1.get("city").expect("first load should succeed");
+    assert_eq!((img1.width, img1.height), (448, 256));
+    assert_eq!(img1.rgba.len(), 448 * 256 * 4);
+
+    let bgs2 = bg::parse_tail_bgs(tail, Some(&temp_dir));
+    let img2 = bgs2.get("city").expect("second load should succeed");
+    assert!(
+        std::sync::Arc::ptr_eq(&img1.rgba, &img2.rgba),
+        "repeated file load should share decoded rgba buffer via process cache"
+    );
+
+    // Base64 インライン版でも同一バイト列キャッシュが効くこと
+    let inlined = bundle::inline_bank_file_paths_in_tail(tail, &temp_dir);
+    let b64_1 = bg::parse_tail_bgs(&inlined, None);
+    let b64_2 = bg::parse_tail_bgs(&inlined, None);
+    let b64_img1 = b64_1.get("city").expect("base64 load 1 should succeed");
+    let b64_img2 = b64_2.get("city").expect("base64 load 2 should succeed");
+    assert!(
+        std::sync::Arc::ptr_eq(&b64_img1.rgba, &b64_img2.rgba),
+        "repeated base64 load should share decoded rgba buffer via process cache"
+    );
+
+    // 複数スレッドからの同時アクセスでも安全に同一キャッシュを共有すること
+    let thread_results: Vec<bg::BgImage> = std::thread::scope(|s| {
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let dir_ref = &temp_dir;
+            handles.push(s.spawn(move || {
+                let bgs = bg::parse_tail_bgs(tail, Some(dir_ref));
+                bgs.get("city").expect("thread load should succeed").clone()
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for t_img in &thread_results {
+        assert!(std::sync::Arc::ptr_eq(&img1.rgba, &t_img.rgba));
+    }
+
+    // 描画あり (--no-draw なし) の並列 multi_seed 実行も安全に通ること
+    let script_path = temp_dir.join("bg_draw_game.rb");
+    let script = r#"
+def update
+end
+def draw
+  cls(0)
+  bg(:city)
+end
+__END__
+@BG :city cached_city.jpg
+"#;
+    std::fs::write(&script_path, script).unwrap();
+    let multi_opts = HeadlessReplayOptions {
+        no_draw: false,
+        stats: true,
+        ..HeadlessReplayOptions::default()
+    };
+    let multi_report = verify_ruby_script_file_headless_multi_seed(
+        &script_path,
+        10,
+        false,
+        &[],
+        &std::collections::BTreeMap::new(),
+        &[1, 2, 3, 4],
+        &multi_opts,
+        4,
+    )
+    .expect("multi-seed with draw and @BG cache should succeed");
+    assert_eq!(multi_report.seed_reports.len(), 4);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+fn encode_test_rgba_png(width: u32, height: u32) -> Vec<u8> {
+    let rgba = vec![128u8; (width as usize) * (height as usize) * 4];
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&rgba).unwrap();
+    }
+    out
+}
+
+fn encode_test_rgb_jpeg(width: u32, height: u32) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+    for y in 0..height {
+        for x in 0..width {
+            rgb.push(((x * 3) % 256) as u8);
+            rgb.push(((y * 5) % 256) as u8);
+            rgb.push(140);
+        }
+    }
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85);
+    encoder
+        .encode(&rgb, width, height, image::ColorType::Rgb8)
+        .unwrap();
+    out
+}
+
+#[test]
+fn test_strict_bg_oversized_warnings_and_presets() {
+    let temp_dir = std::env::temp_dir().join("usakame_test_strict_bg_warn");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    // 1. 600x600 PNG on default 256x256 virtual screen -> should emit [WARNING]
+    let big_png = encode_test_rgba_png(600, 600);
+    std::fs::write(temp_dir.join("big_bg.png"), &big_png).unwrap();
+    let big_script_path = temp_dir.join("big_game.rb");
+    std::fs::write(
+        &big_script_path,
+        r#"
+def update
+end
+def draw
+  cls(0)
+  bg(:hero_bg)
+end
+__END__
+@BG :hero_bg big_bg.png
+"#,
+    )
+    .unwrap();
+
+    let report = verify_ruby_script_file_headless_with_report(
+        &big_script_path,
+        5,
+        false,
+        &[],
+        &std::collections::BTreeMap::new(),
+        &HeadlessReplayOptions::default(),
+    )
+    .expect("big_game check should run");
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("[WARNING] Oversized @BG :hero_bg") && w.contains("600x600") && w.contains("uk pack --resize-bg")),
+        "expected oversized @BG warning, got: {:?}",
+        report.warnings
+    );
+
+    // 2. Oversized JPEG under --no-draw should also detect dimensions & warn
+    let big_jpg = encode_test_rgb_jpeg(800, 600);
+    std::fs::write(temp_dir.join("big_bg.jpg"), &big_jpg).unwrap();
+    let jpg_script_path = temp_dir.join("big_jpg_game.rb");
+    std::fs::write(
+        &jpg_script_path,
+        r#"
+def update
+end
+def draw
+  cls(0)
+  bg(:night)
+end
+__END__
+@BG :night big_bg.jpg
+"#,
+    )
+    .unwrap();
+
+    let no_draw_opts = HeadlessReplayOptions {
+        no_draw: true,
+        ..HeadlessReplayOptions::default()
+    };
+    let jpg_report = verify_ruby_script_file_headless_with_report(
+        &jpg_script_path,
+        5,
+        false,
+        &[],
+        &std::collections::BTreeMap::new(),
+        &no_draw_opts,
+    )
+    .expect("big_jpg_game --no-draw check should run");
+    assert!(
+        jpg_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("[WARNING] Oversized @BG :night") && w.contains("800x600")),
+        "expected oversized JPEG @BG warning under --no-draw, got: {:?}",
+        jpg_report.warnings
+    );
+
+    // 3. Normal scrolling 448x256 BG + built-in preset should NOT warn
+    std::fs::write(temp_dir.join("sky_ok.jpg"), include_bytes!("../assets/bg/sky.jpg")).unwrap();
+    let ok_script_path = temp_dir.join("ok_game.rb");
+    std::fs::write(
+        &ok_script_path,
+        r#"
+def update
+end
+def draw
+  cls(0)
+  bg(:custom_sky)
+  bg(:forest)
+end
+__END__
+@BG :custom_sky sky_ok.jpg
+"#,
+    )
+    .unwrap();
+
+    let ok_report = verify_ruby_script_file_headless_with_report(
+        &ok_script_path,
+        5,
+        false,
+        &[],
+        &std::collections::BTreeMap::new(),
+        &HeadlessReplayOptions::default(),
+    )
+    .expect("ok_game check should run");
+    assert!(
+        !ok_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("Oversized @BG")),
+        "448x256 BG and built-in preset should not emit oversized warning, got: {:?}",
+        ok_report.warnings
+    );
+
+    // 4. Custom config(width: 640, height: 480) scales the threshold -> 600x600 is within 2x (1280x960) and 4x area
+    let hires_script_path = temp_dir.join("hires_game.rb");
+    std::fs::write(
+        &hires_script_path,
+        r#"
+config(width: 640, height: 480)
+def update
+end
+def draw
+  cls(0)
+  bg(:hero_bg)
+end
+__END__
+@BG :hero_bg big_bg.png
+"#,
+    )
+    .unwrap();
+
+    let hires_report = verify_ruby_script_file_headless_with_report(
+        &hires_script_path,
+        5,
+        false,
+        &[],
+        &std::collections::BTreeMap::new(),
+        &HeadlessReplayOptions::default(),
+    )
+    .expect("hires_game check should run");
+    assert!(
+        !hires_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("Oversized @BG")),
+        "600x600 BG on 640x480 screen should not warn, got: {:?}",
+        hires_report.warnings
+    );
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_pack_resize_bg_cli_and_inlining() {
+    // CLI parsing for `uk pack` with --resize-bg and --max-bg-size
+    let parsed_resize = cli::parse_cli_args(
+        ["uk", "pack", "game.rb", "-o", "out.rb", "--resize-bg"].map(String::from),
+    )
+    .expect("should parse --resize-bg");
+    match parsed_resize {
+        cli::CliAction::Pack {
+            script_path,
+            output_path,
+            resize_bg,
+            max_bg_size,
+        } => {
+            assert_eq!(script_path, PathBuf::from("game.rb"));
+            assert_eq!(output_path, Some(PathBuf::from("out.rb")));
+            assert!(resize_bg);
+            assert_eq!(max_bg_size, None);
+        }
+        other => panic!("unexpected action: {:?}", other),
+    }
+
+    let parsed_max = cli::parse_cli_args(
+        ["uk", "pack", "game.rb", "--max-bg-size", "320x180"].map(String::from),
+    )
+    .expect("should parse --max-bg-size");
+    match parsed_max {
+        cli::CliAction::Pack {
+            resize_bg,
+            max_bg_size,
+            ..
+        } => {
+            assert!(resize_bg);
+            assert_eq!(max_bg_size, Some((320, 180)));
+        }
+        other => panic!("unexpected action: {:?}", other),
+    }
+
+    let temp_dir = std::env::temp_dir().join("usakame_test_pack_resize_bg");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    // 600x300 JPEG -> default 256x256 should resize to 256x128 (aspect preserved)
+    let big_jpg = encode_test_rgb_jpeg(600, 300);
+    std::fs::write(temp_dir.join("wide_bg.jpg"), &big_jpg).unwrap();
+    // 100x100 PNG -> already within 256x256, should NOT be upscaled
+    let small_png = encode_test_rgba_png(100, 100);
+    std::fs::write(temp_dir.join("small_bg.png"), &small_png).unwrap();
+
+    let script_path = temp_dir.join("game.rb");
+    std::fs::write(
+        &script_path,
+        r#"
+def update
+end
+def draw
+  cls(0)
+  bg(:wide)
+  bg(:small)
+end
+__END__
+@BG :wide wide_bg.jpg
+@BG :small small_bg.png
+"#,
+    )
+    .unwrap();
+
+    // 1. Default cmd_pack preserves original 600x300 dimensions
+    let packed_orig = temp_dir.join("packed_orig.rb");
+    cli::cmd_pack(&script_path, Some(&packed_orig)).expect("default pack should succeed");
+    let orig_src = std::fs::read_to_string(&packed_orig).unwrap();
+    let (_, orig_tail) = bundle::split_ruby_source_and_tail(&orig_src);
+    let orig_bgs = bg::parse_tail_bgs(orig_tail, None);
+    let wide_orig = orig_bgs.get("wide").unwrap();
+    assert_eq!((wide_orig.width, wide_orig.height), (600, 300));
+
+    // 2. cmd_pack_with_options(resize_bg: true) resizes wide_bg to 256x128 and keeps small_bg at 100x100
+    let packed_resized = temp_dir.join("packed_resized.rb");
+    cli::cmd_pack_with_options(
+        &script_path,
+        Some(&packed_resized),
+        &bundle::PackOptions {
+            resize_bg: true,
+            max_bg_size: None,
+        },
+    )
+    .expect("pack --resize-bg should succeed");
+    let resized_src = std::fs::read_to_string(&packed_resized).unwrap();
+    assert!(!resized_src.contains("wide_bg.jpg"));
+    assert!(!resized_src.contains("small_bg.png"));
+    let (_, resized_tail) = bundle::split_ruby_source_and_tail(&resized_src);
+    let resized_bgs = bg::parse_tail_bgs(resized_tail, None);
+    let wide_resized = resized_bgs.get("wide").unwrap();
+    assert_eq!((wide_resized.width, wide_resized.height), (256, 128));
+    let small_kept = resized_bgs.get("small").unwrap();
+    assert_eq!((small_kept.width, small_kept.height), (100, 100));
+
+    // 3. Explicit --max-bg-size 128x128 resizes wide_bg to 128x64
+    let packed_128 = temp_dir.join("packed_128.rb");
+    cli::cmd_pack_with_options(
+        &script_path,
+        Some(&packed_128),
+        &bundle::PackOptions {
+            resize_bg: true,
+            max_bg_size: Some((128, 128)),
+        },
+    )
+    .expect("pack --max-bg-size 128x128 should succeed");
+    let src_128 = std::fs::read_to_string(&packed_128).unwrap();
+    let (_, tail_128) = bundle::split_ruby_source_and_tail(&src_128);
+    let bgs_128 = bg::parse_tail_bgs(tail_128, None);
+    let wide_128 = bgs_128.get("wide").unwrap();
+    assert_eq!((wide_128.width, wide_128.height), (128, 64));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }
