@@ -28,6 +28,9 @@ Rust（`macroquad` + `mrubyedge`）で構築されており、ネイティブデ
   - ネイティブ実行（`uk run`）
   - スタンドアロン単一実行バイナリ生成（`uk build`）
   - ブラウザ向けローカル Web サーバー & ライブリロード（`uk browser`）
+- **AI エージェント自律開発基盤**:
+  - ヘッドレス並列多シード検証（`uk check --seeds --jobs auto --no-draw --stats --stop-on-event`）、組み込み不変条件フック（`uk_verify_once` / `uk_verify` / `check_balance`）、イベント前後連続フレーム撮影（`--capture-on --strip`）、ワークフロースキル同梱（`usakame-gamedev`）
+  - 詳細は **[docs/autonomous_gamedev.md](docs/autonomous_gamedev.md)** を参照してください。
 
 ---
 

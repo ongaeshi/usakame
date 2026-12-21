@@ -16,7 +16,6 @@ Usakame は **mrubyedge v2.2.0（`ruby-compat` 有効）** を採用していま
 | 使えないメソッド (CRuby) | 理由 / 状態 | 推奨される代替パターン |
 | :--- | :--- | :--- |
 | `array.compact!` / `shuffle!` | 一部破壊的版は未実装 | `array = array.compact` / `array = array.shuffle` |
-| `array.slice(idx, len)` | 未実装 | `array[idx, len]` またはループで取得 |
 | `hash.include?(k)` | 未実装 | **`hash.key?(k)`** または **`hash.has_key?(k)`** を使用する |
 | `hash.select` / `reject`（Hash 返却版） | Enumerable 経由のため配列返却になる | 手動ループ（`res = {}; hash.each { \|k, v\| res[k] = v if ... }`）または `keep_if` |
 | `sleep(sec)` | 未実装 | ゲームループ内のフレームカウンタやタイマー変数で管理 |
@@ -24,6 +23,8 @@ Usakame は **mrubyedge v2.2.0（`ruby-compat` 有効）** を採用していま
 | `eval`, `require`, `load` | 未実装 | 単一ファイル構成、または Usakame の `read_file` ＋自前パース |
 | `:"prefix_#{var}"`（動的シンボル補間） | mrubyedge の `OP_INTERN` 命令未実装（実行時パニック） | `"prefix_#{var}".to_sym` またはシンボルリテラルのハッシュテーブル管理 |
 | `[[a, b]].each do \|x, y\|` | ブロック引数の配列展開非対応 | `each do \|pair\| x = pair[0]; y = pair[1]` のように1引数で受けて添字アクセス |
+| 複数行の `attr_reader :a,\n :b` | 実行時に `Class#attr_reader must be called with symbols` で失敗する場合がある | 1行ごとに `attr_reader :a, :b` のように分割して記述する |
+| `f(x, k: v)`（`def f(x, opts = {})` への暗黙ハッシュ渡し） | 位置デフォルト引数 `opts = {}` にキーワード引数が渡らず `nil` になる | `f(x, { k: v })` のように明示的に `{}` ハッシュで渡す |
 
 ---
 
@@ -86,7 +87,8 @@ Usakame は **mrubyedge v2.2.0（`ruby-compat` 有効）** を採用していま
   * `arr + other` : 配列の連結
   * `arr << item`, `arr.push(item)` : 末尾への追加
   * `arr.concat(other)` : 破壊的連結（`ruby-compat`）
-  * `arr[index]`, `arr.at(index)` : インデックスアクセス
+  * `arr[index]`, `arr.at(index)` : インデックスアクセス（負の添字対応）
+  * `arr[start, len]`, `arr[start..end]`, `arr[start...end]`, `arr.slice(...)` : 部分配列スライス（Usakame 補完）
   * `arr[index] = val` : 代入
   * `arr.dig(*indices)` : ネスト配列・ハッシュの安全な参照（`ruby-compat`）
   * `arr.values_at(*indices)` : 複数インデックスの要素取得（`ruby-compat`）

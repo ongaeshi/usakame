@@ -7377,6 +7377,110 @@ fn register_numeric_extensions(vm: &mut VM) {
     }
 }
 
+/// Array#[] / Array#slice の CRuby 互換拡張（2引数 `arr[start, len]` と Range スライス `arr[a..b]` に対応）
+fn mrb_array_aref(vm: &mut VM, args: &[Rc<RObject>]) -> Result<Rc<RObject>, mrubyedge::Error> {
+    let self_obj = vm.getself()?;
+    let RValue::Array(ref arr_cell) = self_obj.value else {
+        return Err(mrubyedge::Error::TypeMismatch);
+    };
+    let elems = arr_cell.borrow();
+    let len = elems.len() as i64;
+
+    match args.len() {
+        1 => match &args[0].value {
+            RValue::Integer(idx) => {
+                let i = if *idx < 0 { len + *idx } else { *idx };
+                if i < 0 || i >= len {
+                    Ok(Rc::new(RObject::nil()))
+                } else {
+                    Ok(elems[i as usize].clone())
+                }
+            }
+            RValue::Float(f) => {
+                let idx = *f as i64;
+                let i = if idx < 0 { len + idx } else { idx };
+                if i < 0 || i >= len {
+                    Ok(Rc::new(RObject::nil()))
+                } else {
+                    Ok(elems[i as usize].clone())
+                }
+            }
+            RValue::Range(start, end, exclusive) => {
+                let mut s = match &start.value {
+                    RValue::Integer(n) => *n,
+                    RValue::Float(f) => *f as i64,
+                    RValue::Nil => 0,
+                    _ => return Err(mrubyedge::Error::TypeMismatch),
+                };
+                if s < 0 {
+                    s += len;
+                }
+                if s < 0 || s > len {
+                    return Ok(Rc::new(RObject::nil()));
+                }
+                let e_exclusive = match &end.value {
+                    RValue::Integer(n) => {
+                        let mut e = *n;
+                        if e < 0 {
+                            e += len;
+                        }
+                        if *exclusive { e } else { e + 1 }
+                    }
+                    RValue::Float(f) => {
+                        let mut e = *f as i64;
+                        if e < 0 {
+                            e += len;
+                        }
+                        if *exclusive { e } else { e + 1 }
+                    }
+                    RValue::Nil => len,
+                    _ => return Err(mrubyedge::Error::TypeMismatch),
+                };
+                if e_exclusive <= s {
+                    return Ok(Rc::new(RObject::array(Vec::new())));
+                }
+                let s_u = s as usize;
+                let e_u = e_exclusive.min(len) as usize;
+                Ok(Rc::new(RObject::array(elems[s_u..e_u].to_vec())))
+            }
+            _ => Err(mrubyedge::Error::TypeMismatch),
+        },
+        2 => {
+            let start = match &args[0].value {
+                RValue::Integer(n) => *n,
+                RValue::Float(f) => *f as i64,
+                _ => return Err(mrubyedge::Error::TypeMismatch),
+            };
+            let count = match &args[1].value {
+                RValue::Integer(n) => *n,
+                RValue::Float(f) => *f as i64,
+                _ => return Err(mrubyedge::Error::TypeMismatch),
+            };
+            let mut s = start;
+            if s < 0 {
+                s += len;
+            }
+            if s < 0 || s > len || count < 0 {
+                return Ok(Rc::new(RObject::nil()));
+            }
+            let s_u = s as usize;
+            let e_u = s_u.saturating_add(count as usize).min(elems.len());
+            Ok(Rc::new(RObject::array(elems[s_u..e_u].to_vec())))
+        }
+        n => Err(mrubyedge::Error::ArgumentError(format!(
+            "wrong number of arguments (given {}, expected 1..2)",
+            n
+        ))),
+    }
+}
+
+fn register_array_extensions(vm: &mut VM) {
+    if let Some(arr_class) = vm.builtin_class_table.get("Array").cloned() {
+        mrb_define_cmethod(vm, arr_class.clone(), "[]", Box::new(mrb_array_aref));
+        mrb_define_cmethod(vm, arr_class, "slice", Box::new(mrb_array_aref));
+    }
+}
+
 /// ruby-compat が提供する Math モジュール関数をトップレベル（Object）および include Math でも呼べるよう委譲登録する
 fn register_math_toplevel_aliases(vm: &mut VM) {
     let Some(math_obj) = vm.consts.get("Math").cloned() else {
@@ -9419,6 +9523,7 @@ fn register_engine_api(
     headless: bool,
 ) {
     register_numeric_extensions(vm);
+    register_array_extensions(vm);
     register_math_toplevel_aliases(vm);
     register_rand_extension(vm);
     register_reflection_extensions(vm);
@@ -17379,6 +17484,14 @@ pub fn verify_ruby_script_file_headless_with_report(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub fn format_multi_seed_progress(done: usize, total: usize, elapsed_secs: f64) -> String {
+    format!(
+        "[uk check --seeds] {}/{} seeds done ({:.1}s)",
+        done, total, elapsed_secs
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn verify_ruby_script_file_headless_multi_seed(
     path: &Path,
     frames: u32,
@@ -17389,6 +17502,32 @@ pub fn verify_ruby_script_file_headless_multi_seed(
     replay_opts: &HeadlessReplayOptions<'_>,
     jobs: usize,
 ) -> Result<MultiSeedCheckReport, String> {
+    verify_ruby_script_file_headless_multi_seed_with_progress(
+        path,
+        frames,
+        gacha,
+        script_args,
+        named_args,
+        seeds,
+        replay_opts,
+        jobs,
+        false,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+pub fn verify_ruby_script_file_headless_multi_seed_with_progress(
+    path: &Path,
+    frames: u32,
+    gacha: bool,
+    script_args: &[String],
+    named_args: &std::collections::BTreeMap<String, String>,
+    seeds: &[u64],
+    replay_opts: &HeadlessReplayOptions<'_>,
+    jobs: usize,
+    show_progress: bool,
+) -> Result<MultiSeedCheckReport, String> {
     if !path.exists() {
         return Err(format!("Target script '{}' not found.", path.display()));
     }
@@ -17397,6 +17536,32 @@ pub fn verify_ruby_script_file_headless_multi_seed(
     }
     // コンパイル・末尾リソース解析は最初の 1 回だけ行う
     let (source, tail_data, mrb_bytes) = cli::compile_ruby_script_file(path)?;
+
+    let total_seeds = seeds.len();
+    let start_time = std::time::Instant::now();
+    let progress_step = (total_seeds / 20).max(1);
+    let progress_state = std::sync::Mutex::new((0usize, start_time));
+    let report_progress = || {
+        if !show_progress || total_seeds <= 1 {
+            return;
+        }
+        if let Ok(mut guard) = progress_state.lock() {
+            guard.0 += 1;
+            let done = guard.0;
+            let now = std::time::Instant::now();
+            let should_emit = done == total_seeds
+                || total_seeds <= 30
+                || done % progress_step == 0
+                || now.duration_since(guard.1) >= std::time::Duration::from_secs(1);
+            if should_emit {
+                guard.1 = now;
+                eprintln!(
+                    "{}",
+                    format_multi_seed_progress(done, total_seeds, start_time.elapsed().as_secs_f64())
+                );
+            }
+        }
+    };
 
     let run_one_seed =
         |idx: usize, seed: u64, check_sound: bool| -> Result<(u64, HeadlessCheckReport), String> {
@@ -17465,6 +17630,7 @@ pub fn verify_ruby_script_file_headless_multi_seed(
     if effective_jobs <= 1 {
         for (idx, &seed) in seeds.iter().enumerate() {
             let (s, report) = run_one_seed(idx, seed, idx == 0)?;
+            report_progress();
             if let Some(ref st) = report.stats {
                 per_seed_stats.push(st.clone());
             }
@@ -17494,6 +17660,8 @@ pub fn verify_ruby_script_file_headless_multi_seed(
                         let res = run_one_seed(idx, seed, idx == 0);
                         if res.is_err() {
                             has_error.store(true, Ordering::Relaxed);
+                        } else {
+                            report_progress();
                         }
                         if let Ok(mut guard) = slots.lock() {
                             guard[idx] = Some(res);
@@ -17636,6 +17804,7 @@ fn main() {
             strict,
             stats,
             no_draw,
+            quiet,
             inputs_path,
             seed,
             seeds,
@@ -17665,7 +17834,7 @@ fn main() {
             };
             if let Some(seed_list) = seeds {
                 let effective_jobs = jobs.unwrap_or(1);
-                match verify_ruby_script_file_headless_multi_seed(
+                match verify_ruby_script_file_headless_multi_seed_with_progress(
                     &script_path,
                     frames,
                     gacha,
@@ -17674,6 +17843,7 @@ fn main() {
                     &seed_list,
                     &replay_opts,
                     effective_jobs,
+                    !quiet,
                 ) {
                     Ok(multi_report) => {
                         let mut first_warn_seed: Option<(u64, usize)> = None;

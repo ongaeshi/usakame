@@ -20,7 +20,7 @@ description: >-
 | **画面解像度** | 標準 `256 × 256`（`config(width:, height:)` で変更可、16×16 基準タイル） |
 | **入力体系** | 方向4キー（`:left`, `:right`, `:up`, `:down`）＋ 2ボタン（`1`, `2`）＋ 任意でマウス（`:mouse_l` 等） |
 | **ファイル構成** | 単一 `.rb`（クラスベースシーン `run TitleScene.new` + `EffectSystem` + `$cfg`）＋ `__END__` 末尾リソース（`@PALETTE`, `@SPRITE`, `@MAP`, `@OBJECTS`, `@SFX`, `@MUSIC`） |
-| **Ruby 実行環境** | **mrubyedge**（`sample`, `shuffle`, `reverse`, `delete`, `key?`, `gsub`, `sleep`, `Time.now` 等は未実装。`docs/mrubyedge_api.md` 必須確認） |
+| **Ruby 実行環境** | **mrubyedge v2.2.0 (`ruby-compat` 有効)**（`sample`, `shuffle`, `key?`, `gsub`, `Array#[start, len]` 等は利用可能。`compact!`, `shuffle!`, `hash.include?`, `sleep`, `Time.now`, 複数行 `attr_reader`, `f(x, k: v)` 暗黙ハッシュ等は非対応。`docs/mrubyedge_api.md` 必須確認） |
 | **スプライト生成** | 主人公・ボス等 → `/usakame-sprite`、プロトタイプ・量産 → `/usakame-sprite-fast` |
 
 ---
@@ -62,14 +62,14 @@ description: >-
 
 ---
 
-## 2. Phase 5.5 CLI クイックリファレンス
+## 2. 自律開発 CLI クイックリファレンス
 
 ```powershell
-# 構文・実行時エラー・テキストはみ出し・未使用リソース・uk_verify を一括厳格チェック
+# 構文・実行時エラー・テキストはみ出し・未使用リソース・uk_verify_once / uk_verify を一括厳格チェック
 uk check game.rb -g --frames 180 --strict --stats
 
-# 複数シード一括シミュレーション（draw スキップで高速統計集計）
-uk check game.rb scene=play bot=human --seeds 1..20 --frames 1800 --no-draw --stats
+# 複数シード並列シミュレーション（draw スキップ＋イベント早期終了＋stderr 進捗表示、-q で進捗抑制可）
+uk check game.rb scene=play bot=human --seeds 1..20 --jobs auto --frames 1800 --no-draw --stats --stop-on-event clear,dead
 
 # 人間プレイの入力録画（ウィンドウ終了または F10 で保存、シード自動記録・RLE 圧縮）
 uk run game.rb --record play.json
@@ -77,8 +77,9 @@ uk run game.rb --record play.json
 # 確定入力の再生・状態トレース出力（クラスベースシーンの @ivar も直接計測可）
 uk check game.rb --inputs play.json --trace trace.json --trace-vars @px,@py,@hp --stats
 
-# 同じ確定入力で連続フレームのフィルムストリップ PNG を撮影して目視確認
+# 同じ確定入力またはイベント発火前後でフィルムストリップ PNG を撮影して目視確認
 uk run game.rb --inputs play.json --strip tmp/strip.png --frames 1..120 --step 10
+uk run game.rb scene=play bot=human --capture-on parry,clear --strip tmp/ev.png --capture-pad 2
 
 # アセットのヘッドレス検証・PNG 出力（GUI 待機を防ぐため必ずフラグを付ける）
 uk spr game.rb -s

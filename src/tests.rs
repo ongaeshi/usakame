@@ -4888,6 +4888,7 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             strict: false,
             stats: false,
             no_draw: false,
+            quiet: false,
             inputs_path: None,
             seed: None,
             seeds: None,
@@ -4918,6 +4919,7 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             strict: false,
             stats: false,
             no_draw: false,
+            quiet: false,
             inputs_path: None,
             seed: None,
             seeds: None,
@@ -4945,6 +4947,7 @@ fn test_cmd_check_cli_parsing_and_headless_verification() {
             strict: false,
             stats: false,
             no_draw: false,
+            quiet: false,
             inputs_path: None,
             seed: None,
             seeds: None,
@@ -9112,6 +9115,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             strict: false,
             stats: false,
             no_draw: false,
+            quiet: false,
             inputs_path: None,
             seed: None,
             seeds: None,
@@ -9138,6 +9142,7 @@ fn test_phase5_5_step1_cli_arg_parsing() {
             strict: false,
             stats: false,
             no_draw: false,
+            quiet: false,
             inputs_path: None,
             seed: None,
             seeds: None,
@@ -9430,6 +9435,7 @@ fn test_phase5_5_step2_cli_strict_and_check_warnings() {
             strict: true,
             stats: false,
             no_draw: false,
+            quiet: false,
             inputs_path: None,
             seed: None,
             seeds: None,
@@ -9821,6 +9827,7 @@ fn test_phase5_5_step4_deterministic_replay_and_trace() {
             strict: false,
             stats: false,
             no_draw: false,
+            quiet: false,
             inputs_path: Some(PathBuf::from("play.json")),
             seed: Some(99),
             seeds: None,
@@ -10038,6 +10045,7 @@ fn test_phase5_5_step5_stats_and_verification_hooks() {
             strict: false,
             stats: true,
             no_draw: false,
+            quiet: false,
             inputs_path: Some(PathBuf::from("play.json")),
             seed: None,
             seeds: None,
@@ -10228,6 +10236,7 @@ fn test_phase5_5_step7_multi_seed_and_no_draw() {
             strict: false,
             stats: true,
             no_draw: true,
+            quiet: false,
             inputs_path: None,
             seed: None,
             seeds: Some(vec![1, 2, 3]),
@@ -10820,6 +10829,7 @@ fn test_phase6_phase_a_cli_jobs_parsing() {
             strict: false,
             stats: false,
             no_draw: false,
+            quiet: false,
             inputs_path: None,
             seed: None,
             seeds: Some(vec![1, 2, 3, 4]),
@@ -12729,4 +12739,101 @@ end
     );
 
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_array_slice_two_arg_and_range_compat() {
+    let temp_dir = std::env::temp_dir().join(format!("uk_array_slice_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let script_path = temp_dir.join("array_slice.rb");
+    std::fs::write(
+        &script_path,
+        r##"
+def assert_eq(actual, expected, label)
+  raise "#{label}: expected #{expected.inspect}, got #{actual.inspect}" unless actual == expected
+end
+
+def uk_verify_once(_scene)
+  a = [10, 20, 30, 40, 50, 60, 70, 80]
+  assert_eq(a[0], 10, "single idx")
+  assert_eq(a[-1], 80, "neg idx")
+  assert_eq(a[99], nil, "oob idx")
+  assert_eq(a[0, 7], [10, 20, 30, 40, 50, 60, 70], "two-arg 0,7")
+  assert_eq(a[2, 3], [30, 40, 50], "two-arg 2,3")
+  assert_eq(a[-3, 2], [60, 70], "two-arg neg start")
+  assert_eq(a[6, 10], [70, 80], "two-arg clamp len")
+  assert_eq(a[8, 1], [], "two-arg start==len")
+  assert_eq(a[9, 1], nil, "two-arg start>len")
+  assert_eq(a[0, -1], nil, "two-arg neg len")
+  assert_eq(a.slice(1, 3), [20, 30, 40], "slice 2-arg")
+  assert_eq(a.slice(2), 30, "slice 1-arg")
+  assert_eq(a[1..3], [20, 30, 40], "inclusive range")
+  assert_eq(a[1...3], [20, 30], "exclusive range")
+  assert_eq(a[-3..-1], [60, 70, 80], "neg range")
+  assert_eq(a[5..2], [], "empty range")
+  assert_eq(a[9..10], nil, "oob range")
+  assert_eq(a.slice(0..2), [10, 20, 30], "slice range")
+  { ok: 1 }
+end
+
+def update; end
+def draw; cls(0); end
+"##,
+    )
+    .unwrap();
+
+    let report = verify_ruby_script_file_headless_with_report(
+        &script_path,
+        2,
+        false,
+        &[],
+        &std::collections::BTreeMap::new(),
+        &HeadlessReplayOptions {
+            stats: true,
+            no_draw: true,
+            ..HeadlessReplayOptions::default()
+        },
+    )
+    .expect("Array#[] / Array#slice compat test should succeed");
+    assert_eq!(report.frames, 2);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_check_quiet_option_and_multi_seed_progress_format() {
+    let parsed_short =
+        cli::parse_cli_args(["uk", "check", "game.rb", "--seeds", "1..5", "-q"].map(String::from))
+            .expect("-q should parse");
+    match parsed_short {
+        cli::CliAction::Check { quiet, seeds, .. } => {
+            assert!(quiet);
+            assert_eq!(seeds, Some(vec![1, 2, 3, 4, 5]));
+        }
+        other => panic!("expected Check, got {:?}", other),
+    }
+
+    let parsed_long = cli::parse_cli_args(
+        ["uk", "check", "game.rb", "--seeds", "1..3", "--quiet"].map(String::from),
+    )
+    .expect("--quiet should parse");
+    match parsed_long {
+        cli::CliAction::Check { quiet, .. } => assert!(quiet),
+        other => panic!("expected Check, got {:?}", other),
+    }
+
+    let parsed_default =
+        cli::parse_cli_args(["uk", "check", "game.rb", "--seeds", "1..3"].map(String::from))
+            .expect("default check should parse");
+    match parsed_default {
+        cli::CliAction::Check { quiet, .. } => assert!(!quiet),
+        other => panic!("expected Check, got {:?}", other),
+    }
+
+    assert_eq!(
+        format_multi_seed_progress(4, 20, 1.25),
+        "[uk check --seeds] 4/20 seeds done (1.2s)"
+    );
 }

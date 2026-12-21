@@ -39,16 +39,29 @@ Usakame の `uk check` は、スクリプトに `def uk_verify` または `def c
 * 例外を `raise` する、または `false` を返すと `uk check` が非ゼロ終了します。
 * `Hash`（数値項目を含む）を返すと、`uk check --seeds` 実行時に全シードの **mean / min / max / median** が自動集計されます。
 
-### 実装例（クラスベースシーン / mrubyedge 準拠）
+### 実装例（クラスベースシーン / `uk_verify_once` 単体テスト＆物理到達性検証）
+
+`def uk_verify_once(scene)` は `--seeds 1..20` でも先頭シードで **1回だけ** 実行されるため、ゲームルールの単体テスト（役判定・経路探索・盤面生成）や物理到達性の数学的証明（ジャンプ頂点で弱点・目標軌道に届くか／地上素振りでは届かないか等）を内蔵するのに最適です。
 
 ```ruby
-# 構造的不変条件の検証（マップ整合性・到達性・パズル可解性など）
-def uk_verify(scene)
-  # 例1: 必須オブジェクトが配置されているか
+# 起動時1回だけの単体テスト・物理到達性・全ステージ構造チェック
+def uk_verify_once(scene)
+  # 例1: コアルール／アルゴリズムの単体テスト（パズル経路・役判定など）
+  # raise "Solver failed on basic case" unless MyEngine.can_solve?(sample_board)
+
+  # 例2: 物理到達性の自動証明（パラメータ調整で届かなくなる事故を防止）
+  # apex_y = ground_y - (jump_vy * jump_vy) / (2.0 * gravity)
+  # raise "Target unreachable at jump apex" if apex_y > target_y + hit_margin
+
+  # 例3: 必須オブジェクト・全ステージ座標順序の検証
   spawns = map_objects(:player)
   raise "Missing :player spawn in @OBJECTS" if spawns.empty?
 
-  # 例2: GameScene の座標・HP・スコアが異常値になっていないか
+  true
+end
+
+# 毎シード終了時の状態破綻チェック
+def uk_verify(scene)
   if scene.is_a?(GameScene)
     raise "Invalid HP: #{scene.hp}" if scene.hp < 0 || scene.hp > scene.max_hp
     raise "Player escaped screen: (#{scene.px}, #{scene.py})" if scene.px < -16 || scene.px > 272
@@ -57,7 +70,7 @@ def uk_verify(scene)
   true
 end
 
-# 複数シード統計（uk check --seeds 1..20 --no-draw --stats）用の数値メトリクス返却
+# 複数シード統計（uk check --seeds 1..20 --jobs auto --no-draw --stats）用の数値メトリクス返却
 def check_balance(scene)
   return {} unless scene.is_a?(GameScene)
 
@@ -79,5 +92,5 @@ end
 
 - [ ] 2〜3 案を比較し、選んだ 1 案の「コア操作」「リスク＆リターン」「敗北条件」を 3 行以内で言語化した。
 - [ ] 放置・連打・安全地帯待ちが最適解にならない仕組みをルールに組み込んだ。
-- [ ] `def uk_verify(scene)` でマップ／状態破綻を検知し、`def check_balance(scene)` で評価指標 Hash を返す設計にした。
-- [ ] 使用する Ruby 構文が `docs/mrubyedge_api.md` の制約に違反していない（`array.sample`, `hash.key?`, `gsub`, ブロック引数の配列展開などを使わない）。
+- [ ] `def uk_verify_once(scene)` でルール単体テスト・物理到達性・全ステージ不変条件を検証し、`def uk_verify(scene)` / `def check_balance(scene)` で状態破綻と評価指標 Hash を返す設計にした。
+- [ ] 使用する Ruby 構文が `docs/mrubyedge_api.md` の制約に違反していない（`compact!`, `shuffle!`, `hash.include?`, ブロック引数の配列展開, 複数行 `attr_reader`, `f(x, k: v)` 暗黙ハッシュ等を使わない）。

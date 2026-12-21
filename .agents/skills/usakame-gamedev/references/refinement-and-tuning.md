@@ -10,15 +10,18 @@
 
 ```ruby
 $cfg = {
-  scene: arg(:scene, :title),   # 例: uk check game.rb scene=play
-  stage: arg(:stage, 1),        # 例: uk check game.rb stage=3
-  bot: arg(:bot, :none),        # :none | :idle | :mash | :human
-  god: arg(:god, false)         # 無敵デバッグ
+  scene: arg(:scene, :title),         # 例: uk check game.rb scene=play
+  stage: arg(:stage, 1),              # 例: uk check game.rb stage=3
+  phase: arg(:phase, :start),         # 例: :start | :shop | :boss（特定区間への直行検証）
+  time_scale: arg(:time_scale, 1.0),  # 例: 0.25（レア遭遇や長待機イベントの時間短縮検証）
+  bot: arg(:bot, :none),              # :none | :idle | :mash | :human
+  god: arg(:god, false)               # 無敵デバッグ
 }
 
 class GameScene
-  attr_reader :px, :py, :hp, :max_hp, :score, :frame,
-              :survived_frames, :hit_count, :kill_count, :total_spawned
+  # 注意: mrubyedge では attr_reader を複数行にまたがらせず1行ごとに記述する
+  attr_reader :px, :py, :hp, :max_hp, :score, :frame
+  attr_reader :survived_frames, :hit_count, :kill_count, :total_spawned
 
   def initialize(stage = $cfg[:stage])
     @stage = stage
@@ -75,27 +78,32 @@ run($cfg[:scene] == :play ? GameScene.new($cfg[:stage]) : TitleScene.new)
 2. **判断間隔（Decision Cadence）**: 毎フレーム方向転換せず、`6〜12` フレーム単位で行動方針を維持する。
 3. **見落とし率（Miss Rate）**: 一定確率（例: `rand(100) < 15`）で回避や攻撃タイミングを逃す。
 
-### 入力ラッパーの実装例（クラスベース / mrubyedge 準拠）
+### 入力ラッパーの軽量テンプレート（`@cur` / `@prev` エッジ検出込み・再利用向け）
+
+`down?(key)`（押しっぱなし）と `pressed?(key)`（押した瞬間）の両方を備えた共通パターンです。`:none` 時は `btn` / `btnp` へ素通しするため、ゲームロジック側は常に `@bot.down?(...)` / `@bot.pressed?(...)` だけを参照すれば済みます。
 
 ```ruby
 class BotInput
+  KEYS = [:left, :right, :up, :down, 1, 2]
+
   def initialize(mode)
     @mode = mode
     @timer = 0
-    @dir = :none
-    @act1 = false
+    @cur = {}
+    @prev = {}
+    @hold = {}
   end
 
   def update(scene)
     return if @mode == :none
+    KEYS.each { |k| @prev[k] = @cur[k] ? true : false }
+    @cur = {}
+
     if @mode == :idle
-      @dir = :none
-      @act1 = false
       return
-    end
-    if @mode == :mash
-      @dir = (scene.frame / 20) % 2 == 0 ? :right : :left
-      @act1 = (scene.frame % 4 == 0)
+    elsif @mode == :mash
+      @cur[(scene.frame / 20) % 2 == 0 ? :right : :left] = true
+      @cur[1] = true if scene.frame % 4 == 0
       return
     end
 
@@ -103,20 +111,24 @@ class BotInput
     @timer -= 1
     if @timer <= 0
       @timer = 6 + rand(6)
-      if rand(100) < 15
-        @act1 = false
-        return
+      @hold = {}
+      unless rand(100) < 15
+        dir = scene.choose_human_dir
+        @hold[dir] = true if dir && dir != :none
+        @hold[1] = true if scene.should_human_attack?
       end
-      # 最も近い脅威から離れる／目標へ向かう簡易ヒューリスティック
-      @dir = scene.choose_human_dir
-      @act1 = scene.should_human_attack?
     end
+    @hold.each { |k, v| @cur[k] = v }
   end
 
   def down?(key)
     return btn(key) if @mode == :none
-    return @act1 if key == 1
-    @dir == key
+    @cur[key] ? true : false
+  end
+
+  def pressed?(key)
+    return btnp(key) if @mode == :none
+    (@cur[key] ? true : false) && !(@prev[key] ? true : false)
   end
 end
 ```
@@ -147,15 +159,17 @@ uk check game.rb scene=play bot=human --seed 42 --frames 1800 --no-draw --stats
 単一シードのテストは乱数の当たり外れに左右されるため、必ず複数シードで比較します。
 
 ```powershell
-# 基準値（ベースライン）を 20 シード高速計測
-uk check game.rb scene=play bot=human --seeds 1..20 --frames 1800 --no-draw --stats
+# 基準値（ベースライン）を 20 シード高速計測（--jobs auto で並列化、決着イベントで即打ち切り）
+uk check game.rb scene=play bot=human --seeds 1..20 --jobs auto --frames 1800 --no-draw --stats --stop-on-event clear,dead
 
 # 比較対象1: 放置ボット（放置で生き残れてしまうなら難易度設計を見直す）
-uk check game.rb scene=play bot=idle  --seeds 1..20 --frames 1800 --no-draw --stats
+uk check game.rb scene=play bot=idle  --seeds 1..20 --jobs auto --frames 1800 --no-draw --stats --stop-on-event clear,dead
 
 # 比較対象2: 連打ボット（連打が human ボットを上回るならリスク設計を見直す）
-uk check game.rb scene=play bot=mash  --seeds 1..20 --frames 1800 --no-draw --stats
+uk check game.rb scene=play bot=mash  --seeds 1..20 --jobs auto --frames 1800 --no-draw --stats --stop-on-event clear,dead
 ```
+
+> **並列実行時の注意**: `--jobs auto` を使う 20 シード検証は、CPU スレッド競合による極端な遅延を避けるため **1 コマンドずつ直列に実行**してください。複数パターン（例: `human` / `idle` / `mash`）を別プロセスで同時並列実行する場合は `--jobs 2`〜`4` に抑えます。実行中は `stderr` に進捗（`[uk check --seeds] 4/20 seeds done (1.2s)`）が出力されます（抑制する場合は `-q` / `--quiet` を付与）。
 
 ### 調整ループの進め方
 1. 現在の `check_balance` 指標（`survived_frames`, `score`, `hits`, `clear` 率など）の `mean` / `min` / `max` / `median` をメモする。

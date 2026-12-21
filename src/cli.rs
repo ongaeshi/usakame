@@ -169,7 +169,7 @@ pub enum CliAction {
         rotate: bool,
         print_only: bool,
     },
-    /// `uk check [script.rb] [--frames <N>] [--gacha] [--strict] [--stats] [--seeds <spec>] [--jobs <N|auto>] [--no-draw] [--stop-on-event <ev1,ev2,...>] [-a key=val]` (ヘッドレス構文・実行検証)
+    /// `uk check [script.rb] [--frames <N>] [--gacha] [--strict] [--stats] [--seeds <spec>] [--jobs <N|auto>] [--no-draw] [--stop-on-event <ev1,ev2,...>] [-q|--quiet] [-a key=val]` (ヘッドレス構文・実行検証)
     Check {
         script_path: PathBuf,
         script_args: Vec<String>,
@@ -179,6 +179,7 @@ pub enum CliAction {
         strict: bool,
         stats: bool,
         no_draw: bool,
+        quiet: bool,
         inputs_path: Option<PathBuf>,
         seed: Option<u64>,
         seeds: Option<Vec<u64>>,
@@ -323,6 +324,7 @@ USAGE:
         --trace <trace.json>            Record per-frame inputs, states, and events to JSON
         --trace-vars <v1,v2,...>        Auto-sample global or scene @ivar variables each frame into trace JSON
         --stop-on-event <ev1,ev2,...>   Stop current run/seed early when trace_event(:name) fires
+        -q, --quiet                     Suppress per-seed progress lines on stderr during --seeds
         --capture-on <ev1,ev2,...>      Auto-save PNG (or --strip) when trace_event(:name) fires (default: 600F max)
     uk build [script.rb] [-o <output>]  Build a standalone single binary from script
     uk browser [script.rb|dir] [options] Run script or exported static dir in browser
@@ -1633,6 +1635,7 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
     let mut strict: bool = false;
     let mut stats: bool = false;
     let mut no_draw: bool = false;
+    let mut quiet: bool = false;
     let mut seeds: Option<Vec<u64>> = None;
     let mut jobs: Option<usize> = None;
     let mut stop_on_event: Vec<String> = Vec::new();
@@ -1678,6 +1681,9 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
             }
             "--no-draw" => {
                 no_draw = true;
+            }
+            "-q" | "--quiet" => {
+                quiet = true;
             }
             "--stop-on-event" => {
                 i += 1;
@@ -1762,6 +1768,7 @@ fn parse_check_args(args: &[String]) -> Result<CliAction, String> {
         strict,
         stats,
         no_draw,
+        quiet,
         inputs_path: replay_opts.inputs_path,
         seed: replay_opts.seed,
         seeds,

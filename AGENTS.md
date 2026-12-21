@@ -33,6 +33,9 @@ Usakame は **mrubyedge v2.2.0 (`ruby-compat` 有効)** を採用しており、
 * ❌ `require` / `load` / `eval` → ⭕ 単一スクリプト構成で記述する
 * ❌ `:"prefix_#{x}"`（動的シンボル補間） → ⭕ `"prefix_#{x}".to_sym` またはシンボルリテラルのハッシュテーブルを使用（`OP_INTERN` 未実装のため）
 * ❌ `[[a, b]].each do |x, y|`（ブロック引数の配列展開非対応）→ ⭕ `each do |pair| x = pair[0]; y = pair[1]` で添字アクセスする
+* ❌ 複数行の `attr_reader :a,\n :b` → ⭕ 1行ごとの `attr_reader :a, :b` に分割する
+* ❌ `f(x, k: v)` で `def f(x, opts = {})` へ渡す暗黙ハッシュ → ⭕ `f(x, { k: v })` と明示 `{}` で渡す
+* ⭕ `Array#[start, len]` / `Array#[a..b]` / `Array#slice` は Usakame 側で CRuby 互換補完済み
 
 ### ③ タイルマップ API（`mget` / `mset` / `mdel` / 複数マップ）のルール
 * **空マスの取得**: `mget(x, y)` は空マス・未設定セルに対して **`nil`** を返します（`-1` ではありません）。
