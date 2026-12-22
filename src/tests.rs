@@ -10798,9 +10798,11 @@ fn test_export_web_single_and_multi_portal() {
     assert!(single_html.contains("data-uk-pad=\"1\""));
     assert!(single_html.contains("data-uk-width=\"480\""));
     assert!(single_html.contains("data-uk-height=\"270\""));
+    assert!(!single_html.contains("data-uk-home"));
     assert!(single_html.contains("<title>Alpha Quest</title>"));
     assert!(single_html.contains("Alpha Quest (480x270)"));
     assert!(single_html.contains("id=\"fs-toggle\""));
+    assert!(single_html.contains("id=\"home-btn\""));
     assert!(single_html.contains("uk_set_screen_info"));
 
     // 2. Multi-game directory export with manual thumbnail, save_key, games.json, and portal JS/CSS
@@ -10856,6 +10858,11 @@ fn test_export_web_single_and_multi_portal() {
         crate::save::sanitize_id_part("v1.0")
     );
     assert_eq!(expected_alpha_key, "usakame_save:alpha_1:v1_0");
+
+    let play_html = std::fs::read_to_string(multi_out.join("play.html")).unwrap();
+    assert!(play_html.contains("data-uk-static=\"1\""));
+    assert!(play_html.contains("data-uk-home=\"index.html\""));
+    assert!(play_html.contains("id=\"home-btn\""));
 
     let portal_html = std::fs::read_to_string(multi_out.join("index.html")).unwrap();
     assert!(portal_html.contains("<title>Usakame Arcade</title>"));

@@ -2473,6 +2473,7 @@ pub fn cmd_browser(
         false,
         initial_cfg.screen_width,
         initial_cfg.screen_height,
+        None,
     );
 
     // 2. WASM ランタイム (`uk.wasm`) の取得またはビルド
@@ -2544,6 +2545,7 @@ pub fn cmd_browser(
                             false,
                             new_cfg.screen_width,
                             new_cfg.screen_height,
+                            None,
                         );
                         if let Ok(mut guard) = shared_html_for_watcher.lock() {
                             *guard = new_html;
@@ -3111,6 +3113,7 @@ pub(crate) fn cmd_export_web_with_wasm(
             pad,
             parsed_cfg.screen_width,
             parsed_cfg.screen_height,
+            None,
         );
         fs::write(output_dir.join("index.html"), html.as_bytes())
             .map_err(|e| format!("Failed to write `index.html`: {}", e))?;
@@ -3213,6 +3216,7 @@ pub(crate) fn cmd_export_web_with_wasm(
         pad,
         crate::config::SCREEN_WIDTH,
         crate::config::SCREEN_HEIGHT,
+        Some("index.html"),
     );
     fs::write(output_dir.join("play.html"), play_html.as_bytes())
         .map_err(|e| format!("Failed to write `play.html`: {}", e))?;
@@ -3553,6 +3557,7 @@ fn render_player_html(
     static_mode: bool,
     width: u32,
     height: u32,
+    home_href: Option<&str>,
 ) -> String {
     let mut attrs = format!(
         r#"<html lang="ja" data-uk-width="{}" data-uk-height="{}""#,
@@ -3563,6 +3568,9 @@ fn render_player_html(
     }
     if pad {
         attrs.push_str(r#" data-uk-pad="1""#);
+    }
+    if let Some(href) = home_href {
+        attrs.push_str(&format!(r#" data-uk-home="{}""#, html_escape(href)));
     }
     attrs.push('>');
 
@@ -3581,8 +3589,14 @@ fn render_player_html(
         )
 }
 
-fn render_export_player_html(title: &str, pad: bool, width: u32, height: u32) -> String {
-    render_player_html(title, pad, true, width, height)
+fn render_export_player_html(
+    title: &str,
+    pad: bool,
+    width: u32,
+    height: u32,
+    home_href: Option<&str>,
+) -> String {
+    render_player_html(title, pad, true, width, height, home_href)
 }
 
 fn json_escape_str(s: &str) -> String {

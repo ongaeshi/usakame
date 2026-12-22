@@ -42,13 +42,12 @@
         }
         body.pad-hidden #app {
             grid-template-columns: 1fr;
-            grid-template-rows: 1fr auto;
+            grid-template-rows: auto 1fr;
             grid-template-areas:
-                "canvas"
-                "status";
-            align-content: center;
-            gap: 8px;
-            padding: 8px;
+                "status"
+                "canvas";
+            gap: 6px;
+            padding: 6px 10px 10px;
         }
         #canvas-wrap {
             grid-area: canvas;
@@ -90,6 +89,7 @@
             flex-shrink: 0;
         }
         #status {
+            flex: 1;
             opacity: 0.85;
             white-space: nowrap;
             overflow: hidden;
@@ -107,8 +107,12 @@
             font-family: monospace;
             font-size: 12px;
             line-height: 1.2;
+            text-decoration: none;
             user-select: none;
             -webkit-user-select: none;
+        }
+        .toolbar-btn[hidden] {
+            display: none;
         }
         .toolbar-btn.active {
             background: #29adff;
@@ -331,6 +335,7 @@
     <button id="fs-exit-btn" class="toolbar-btn" type="button" aria-label="Exit Fullscreen">[EXIT]</button>
     <div id="app">
         <div id="status-bar">
+            <a id="home-btn" class="toolbar-btn" href="index.html" hidden>[◀ HOME]</a>
             <div id="status">Usakame Retro Engine (256x256)</div>
             <div class="status-actions">
                 <button id="fs-toggle" class="toolbar-btn" type="button" aria-pressed="false">[FULL]</button>
@@ -715,6 +720,16 @@
             const canvasEl = document.getElementById("glcanvas");
             const statusEl = document.getElementById("status");
             const fsToggleBtn = document.getElementById("fs-toggle");
+            const homeBtn = document.getElementById("home-btn");
+
+            const homeHref = document.documentElement.dataset.ukHome;
+            if (homeBtn && (homeHref || customBundle)) {
+                homeBtn.href = homeHref || "index.html";
+                homeBtn.hidden = false;
+                homeBtn.addEventListener("click", (e) => {
+                    e.stopPropagation();
+                });
+            }
 
             function parsePositiveInt(val, fallback) {
                 const n = parseInt(val, 10);
