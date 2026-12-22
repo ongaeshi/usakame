@@ -700,7 +700,60 @@ Usakame では、`game.rb` 等の単一スクリプト内に Ruby コード、�
 
 ---
 
-## 6. 今後追加が検討される主なAPI候補
+## 6. Web エクスポート CLI（`uk export web`）
+
+1 本または複数本のゲームスクリプトを、GitHub Pages 等へそのまま配置できる静的 HTML / WASM サイトとして書き出します。複数スクリプト（またはディレクトリ／ワイルドカード）を指定すると、共有 `uk.wasm` を用いたマルチゲームポータル（`index.html` + `play.html` + `games.json`）が自動生成されます。
+
+### 6.1 基本コマンドとオプション
+
+```sh
+# 単一ゲームを静的サイトとして出力
+uk export web dist/ game.rb --release
+
+# 複数ゲームをポータル付き静的サイトとして出力（カスタム JS/CSS 注入付き）
+uk export web dist/ games/ --title "My Arcade" --thumb auto --release \
+  --portal-css portal/style.css --portal-script portal/badges.js
+```
+
+| オプション | 説明 |
+| :--- | :--- |
+| `--thumb <auto\|manual\|none>` | ポータル用サムネイルの生成モード（既定: `auto`。<br>`auto`: 同名画像があれば採用し、無ければ自動撮影 / `manual`: 同名画像または `thumbs/<stem>.*` のみ使用 / `none`: テキストカード表示）。 |
+| `--thumb-frame <N>` | `--thumb auto` 時に撮影するフレーム番号（既定: `60`）。 |
+| `--title <text>` | マルチゲームポータルのページタイトル（既定: `Usakame Games`）。 |
+| `--pad` | 画面上の仮想ゲームパッドを既定で有効化します。 |
+| `--release` | ダウンロードサイズ削減のため release ビルドの `uk.wasm` を優先使用／ビルドします。 |
+| `--portal-script <path>` | 指定した JS ファイルを `output_dir/` へコピーし、マルチゲームポータル `index.html` の `</body>` 直前に `<script src="..."></script>` を挿入します（複数指定可）。同名ファイルが衝突した場合は `name_2.js` のように安全なユニーク名で出力されます。 |
+| `--portal-css <path>` | 指定した CSS ファイルを `output_dir/` へコピーし、マルチゲームポータル `index.html` の `</head>` 直前に `<link rel="stylesheet" href="...">` を挿入します（複数指定可）。同名ファイルが衝突した場合は安全なユニーク名で出力されます。 |
+
+### 6.2 マルチゲームポータルのメタデータ出力（`data-save-key` / `data-slug` / `games.json`）
+
+マルチゲームエクスポート時には、ポータル上のカスタム JS/CSS から各ゲームの情報やブラウザの `localStorage` セーブデータへ汎用的にアクセスできるよう、以下の属性とメタデータファイルが出力されます。
+
+* **各ゲームカード（`<a class="card">`）の `data-*` 属性**:
+  * `data-slug="<slug>"`: 各ゲームの一意なスラッグ（常に付与）。
+  * `data-save-key="usakame_save:<save_id>:<save_salt>"`: スクリプトの `config(...)` に `save_id` と `save_salt` が両方設定されている場合のみ付与されます。キー文字列は WASM ランタイム（`localStorage`）と同一のサニタイズ規則で生成されるため、`localStorage.getItem(card.dataset.saveKey)` でそのままセーブ JSON を参照できます（未設定ゲームでは属性自体が省略されます）。
+* **`output_dir/games.json`**:
+  各ゲームのメタデータをまとめた JSON 配列が出力されます。
+
+```json
+[
+  {
+    "slug": "alpha",
+    "title": "Alpha Quest",
+    "filename": "alpha.rb",
+    "thumb": "thumbs/alpha.png",
+    "width": 480,
+    "height": 270,
+    "save_key": "usakame_save:alpha_1:v1_0"
+  }
+]
+```
+
+> `thumb` および `save_key` は該当情報が存在しない場合 `null` になります。エンジン側はセーブ JSON 内部のゲーム固有キー規約を持たないため、進捗バッジやハイスコア集計などのポータル表現は `--portal-script` / `--portal-css` で自由に実装できます。
+
+---
+
+## 7. 今後追加が検討される主なAPI候補
 
 2Dゲームエンジンの仕様に基づき、今後以下のAPI群の実装が候補となります。
 

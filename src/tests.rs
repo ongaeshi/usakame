@@ -769,6 +769,8 @@ fn test_cli_arg_parsing() {
             title: None,
             pad: false,
             release_wasm: false,
+            portal_scripts: vec![],
+            portal_css: vec![],
         }
     );
 
@@ -787,6 +789,14 @@ fn test_cli_arg_parsing() {
             "My Arcade",
             "--pad",
             "--release",
+            "--portal-script",
+            "assets/portal.js",
+            "--portal-script",
+            "assets/badges.js",
+            "--portal-css",
+            "assets/portal.css",
+            "--portal-css",
+            "assets/theme.css",
         ]
         .map(String::from),
     )
@@ -801,7 +811,23 @@ fn test_cli_arg_parsing() {
             title: Some("My Arcade".to_string()),
             pad: true,
             release_wasm: true,
+            portal_scripts: vec![
+                std::path::PathBuf::from("assets/portal.js"),
+                std::path::PathBuf::from("assets/badges.js"),
+            ],
+            portal_css: vec![
+                std::path::PathBuf::from("assets/portal.css"),
+                std::path::PathBuf::from("assets/theme.css"),
+            ],
         }
+    );
+    assert!(
+        cli::parse_cli_args(["uk", "export", "web", "out", "--portal-script"].map(String::from))
+            .is_err()
+    );
+    assert!(
+        cli::parse_cli_args(["uk", "export", "web", "out", "--portal-css"].map(String::from))
+            .is_err()
     );
 
     let encode_act = cli::parse_cli_args(
@@ -10709,22 +10735,43 @@ fn test_export_web_single_and_multi_portal() {
     let temp_dir = std::env::temp_dir().join("uk_test_export_web");
     let _ = std::fs::remove_dir_all(&temp_dir);
     let games_dir = temp_dir.join("games");
+    let assets_dir_a = temp_dir.join("assets_a");
+    let assets_dir_b = temp_dir.join("assets_b");
     std::fs::create_dir_all(&games_dir).unwrap();
+    std::fs::create_dir_all(&assets_dir_a).unwrap();
+    std::fs::create_dir_all(&assets_dir_b).unwrap();
 
     let game_a = games_dir.join("alpha.rb");
     let game_b = games_dir.join("beta.rb");
+    let game_c = games_dir.join("gamma.rb");
     std::fs::write(
         &game_a,
-        "config(title: \"Alpha Quest\", width: 480, height: 270, save_id: \"alpha_1\")\ndef update; end\ndef draw; cls(1); end\n",
+        "config(title: \"Alpha Quest\", width: 480, height: 270, save_id: \"alpha 1\", save_salt: \"v1.0\")\ndef update; end\ndef draw; cls(1); end\n",
     )
     .unwrap();
+    // beta.rb has save_id only (save_salt is commented out) -> save_key must be None
     std::fs::write(
         &game_b,
-        "config(title: \"Beta Blaster\", width: 640, height: 480, save_id: \"beta_1\")\ndef update; end\ndef draw; cls(2); end\n",
+        "# save_salt: \"commented_out\"\nconfig(title: \"Beta Blaster\", width: 640, height: 480, save_id: \"beta_1\")\ndef update; end\ndef draw; cls(2); end\n",
+    )
+    .unwrap();
+    // gamma.rb has neither save_id nor save_salt -> should succeed with save_key = None
+    std::fs::write(
+        &game_c,
+        "config(title: \"Gamma Drift\")\ndef update; end\ndef draw; cls(3); end\n",
     )
     .unwrap();
     // Manual thumbnail override for alpha.rb
     std::fs::write(games_dir.join("alpha.png"), b"PNG_DUMMY_THUMB").unwrap();
+
+    let js_a = assets_dir_a.join("portal.js");
+    let js_b = assets_dir_b.join("portal.js");
+    let css_a = assets_dir_a.join("portal.css");
+    let css_b = assets_dir_b.join("portal.css");
+    std::fs::write(&js_a, "console.log('portal-a');\n").unwrap();
+    std::fs::write(&js_b, "console.log('portal-b');\n").unwrap();
+    std::fs::write(&css_a, ".card { border-color: #ff0; }\n").unwrap();
+    std::fs::write(&css_b, ".card { border-radius: 10px; }\n").unwrap();
 
     let dummy_wasm = b"\0asm\x01\0\0\0";
 
@@ -10737,6 +10784,8 @@ fn test_export_web_single_and_multi_portal() {
         60,
         None,
         true,
+        &[],
+        &[],
         dummy_wasm,
     )
     .expect("single export should succeed");
@@ -10754,7 +10803,7 @@ fn test_export_web_single_and_multi_portal() {
     assert!(single_html.contains("id=\"fs-toggle\""));
     assert!(single_html.contains("uk_set_screen_info"));
 
-    // 2. Multi-game directory export with manual thumbnail + text fallback
+    // 2. Multi-game directory export with manual thumbnail, save_key, games.json, and portal JS/CSS
     let multi_out = temp_dir.join("dist_multi");
     cli::cmd_export_web_with_wasm(
         &multi_out,
@@ -10763,29 +10812,141 @@ fn test_export_web_single_and_multi_portal() {
         60,
         Some("Usakame Arcade"),
         false,
+        &[js_a.clone(), js_b.clone()],
+        &[css_a.clone(), css_b.clone()],
         dummy_wasm,
     )
     .expect("multi export should succeed");
 
     // 2b. Wildcard pattern expansion (Windows PowerShell/cmd passes literal `*.rb`)
     let expanded = cli::expand_export_scripts(&[games_dir.join("*.rb")]).unwrap();
-    assert_eq!(expanded, vec![game_a.clone(), game_b.clone()]);
+    assert_eq!(expanded, vec![game_a.clone(), game_b.clone(), game_c.clone()]);
     assert!(multi_out.join("index.html").is_file());
     assert!(multi_out.join("play.html").is_file());
+    assert!(multi_out.join("games.json").is_file());
     assert!(multi_out.join("mq_js_bundle.js").is_file());
     assert!(multi_out.join("uk.wasm").is_file());
     assert!(multi_out.join("games").join("alpha.bin").is_file());
     assert!(multi_out.join("games").join("beta.bin").is_file());
+    assert!(multi_out.join("games").join("gamma.bin").is_file());
     assert!(multi_out.join("thumbs").join("alpha.png").is_file());
     assert!(!multi_out.join("thumbs").join("beta.png").exists());
 
+    // Portal assets copied (with collision-safe unique filenames)
+    assert_eq!(
+        std::fs::read_to_string(multi_out.join("portal.js")).unwrap(),
+        "console.log('portal-a');\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(multi_out.join("portal_2.js")).unwrap(),
+        "console.log('portal-b');\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(multi_out.join("portal.css")).unwrap(),
+        ".card { border-color: #ff0; }\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(multi_out.join("portal_2.css")).unwrap(),
+        ".card { border-radius: 10px; }\n"
+    );
+
+    let expected_alpha_key = format!(
+        "usakame_save:{}:{}",
+        crate::save::sanitize_id_part("alpha 1"),
+        crate::save::sanitize_id_part("v1.0")
+    );
+    assert_eq!(expected_alpha_key, "usakame_save:alpha_1:v1_0");
+
     let portal_html = std::fs::read_to_string(multi_out.join("index.html")).unwrap();
     assert!(portal_html.contains("<title>Usakame Arcade</title>"));
-    assert!(portal_html.contains("2 games"));
+    assert!(portal_html.contains("3 games"));
     assert!(portal_html.contains("play.html?game=games/alpha.bin&title=Alpha%20Quest&w=480&h=270"));
     assert!(portal_html.contains("play.html?game=games/beta.bin&title=Beta%20Blaster&w=640&h=480"));
     assert!(portal_html.contains("thumbs/alpha.png"));
     assert!(portal_html.contains("card card-text"));
+    // data-slug & data-save-key attributes on cards
+    assert!(portal_html.contains(&format!(
+        "data-slug=\"alpha\" data-save-key=\"{}\"",
+        expected_alpha_key
+    )));
+    assert!(portal_html.contains("data-slug=\"beta\">"));
+    assert!(portal_html.contains("data-slug=\"gamma\">"));
+    assert_eq!(portal_html.matches("data-save-key=").count(), 1);
+    // Injected CSS before </head> and JS before </body>
+    assert!(portal_html.contains(
+        "    <link rel=\"stylesheet\" href=\"portal.css\">\n    <link rel=\"stylesheet\" href=\"portal_2.css\">\n</head>"
+    ));
+    assert!(portal_html.contains(
+        "    <script src=\"portal.js\"></script>\n    <script src=\"portal_2.js\"></script>\n</body>"
+    ));
+
+    // games.json metadata verification
+    let games_json_text = std::fs::read_to_string(multi_out.join("games.json")).unwrap();
+    let parsed_games = crate::save::SaveValue::from_json_str(&games_json_text)
+        .expect("games.json should be valid JSON");
+    let crate::save::SaveValue::Array(items) = parsed_games else {
+        panic!("games.json root should be an array");
+    };
+    assert_eq!(items.len(), 3);
+    fn get_obj(
+        v: &crate::save::SaveValue,
+    ) -> &std::collections::BTreeMap<String, crate::save::SaveValue> {
+        match v {
+            crate::save::SaveValue::Object(m) => m,
+            _ => panic!("games.json element should be an object"),
+        }
+    }
+    let obj0 = get_obj(&items[0]);
+    assert_eq!(obj0.get("slug"), Some(&crate::save::SaveValue::String("alpha".to_string())));
+    assert_eq!(obj0.get("title"), Some(&crate::save::SaveValue::String("Alpha Quest".to_string())));
+    assert_eq!(obj0.get("filename"), Some(&crate::save::SaveValue::String("alpha.rb".to_string())));
+    assert_eq!(obj0.get("thumb"), Some(&crate::save::SaveValue::String("thumbs/alpha.png".to_string())));
+    assert_eq!(obj0.get("width"), Some(&crate::save::SaveValue::Int(480)));
+    assert_eq!(obj0.get("height"), Some(&crate::save::SaveValue::Int(270)));
+    assert_eq!(obj0.get("save_key"), Some(&crate::save::SaveValue::String(expected_alpha_key)));
+
+    let obj1 = get_obj(&items[1]);
+    assert_eq!(obj1.get("slug"), Some(&crate::save::SaveValue::String("beta".to_string())));
+    assert_eq!(obj1.get("thumb"), Some(&crate::save::SaveValue::Null));
+    assert_eq!(obj1.get("save_key"), Some(&crate::save::SaveValue::Null));
+
+    let obj2 = get_obj(&items[2]);
+    assert_eq!(obj2.get("slug"), Some(&crate::save::SaveValue::String("gamma".to_string())));
+    assert_eq!(obj2.get("title"), Some(&crate::save::SaveValue::String("Gamma Drift".to_string())));
+    assert_eq!(obj2.get("width"), Some(&crate::save::SaveValue::Int(256)));
+    assert_eq!(obj2.get("height"), Some(&crate::save::SaveValue::Int(256)));
+    assert_eq!(obj2.get("save_key"), Some(&crate::save::SaveValue::Null));
+
+    // 2c. Missing --portal-script / --portal-css returns clear error
+    let missing_js = temp_dir.join("does_not_exist.js");
+    let err_js = cli::cmd_export_web_with_wasm(
+        &temp_dir.join("dist_err_js"),
+        &[games_dir.clone()],
+        cli::ThumbMode::None,
+        60,
+        None,
+        false,
+        &[missing_js],
+        &[],
+        dummy_wasm,
+    )
+    .unwrap_err();
+    assert!(err_js.contains("Portal script file not found"));
+
+    let missing_css = temp_dir.join("does_not_exist.css");
+    let err_css = cli::cmd_export_web_with_wasm(
+        &temp_dir.join("dist_err_css"),
+        &[games_dir.clone()],
+        cli::ThumbMode::None,
+        60,
+        None,
+        false,
+        &[],
+        &[missing_css],
+        dummy_wasm,
+    )
+    .unwrap_err();
+    assert!(err_css.contains("Portal CSS file not found"));
 
     // 3. Static HTTP path resolution (for `uk browser <exported_dir>`)
     assert_eq!(

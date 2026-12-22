@@ -18117,6 +18117,8 @@ fn main() {
             title,
             pad,
             release_wasm,
+            portal_scripts,
+            portal_css,
         } => {
             if let Err(err) = cli::cmd_export_web(
                 &output_dir,
@@ -18126,6 +18128,8 @@ fn main() {
                 title.as_deref(),
                 pad,
                 release_wasm,
+                &portal_scripts,
+                &portal_css,
             ) {
                 eprintln!("Error: {}", err);
                 std::process::exit(1);

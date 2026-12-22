@@ -137,7 +137,7 @@ pub enum CliAction {
         pad: bool,
         open_browser: bool,
     },
-    /// `uk export web <out_dir> [scripts...] [--thumb auto|manual|none] [--thumb-frame <N>] [--title <text>] [--pad] [--release]`
+    /// `uk export web <out_dir> [scripts...] [--thumb auto|manual|none] [--thumb-frame <N>] [--title <text>] [--pad] [--release] [--portal-script <path>] [--portal-css <path>]`
     ExportWeb {
         output_dir: PathBuf,
         scripts: Vec<PathBuf>,
@@ -146,6 +146,8 @@ pub enum CliAction {
         title: Option<String>,
         pad: bool,
         release_wasm: bool,
+        portal_scripts: Vec<PathBuf>,
+        portal_css: Vec<PathBuf>,
     },
     /// `uk encode <image.png> [--id <start_id>] [--tile <WxH>]` (PNGをBase64スプライト記法に変換)
     Encode {
@@ -338,6 +340,8 @@ USAGE:
         --title <text>                  Portal page title for multi-game export (default: Usakame Games)
         --pad                           Enable on-screen virtual gamepad by default
         --release                       Prefer/build release uk.wasm for smaller download size
+        --portal-script <path>          Copy JS file and inject <script> into multi-game portal (repeatable)
+        --portal-css <path>             Copy CSS file and inject <link> into multi-game portal (repeatable)
     uk pack [script.rb] [options]       Pack external resources into single standalone script
         -o, --output <out.rb>           Write packed script to specified output path
         --resize-bg                     Resize external @BG images to fit virtual resolution before Base64 inline
@@ -547,7 +551,7 @@ where
             let target = rest.get(1).map(|s| s.as_str()).unwrap_or("");
             if target != "web" {
                 return Err(
-                    "Usage: uk export web <out_dir> [script1.rb ...] [--thumb auto|manual|none] [--thumb-frame <N>] [--title <text>] [--pad] [--release]"
+                    "Usage: uk export web <out_dir> [script1.rb ...] [--thumb auto|manual|none] [--thumb-frame <N>] [--title <text>] [--pad] [--release] [--portal-script <path>] [--portal-css <path>]"
                         .to_string(),
                 );
             }
@@ -558,6 +562,8 @@ where
             let mut title: Option<String> = None;
             let mut pad = false;
             let mut release_wasm = false;
+            let mut portal_scripts: Vec<PathBuf> = Vec::new();
+            let mut portal_css: Vec<PathBuf> = Vec::new();
             let mut i = 2;
             while i < rest.len() {
                 match rest[i].as_str() {
@@ -600,6 +606,20 @@ where
                     "--release" => {
                         release_wasm = true;
                     }
+                    "--portal-script" => {
+                        i += 1;
+                        let p_str = rest
+                            .get(i)
+                            .ok_or_else(|| "Missing argument for --portal-script".to_string())?;
+                        portal_scripts.push(PathBuf::from(p_str));
+                    }
+                    "--portal-css" => {
+                        i += 1;
+                        let p_str = rest
+                            .get(i)
+                            .ok_or_else(|| "Missing argument for --portal-css".to_string())?;
+                        portal_css.push(PathBuf::from(p_str));
+                    }
                     arg if arg.starts_with('-') => {
                         return Err(format!("Unknown option for `uk export web`: {}", arg));
                     }
@@ -624,6 +644,8 @@ where
                 title,
                 pad,
                 release_wasm,
+                portal_scripts,
+                portal_css,
             })
         }
         "encode" | "import" => {
@@ -2444,7 +2466,7 @@ pub fn cmd_browser(
     let (initial_source, tail_data, mrb_bytes) = compile_ruby_script_file(script_path)?;
     let initial_bundle = pack_bundle(&tail_data, &mrb_bytes);
     let initial_cfg = crate::config::parse_config_from_source(&initial_source);
-    let (initial_title, _) = extract_script_title_and_save_id(&initial_source, script_path);
+    let (initial_title, _, _) = extract_script_title_and_save_id(&initial_source, script_path);
     let initial_html = render_player_html(
         &initial_title,
         pad,
@@ -2514,7 +2536,7 @@ pub fn cmd_browser(
                             *guard = new_bundle;
                         }
                         let new_cfg = crate::config::parse_config_from_source(&new_src);
-                        let (new_title, _) =
+                        let (new_title, _, _) =
                             extract_script_title_and_save_id(&new_src, &watch_path);
                         let new_html = render_player_html(
                             &new_title,
@@ -2951,10 +2973,12 @@ struct ExportGameEntry {
     thumb_rel: Option<String>,
     width: u32,
     height: u32,
+    save_key: Option<String>,
 }
 
 /// `uk export web <out_dir> [scripts...]` の実装:
 /// 1本または複数本のスクリプトを静的 HTML/WASM サイト（複数時はポータル付き）として書き出す。
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_export_web(
     output_dir: &Path,
     raw_scripts: &[PathBuf],
@@ -2963,6 +2987,8 @@ pub fn cmd_export_web(
     portal_title: Option<&str>,
     pad: bool,
     release_wasm: bool,
+    portal_scripts: &[PathBuf],
+    portal_css: &[PathBuf],
 ) -> Result<(), String> {
     let wasm_bytes = locate_or_build_wasm_with_mode(release_wasm)?;
     cmd_export_web_with_wasm(
@@ -2972,10 +2998,76 @@ pub fn cmd_export_web(
         thumb_frame,
         portal_title,
         pad,
+        portal_scripts,
+        portal_css,
         &wasm_bytes,
     )
 }
 
+fn validate_portal_asset_paths(paths: &[PathBuf], kind: &str) -> Result<(), String> {
+    for path in paths {
+        if !path.exists() {
+            return Err(format!("Portal {} file not found: `{}`", kind, path.display()));
+        }
+        if !path.is_file() {
+            return Err(format!("Portal {} path is not a file: `{}`", kind, path.display()));
+        }
+    }
+    Ok(())
+}
+
+fn make_unique_asset_filename(
+    raw_name: &str,
+    used_names: &mut std::collections::HashSet<String>,
+) -> String {
+    if used_names.insert(raw_name.to_ascii_lowercase()) {
+        return raw_name.to_string();
+    }
+    let p = Path::new(raw_name);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(raw_name);
+    let ext = p.extension().and_then(|s| s.to_str());
+    let mut n = 2usize;
+    loop {
+        let candidate = match ext {
+            Some(e) if !e.is_empty() => format!("{}_{}.{}", stem, n, e),
+            _ => format!("{}_{}", stem, n),
+        };
+        if used_names.insert(candidate.to_ascii_lowercase()) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn copy_portal_assets(
+    paths: &[PathBuf],
+    kind: &str,
+    output_dir: &Path,
+    used_names: &mut std::collections::HashSet<String>,
+) -> Result<Vec<String>, String> {
+    let mut out = Vec::with_capacity(paths.len());
+    for src in paths {
+        let raw_name = src
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| format!("Invalid portal {} file name: `{}`", kind, src.display()))?;
+        let dest_name = make_unique_asset_filename(raw_name, used_names);
+        let dest_path = output_dir.join(&dest_name);
+        fs::copy(src, &dest_path).map_err(|e| {
+            format!(
+                "Failed to copy portal {} `{}` to `{}`: {}",
+                kind,
+                src.display(),
+                dest_path.display(),
+                e
+            )
+        })?;
+        out.push(dest_name);
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn cmd_export_web_with_wasm(
     output_dir: &Path,
     raw_scripts: &[PathBuf],
@@ -2983,8 +3075,13 @@ pub(crate) fn cmd_export_web_with_wasm(
     thumb_frame: u32,
     portal_title: Option<&str>,
     pad: bool,
+    portal_scripts: &[PathBuf],
+    portal_css: &[PathBuf],
     wasm_bytes: &[u8],
 ) -> Result<(), String> {
+    validate_portal_asset_paths(portal_scripts, "script")?;
+    validate_portal_asset_paths(portal_css, "CSS")?;
+
     let scripts = expand_export_scripts(raw_scripts)?;
 
     fs::create_dir_all(output_dir).map_err(|e| {
@@ -3004,7 +3101,7 @@ pub(crate) fn cmd_export_web_with_wasm(
         let script_path = &scripts[0];
         let (source, tail_data, mrb_bytes) = compile_ruby_script_file(script_path)?;
         let bundle = pack_bundle(&tail_data, &mrb_bytes);
-        let (title, _save_id) = extract_script_title_and_save_id(&source, script_path);
+        let (title, _save_id, _save_salt) = extract_script_title_and_save_id(&source, script_path);
         let parsed_cfg = crate::config::parse_config_from_source(&source);
 
         fs::write(output_dir.join("__uk_bundle.bin"), &bundle)
@@ -3044,10 +3141,10 @@ pub(crate) fn cmd_export_web_with_wasm(
         let (source, tail_data, mrb_bytes) = compile_ruby_script_file(script_path)?;
         let bundle = pack_bundle(&tail_data, &mrb_bytes);
         let slug = make_unique_slug(script_path, &mut used_slugs);
-        let (title, save_id) = extract_script_title_and_save_id(&source, script_path);
+        let (title, save_id, save_salt) = extract_script_title_and_save_id(&source, script_path);
         let parsed_cfg = crate::config::parse_config_from_source(&source);
 
-        if let Some(sid) = save_id {
+        if let Some(ref sid) = save_id {
             if let Some(prev) = seen_save_ids.insert(sid.clone(), script_path.display().to_string())
             {
                 eprintln!(
@@ -3063,6 +3160,15 @@ pub(crate) fn cmd_export_web_with_wasm(
                 script_path.display()
             );
         }
+
+        let save_key = match (&save_id, &save_salt) {
+            (Some(id), Some(salt)) => Some(format!(
+                "usakame_save:{}:{}",
+                crate::save::sanitize_id_part(id),
+                crate::save::sanitize_id_part(salt)
+            )),
+            _ => None,
+        };
 
         fs::write(games_dir.join(format!("{}.bin", slug)), &bundle)
             .map_err(|e| format!("Failed to write bundle for `{}`: {}", slug, e))?;
@@ -3083,8 +3189,23 @@ pub(crate) fn cmd_export_web_with_wasm(
             thumb_rel,
             width: parsed_cfg.screen_width,
             height: parsed_cfg.screen_height,
+            save_key,
         });
     }
+
+    let mut used_asset_names: std::collections::HashSet<String> = [
+        "index.html",
+        "play.html",
+        "mq_js_bundle.js",
+        "uk.wasm",
+        "games.json",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let copied_css = copy_portal_assets(portal_css, "CSS", output_dir, &mut used_asset_names)?;
+    let copied_scripts =
+        copy_portal_assets(portal_scripts, "script", output_dir, &mut used_asset_names)?;
 
     let page_title = portal_title.unwrap_or("Usakame Games");
     let play_html = render_export_player_html(
@@ -3096,7 +3217,12 @@ pub(crate) fn cmd_export_web_with_wasm(
     fs::write(output_dir.join("play.html"), play_html.as_bytes())
         .map_err(|e| format!("Failed to write `play.html`: {}", e))?;
 
-    let portal_html = render_export_portal_html(page_title, &entries, pad);
+    let games_json = render_export_games_json(&entries);
+    fs::write(output_dir.join("games.json"), games_json.as_bytes())
+        .map_err(|e| format!("Failed to write `games.json`: {}", e))?;
+
+    let portal_html =
+        render_export_portal_html(page_title, &entries, pad, &copied_css, &copied_scripts);
     fs::write(output_dir.join("index.html"), portal_html.as_bytes())
         .map_err(|e| format!("Failed to write `index.html`: {}", e))?;
 
@@ -3202,9 +3328,13 @@ pub(crate) fn expand_export_scripts(raw_scripts: &[PathBuf]) -> Result<Vec<PathB
     Ok(out)
 }
 
-fn extract_script_title_and_save_id(source: &str, script_path: &Path) -> (String, Option<String>) {
+fn extract_script_title_and_save_id(
+    source: &str,
+    script_path: &Path,
+) -> (String, Option<String>, Option<String>) {
     let (code, _) = crate::bundle::split_ruby_source_and_tail(source);
-    let title = extract_ruby_kwarg_string(code, "title")
+    let cleaned = strip_ruby_comments(code);
+    let title = extract_ruby_kwarg_string(&cleaned, "title")
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
             script_path
@@ -3213,8 +3343,43 @@ fn extract_script_title_and_save_id(source: &str, script_path: &Path) -> (String
                 .unwrap_or("Usakame Game")
                 .to_string()
         });
-    let save_id = extract_ruby_kwarg_string(code, "save_id").filter(|s| !s.trim().is_empty());
-    (title, save_id)
+    let save_id = extract_ruby_kwarg_string(&cleaned, "save_id").filter(|s| !s.trim().is_empty());
+    let save_salt =
+        extract_ruby_kwarg_string(&cleaned, "save_salt").filter(|s| !s.trim().is_empty());
+    (title, save_id, save_salt)
+}
+
+fn strip_ruby_comments(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    for line in code.split_inclusive('\n') {
+        let mut in_single = false;
+        let mut in_double = false;
+        let mut escaped = false;
+        let mut cut_at = line.len();
+        for (i, ch) in line.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if (in_single || in_double) && ch == '\\' {
+                escaped = true;
+                continue;
+            }
+            if !in_double && ch == '\'' {
+                in_single = !in_single;
+            } else if !in_single && ch == '"' {
+                in_double = !in_double;
+            } else if !in_single && !in_double && ch == '#' {
+                cut_at = i;
+                break;
+            }
+        }
+        out.push_str(&line[..cut_at]);
+        if cut_at < line.len() && line.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
 }
 
 fn extract_ruby_kwarg_string(code: &str, key: &str) -> Option<String> {
@@ -3420,16 +3585,77 @@ fn render_export_player_html(title: &str, pad: bool, width: u32, height: u32) ->
     render_player_html(title, pad, true, width, height)
 }
 
+fn json_escape_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn render_export_games_json(entries: &[ExportGameEntry]) -> String {
+    let mut out = String::from("[\n");
+    for (idx, entry) in entries.iter().enumerate() {
+        let thumb_json = match &entry.thumb_rel {
+            Some(t) => json_escape_str(t),
+            None => "null".to_string(),
+        };
+        let save_key_json = match &entry.save_key {
+            Some(k) => json_escape_str(k),
+            None => "null".to_string(),
+        };
+        out.push_str("  {\n");
+        out.push_str(&format!("    \"slug\": {},\n", json_escape_str(&entry.slug)));
+        out.push_str(&format!("    \"title\": {},\n", json_escape_str(&entry.title)));
+        out.push_str(&format!(
+            "    \"filename\": {},\n",
+            json_escape_str(&entry.filename)
+        ));
+        out.push_str(&format!("    \"thumb\": {},\n", thumb_json));
+        out.push_str(&format!("    \"width\": {},\n", entry.width));
+        out.push_str(&format!("    \"height\": {},\n", entry.height));
+        out.push_str(&format!("    \"save_key\": {}\n", save_key_json));
+        if idx + 1 < entries.len() {
+            out.push_str("  },\n");
+        } else {
+            out.push_str("  }\n");
+        }
+    }
+    out.push_str("]\n");
+    out
+}
+
 fn render_export_portal_html(
     portal_title: &str,
     entries: &[ExportGameEntry],
     pad: bool,
+    portal_css: &[String],
+    portal_scripts: &[String],
 ) -> String {
     let esc_portal = html_escape(portal_title);
     let mut cards = String::new();
     for entry in entries {
         let esc_title = html_escape(&entry.title);
         let esc_file = html_escape(&entry.filename);
+        let esc_slug = html_escape(&entry.slug);
+        let save_key_attr = match &entry.save_key {
+            Some(sk) => format!(r#" data-save-key="{}""#, html_escape(sk)),
+            None => String::new(),
+        };
         let pad_q = if pad { "&pad=1" } else { "" };
         let href = format!(
             "play.html?game=games/{}.bin&title={}&w={}&h={}{}",
@@ -3454,8 +3680,23 @@ fn render_export_portal_html(
             "card card-text"
         };
         cards.push_str(&format!(
-            r#"<a class="{}" href="{}">{}<div class="card-body"><div class="card-title">{}</div><div class="card-meta"><span>{}</span><span class="play-badge">PLAY</span></div></div></a>"#,
-            card_class, href, thumb_html, esc_title, esc_file
+            r#"<a class="{}" href="{}" data-slug="{}"{}>{}<div class="card-body"><div class="card-title">{}</div><div class="card-meta"><span>{}</span><span class="play-badge">PLAY</span></div></div></a>"#,
+            card_class, href, esc_slug, save_key_attr, thumb_html, esc_title, esc_file
+        ));
+    }
+
+    let mut extra_css = String::new();
+    for css_file in portal_css {
+        extra_css.push_str(&format!(
+            "    <link rel=\"stylesheet\" href=\"{}\">\n",
+            html_escape(&url_encode_component(css_file))
+        ));
+    }
+    let mut extra_scripts = String::new();
+    for js_file in portal_scripts {
+        extra_scripts.push_str(&format!(
+            "    <script src=\"{}\"></script>\n",
+            html_escape(&url_encode_component(js_file))
         ));
     }
 
@@ -3568,7 +3809,7 @@ fn render_export_portal_html(
             font-weight: bold;
         }}
     </style>
-</head>
+{extra_css}</head>
 <body>
     <header>
         <h1>{title}</h1>
@@ -3577,12 +3818,14 @@ fn render_export_portal_html(
     <main class="grid">
         {cards}
     </main>
-</body>
+{extra_scripts}</body>
 </html>
 "#,
         title = esc_portal,
         count = entries.len(),
-        cards = cards
+        cards = cards,
+        extra_css = extra_css,
+        extra_scripts = extra_scripts
     )
 }
 
