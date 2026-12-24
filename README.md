@@ -47,7 +47,6 @@ Rust の開発環境をセットアップしなくても、GitHub Releases か�
 - 📦 **[GitHub Releases (latest) からダウンロード](https://github.com/ongaeshi/usakame/releases/latest)**
   - **Windows (x64)**: `uk-windows-x86_64.zip`
   - **macOS (Apple Silicon)**: `uk-macos-arm64.tar.gz`
-  - **macOS (Intel)**: `uk-macos-x86_64.tar.gz`
   - **Linux (x64)**: `uk-linux-x86_64.tar.gz`
 
 ダウンロードしたアーカイブを展開し、実行ファイル `uk`（Windows の場合は `uk.exe`）を PATH の通ったディレクトリに配置してください。

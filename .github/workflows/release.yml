@@ -25,12 +25,9 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             asset_name: uk-windows-x86_64
-          - os: macos-latest
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             asset_name: uk-macos-arm64
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            asset_name: uk-macos-x86_64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -123,7 +120,6 @@ jobs:
             - **Windows (x64)**: [`uk-windows-x86_64.zip`](https://github.com/${{ github.repository }}/releases/download/latest/uk-windows-x86_64.zip)
             - **Linux (x64)**: [`uk-linux-x86_64.tar.gz`](https://github.com/${{ github.repository }}/releases/download/latest/uk-linux-x86_64.tar.gz)
             - **macOS (Apple Silicon - M1/M2/M3/M4)**: [`uk-macos-arm64.tar.gz`](https://github.com/${{ github.repository }}/releases/download/latest/uk-macos-arm64.tar.gz)
-            - **macOS (Intel)**: [`uk-macos-x86_64.tar.gz`](https://github.com/${{ github.repository }}/releases/download/latest/uk-macos-x86_64.tar.gz)
           files: artifacts/*
           make_latest: true
           overwrite: true
