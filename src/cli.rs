@@ -360,7 +360,6 @@ USAGE:
         --trace-vars <v1,v2,...>        Auto-sample global or scene @ivar variables each frame into trace JSON
         --capture-on <ev1,ev2,...>      Auto-save PNG (or --strip) when trace_event(:name) fires (default: 600F max)
         --capture-pad <N>               Pre/post frames around each --capture-on --strip event (default: 2)
-    uk edit [script.rb]                 Launch built-in Sprite Editor (default: game.rb; `uk edit spr` also accepted)
     uk preview [kind] [script] [opts]   Live hot-reload asset viewer or headless dump (spr [default], sfx, map)
     uk spr [script.rb] [target] [opts]  Live sprite/anim viewer, or PNG dump with -s (alias: preview spr)
         -s, -o, --output [out.png]      Save labeled PNG and exit (default: screenshots/<stem>_sprites_001.png)
@@ -381,6 +380,7 @@ USAGE:
         --grid <CxR>                    Arrange multiple maps in a CxR grid (e.g. 3x2)
         --check-only, --check           Validate maps without opening window or writing PNG
         -q, --quiet                     Suppress normal summary output (errors/warnings only)
+    uk edit [script.rb]                 Launch built-in Sprite Editor (default: game.rb; `uk edit spr` also accepted)
     uk examples [dest_dir]              Extract bundled example scripts (default: ./examples)
     uk update-docs [dir]                Update AGENTS.md and docs/ in current or specified directory
     uk check [script.rb] [options] [k=v] Headless syntax and runtime verification (default: game.rb)
@@ -4405,10 +4405,10 @@ Usakame は **mrubyedge v2.2.0（`ruby-compat` 有効）** を採用している
   # 人間プレイの入力を --inputs 互換 JSON（シード付き・RLE圧縮）へ録画（終了時または F10 で保存）
   uk run game.rb --record play.json
   ```
-* **内蔵スプライトエディタ / ライブアセットプレビュー**:
+* **ライブアセットプレビュー / 内蔵スプライトエディタ**:
   ```bash
-  uk edit game.rb          # 内蔵スプライトエディタを起動
   uk preview game.rb       # SPR / SFX / MAP 統合ライブプレビューウィンドウを起動
+  uk edit game.rb          # 内蔵スプライトエディタを起動
   ```
 * **🤖 AI エージェントによる自動動作確認 & スクリーンショット / アセット検証**:
   画面の描画結果を画像として自律確認したい場合は、以下を実行すると指定フレーム後に PNG を保存して自動終了します（`-s` のパスを省略すると `screenshots/screenshot_001.png` へ自動連番保存されます）：
