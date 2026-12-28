@@ -47,9 +47,9 @@ AI コード生成や高度なゲーム制作で頻出する、mrubyedge に最�
 |:---|:---|:---|
 | **総合機能デモ** | [`demo.rb`](demo.rb) | 描画プリミティブ、アニメーション、テキスト表示のショーケース。 |
 | **宣言的スプライト & 拡張描画デモ** | [`declarative_sprites.rb`](declarative_sprites.rb) | `@SPRITE :name`（自動パッキング・`---`/絵文字アニメ）、`spr_id`（ループ/クランプ）、`spr_ext`（Squash & Stretch）、`spr_clip`、エイリアス `@MAP`。 |
-| **サウンド・音楽デモ** | [`sound.rb`](sound.rb) | MML 音楽再生（`music`）、効果音（`sfx`）、音階再生（`play`）。 |
+| **サウンド・音楽デモ** | [`sound.rb`](sound.rb) | MML 音楽再生（`music`）、効果音（`sfx`）、単音再生（`tone`）。 |
 | **タイルマップ描画** | [`tilemap.rb`](tilemap.rb) | `map()` を使ったタイルマップ描画とスクロール。 |
-| **マウス入力** | [`mouse.rb`](mouse.rb) | マウス座標（`mouse_x`, `mouse_y`）とクリック判定（`btn(BTN_MOUSE_LEFT)`）。 |
+| **マウス入力** | [`mouse.rb`](mouse.rb) | マウス座標（`mouse_x`, `mouse_y`）とクリック判定（`btn(:mouse_l)`）。 |
 | **パレット切り替え** | [`pal.rb`](pal.rb) | `pal()` による色置換、`palt()` による透過色指定。 |
 | **カメラ & クリップ** | [`camera_clip.rb`](camera_clip.rb) | `camera()` による視点追従と `clip()` による描画範囲制限。 |
 | **解像度切り替え** | [`resolution.rb`](resolution.rb) | `config()` による画面サイズ・スケール指定。 |

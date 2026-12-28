@@ -115,8 +115,8 @@ fn test_direct_sprite_data_in_ruby_script() {
         pixels = Array.new(256, 7)
         pixels[0] = nil
         spr(pixels, 10, 20)
-        draw_sprite_data(pixels, 30, 40, 2.0)
-        spr_data(pixels, 50, 60)
+        $has_draw_sprite_data = respond_to?(:draw_sprite_data)
+        $has_spr_data = respond_to?(:spr_data)
         $ok = true
     "#;
     let (tail, mrb) = cli::compile_ruby_script_str_with_filename(script, Some("test.rb")).unwrap();
@@ -124,6 +124,14 @@ fn test_direct_sprite_data_in_ruby_script() {
     assert_eq!(
         runtime.vm.globals.get("$ok").map(|v| v.as_ref().clone()),
         Some(RObject::boolean(true))
+    );
+    assert_eq!(
+        runtime.vm.globals.get("$has_draw_sprite_data").map(|v| v.as_ref().clone()),
+        Some(RObject::boolean(false))
+    );
+    assert_eq!(
+        runtime.vm.globals.get("$has_spr_data").map(|v| v.as_ref().clone()),
+        Some(RObject::boolean(false))
     );
 }
 
@@ -12627,4 +12635,338 @@ fn test_export_web_and_build_generate_third_party_notices() {
     );
 
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_public_api_frozen_and_documented_in_api_md() {
+    use std::collections::BTreeSet;
+
+    let (tail, mrb) = cli::compile_ruby_script_str_with_filename("", Some("api_audit.rb"))
+        .expect("empty script should compile");
+    let mut base_rite = mrubyedge::rite::load(&mrb).expect("rite load should succeed");
+    let mut base_vm = VM::try_open(&mut base_rite).expect("base VM open should succeed");
+    register_mrubyedge_compat(&mut base_vm).expect("compat init should succeed");
+    let base_methods: BTreeSet<String> = base_vm
+        .object_class
+        .module
+        .procs
+        .borrow()
+        .keys()
+        .cloned()
+        .collect();
+
+    let rt = GameRuntime::new(&tail, &mrb, true).expect("headless runtime should init");
+    let runtime_methods: BTreeSet<String> = rt
+        .vm
+        .object_class
+        .module
+        .procs
+        .borrow()
+        .keys()
+        .cloned()
+        .collect();
+
+    let added_methods: BTreeSet<String> = runtime_methods
+        .difference(&base_methods)
+        .cloned()
+        .collect();
+
+    // Ruby standard compatibility helpers registered on Object (documented in docs/mrubyedge_api.md)
+    let ruby_compat_helpers: BTreeSet<String> = [
+        "!",
+        "global_variables",
+        "global_variable_get",
+        "sin",
+        "cos",
+        "tan",
+        "asin",
+        "acos",
+        "atan",
+        "atan2",
+        "sqrt",
+        "cbrt",
+        "exp",
+        "log",
+        "log2",
+        "log10",
+        "hypot",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    let usakame_public_methods: BTreeSet<String> = added_methods
+        .difference(&ruby_compat_helpers)
+        .cloned()
+        .collect();
+
+    // Frozen v1.0 public API list on Object
+    let expected_public_api: BTreeSet<String> = [
+        // Lifecycle / System / Args / Debug / Random
+        "config",
+        "run",
+        "scene",
+        "current_scene",
+        "restart",
+        "reset",
+        "fps",
+        "arg",
+        "srand",
+        "trace",
+        "trace_event",
+        // Save
+        "save_set",
+        "save_get",
+        "save_del",
+        "save_has?",
+        "save_keys",
+        "save_clear",
+        // Sound
+        "sfx",
+        "tone",
+        "stop_sfx",
+        "music",
+        "stop_music",
+        "master_vol",
+        "sfx_vol",
+        "music_vol",
+        // Drawing state & banks
+        "cls",
+        "camera",
+        "clip",
+        "blend",
+        "pal",
+        "pal_bank",
+        "spr_bank",
+        "map_bank",
+        "palt",
+        // Primitives
+        "pset",
+        "line",
+        "polyline",
+        "rect",
+        "rectfill",
+        "circ",
+        "circle",
+        "circfill",
+        "circlefill",
+        "oval",
+        "ellipse",
+        "ovalfill",
+        "ellipsefill",
+        "tri",
+        "trifill",
+        "quad",
+        "quadfill",
+        "poly",
+        "polygon",
+        "polyfill",
+        "polygonfill",
+        // Sprites / Text / BG
+        "spr_id",
+        "spr",
+        "spr_ext",
+        "spr_ex",
+        "spr_rot",
+        "spr_clip",
+        "blt",
+        "bg",
+        "print_text",
+        "text_width",
+        "text_height",
+        // Tilemap
+        "map",
+        "map_use",
+        "use_map",
+        "map_reset",
+        "map_size",
+        "mget",
+        "mset",
+        "mdel",
+        "mclear",
+        "mfind",
+        "map_objects",
+        "objects",
+        // Surface
+        "create_surface",
+        "free_surface",
+        "clear_surface",
+        "surface_size",
+        "render_to",
+        "set_target",
+        "draw_surface",
+        "pget",
+        "surface_pget",
+        "surface_pset",
+        "surface_swap",
+        "surface_solid?",
+        "surface_circle_solid?",
+        "surface_raycast",
+        "surface_count",
+        // Input
+        "btn",
+        "btnp",
+        "gamepad_count",
+        "mouse_x",
+        "mouse_y",
+        "mouse_wheel",
+        "show_mouse",
+        "show_cursor",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    assert_eq!(
+        usakame_public_methods,
+        expected_public_api,
+        "Public API mismatch! Added/removed methods on Object must be reflected in v1.0 freeze list and docs/api.md.\nExtra in VM: {:?}\nMissing from VM: {:?}",
+        usakame_public_methods.difference(&expected_public_api).collect::<Vec<_>>(),
+        expected_public_api.difference(&usakame_public_methods).collect::<Vec<_>>()
+    );
+
+    // Ensure legacy removed APIs & internal editor-only APIs are NOT exposed in normal mode
+    for forbidden in [
+        "draw_sprite_data",
+        "spr_data",
+        "read_file",
+        "spawn_app",
+        "save_sprite_pixels_in_place",
+        "load_bank",
+        "rectfill_rgb",
+        "llm_edit_sprite_start",
+    ] {
+        assert!(
+            !runtime_methods.contains(forbidden),
+            "Forbidden/editor-only method `{}` should not be exposed in normal mode",
+            forbidden
+        );
+    }
+
+    // Verify docs/api.md documents every public API method (plus rand and wasm? from base VM)
+    assert!(runtime_methods.contains("rand"), "rand must be available on Object");
+    assert!(runtime_methods.contains("wasm?"), "wasm? must be available on Object");
+
+    let api_md = std::fs::read_to_string("docs/api.md").expect("docs/api.md should be readable");
+    let readme_md = std::fs::read_to_string("README.md").expect("README.md should be readable");
+    let mrubyedge_md = std::fs::read_to_string("docs/mrubyedge_api.md")
+        .expect("docs/mrubyedge_api.md should be readable");
+
+    for method in usakame_public_methods
+        .iter()
+        .map(String::as_str)
+        .chain(["rand", "wasm?"])
+    {
+        let exact = format!("`{}`", method);
+        let with_call = format!("`{}(", method);
+        assert!(
+            api_md.contains(&exact) || api_md.contains(&with_call),
+            "docs/api.md is missing documentation for public API `{}`",
+            method
+        );
+    }
+
+    // Verify docs/mrubyedge_api.md documents Ruby compat helpers
+    for helper in ["global_variables", "global_variable_get", "wasm?", "sin", "cos", "sqrt"] {
+        assert!(
+            mrubyedge_md.contains(helper),
+            "docs/mrubyedge_api.md is missing helper `{}`",
+            helper
+        );
+    }
+
+    // Verify removed legacy APIs do not linger in docs/api.md or README.md
+    for legacy in ["draw_sprite_data", "spr_data"] {
+        assert!(
+            !api_md.contains(legacy),
+            "docs/api.md still mentions removed API `{}`",
+            legacy
+        );
+        assert!(
+            !readme_md.contains(legacy),
+            "README.md still mentions removed API `{}`",
+            legacy
+        );
+    }
+
+    // Verify all built-in SFX presets are listed in docs/api.md and README.md
+    for &preset in sound::BUILTIN_SFX_PRESETS {
+        let sym = format!("`:{}`", preset);
+        assert!(
+            api_md.contains(&sym),
+            "docs/api.md is missing built-in SFX preset {}",
+            sym
+        );
+        assert!(
+            readme_md.contains(&sym),
+            "README.md is missing built-in SFX preset {}",
+            sym
+        );
+    }
+}
+
+#[test]
+fn test_docs_sample_snippets_execute_cleanly() {
+    let script = r#"
+config(
+  width: 320,
+  height: 240,
+  scale: 2.0,
+  sprite_scale: 1.0,
+  text_size: 8,
+  title: "Docs Snippet Check",
+  show_fps: false,
+  palette: 0,
+  save_id: "docs_check",
+  save_salt: "a3f8c21d"
+)
+
+$is_wasm = wasm?
+$x = 64
+$y = 64
+$flip_x = false
+
+def update
+  sfx("jump pitch=1.5") if $tick == 0
+  sfx("wave:square freq:440->880 dur:0.15 env:decay") if $tick == 1
+  tone(440, 0.1, :sine, 0.5, 0.0) if $tick == 2
+  $tick = ($tick || 0) + 1
+end
+
+def draw
+  cls(0)
+  bg(:mountain, dim: 0.35, scroll_x: 10, mirror_x: true)
+  spr_bank(0)
+  map_bank(0)
+  pal_bank(0)
+  spr("🐰", $x, $y, $flip_x)
+  spr("🐢", 100, 208)
+  spr("⚔️", 120, 208, false, nil, 45, 1.5)
+  spr_ex(:hero, 40, 40, 15, 1.2, 0.8, false, true, nil, 0.9)
+  spr_clip(:hero, 80, 40, 0, 0, 8, 8)
+  print_text("STATUS", 10, 10, 7, 8)
+end
+
+__END__
+@SPRITE :hero 🐰
+@SFX :laser
+wave:square freq:880->220 dur:0.12 env:decay vol:0.8
+@SFX :high_jump :jump pitch=1.2 speed=1.0
+@MUSIC :bgm_main
+ch0 wave=square vol=4 T140 L8 O4 c e g > c < g e c e
+"#;
+
+    let (tail, mrb) = cli::compile_ruby_script_str_with_filename(script, Some("docs_snippet.rb"))
+        .expect("docs sample snippet should compile");
+    let mut rt = GameRuntime::new(&tail, &mrb, true).expect("docs sample snippet should init");
+    assert_eq!(
+        rt.vm.globals.get("$is_wasm").map(|v| v.as_ref().clone()),
+        Some(RObject::boolean(false))
+    );
+    for _ in 0..5 {
+        rt.call_update_result()
+            .expect("update should succeed without error");
+        rt.call_draw_result()
+            .expect("draw should succeed without error");
+    }
 }

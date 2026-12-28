@@ -11804,21 +11804,9 @@ fn register_engine_api(
         );
         mrb_define_cmethod(
             vm,
-            obj_class.clone(),
+            obj_class,
             "fps",
             Box::new(|_vm, _args| Ok(Rc::new(RObject::integer(60)))),
-        );
-        mrb_define_cmethod(
-            vm,
-            obj_class.clone(),
-            "draw_sprite_data",
-            Box::new(|_vm, _args| Ok(Rc::new(RObject::nil()))),
-        );
-        mrb_define_cmethod(
-            vm,
-            obj_class,
-            "spr_data",
-            Box::new(|_vm, _args| Ok(Rc::new(RObject::nil()))),
         );
         return;
     }
@@ -12372,65 +12360,6 @@ fn register_engine_api(
                     && let Some(ref texture) = sprite.texture
                 {
                     draw_bg_texture(texture, sprite.width, sprite.height, screen_w, screen_h, &opts);
-                }
-            }
-            Ok(Rc::new(RObject::nil()))
-        }),
-    );
-
-    // draw_sprite_data(pixels, x = 0, y = 0, scale = 1.0, flip_x = false, flip_y = false, alpha = 1.0): ピクセル配列ダイレクト描画
-    let state_for_draw_sp_data = draw_state.clone();
-    let cfg_for_draw_sp_data = config.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "draw_sprite_data",
-        Box::new(move |_vm, args| {
-            let state = *state_for_draw_sp_data.borrow();
-            if state.is_clip_empty() {
-                return Ok(Rc::new(RObject::nil()));
-            }
-            let default_scale = cfg_for_draw_sp_data.borrow().sprite_scale;
-            let x = arg_f32(args, 1, 0.0) - state.cam_x as f32;
-            let y = arg_f32(args, 2, 0.0) - state.cam_y as f32;
-            let scale = arg_f32(args, 3, default_scale);
-            let flip_x = arg_bool(args, 4, false);
-            let flip_y = arg_bool(args, 5, false);
-            let alpha = arg_alpha(args, 6);
-
-            if let Some(first) = args.first() {
-                if let RValue::Array(ref ary_cell) = first.value {
-                    let ary = ary_cell.borrow();
-                    draw_pixel_data_direct(&ary, &state, x, y, flip_x, flip_y, scale, alpha);
-                }
-            }
-            Ok(Rc::new(RObject::nil()))
-        }),
-    );
-
-    let state_for_spr_data = draw_state.clone();
-    let cfg_for_spr_data = config.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "spr_data",
-        Box::new(move |_vm, args| {
-            let state = *state_for_spr_data.borrow();
-            if state.is_clip_empty() {
-                return Ok(Rc::new(RObject::nil()));
-            }
-            let default_scale = cfg_for_spr_data.borrow().sprite_scale;
-            let x = arg_f32(args, 1, 0.0) - state.cam_x as f32;
-            let y = arg_f32(args, 2, 0.0) - state.cam_y as f32;
-            let scale = arg_f32(args, 3, default_scale);
-            let flip_x = arg_bool(args, 4, false);
-            let flip_y = arg_bool(args, 5, false);
-            let alpha = arg_alpha(args, 6);
-
-            if let Some(first) = args.first() {
-                if let RValue::Array(ref ary_cell) = first.value {
-                    let ary = ary_cell.borrow();
-                    draw_pixel_data_direct(&ary, &state, x, y, flip_x, flip_y, scale, alpha);
                 }
             }
             Ok(Rc::new(RObject::nil()))

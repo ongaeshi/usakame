@@ -12,22 +12,23 @@ Rust（`macroquad` + `mrubyedge`）で構築されており、ネイティブデ
   - スクリプト末尾（`__END__` 以降）にドット絵スプライト、タイルマップ、効果音、BGM を直接テキストや Base64 で埋め込み可能。
   - 1つの `.rb` ファイルを共有・実行するだけでゲームがそのまま動作します。
 - **レトロスペック**:
-  - **仮想解像度**: 256x256 ピクセル（デフォルト 512x512 等倍整数スケーリング・レターボックス表示）
-  - **パレット**: 標準16色（パレット置換 `pal` / 透過色設定 `palt` 対応）
-  - **日本語フォント & 絵文字**: 美咲ゴシック（8x8 漢字・かなフォント）および Twemoji 縮小ピクセル絵文字アトラス内蔵
+  - **仮想解像度**: デフォルト 256x256 ピクセル（`config` で任意解像度・表示倍率に変更可能、リサイズ・アスペクト比維持対応）
+  - **パレット**: 標準16色（PICO-8 準拠）＋カスタムパレット（`@PALETTE` / `pal_bank`）、パレット置換 `pal` / 透過色設定 `palt` / 半透明 `alpha` / ブレンドモード `blend` 対応
+  - **日本語フォント & 絵文字**: 美咲ゴシック（8x8）・東雲ゴシック（16x16）および Twemoji 縮小ピクセル絵文字アトラス内蔵
 - **レトロサウンドシステム**:
-  - **8-bit ソフトシンセ内蔵**: 矩形波・パルス波・三角波・ノコギリ波・ノイズ・オルガンなど8波形
-  - **テキスト記法**: 音符列（`c3 e3 g3`）や MML（`T140 L8 O4 c e g > c`）による手書き編集
+  - **8-bit ソフトシンセ内蔵**: 矩形波・パルス波（25% / 12.5%）・三角波・ノコギリ波・ノイズ・オルガン・フェイザー・サイン波の **9波形**
+  - **テキスト記法**: シンセレシピ（`wave:square freq:440->880 dur:0.15 env:decay`）や音符列・MML（`T140 L8 O4 c e g > c`）による手書き編集
   - **プリセット効果音（サウンド絵文字）**: `sfx(:jump)` や `sfx(:coin)` など定番SEを1行で即座に再生
   - **パターンシーケンサ BGM**: `@MUSIC` によるマルチトラック（ch0〜ch3）同時演奏・自動ループ
   - **外部音声の埋め込み**: `@WAV` / `@OGG` による Base64 音声ファイルの埋め込み再生にも対応
 - **超高速ホットリロード**:
-  - `uk run` ではソース更新を即座に検知し、ゲームの進行状態（グローバル変数 `$x`, `$y`, `$hp` 等）を維持したままコードやグラフィック・サウンドを再読込
+  - `uk run` ではソース更新を即座に検知し、実行中のシーンインスタンスやグローバル変数（`$x`, `$y`, `$hp` 等）を維持したままコードやグラフィック・サウンドを再読込
   - 再生中だった BGM も曲定義が変更されない限りシームレスに継続演奏
 - **マルチターゲット**:
   - ネイティブ実行（`uk run`）
   - スタンドアロン単一実行バイナリ生成（`uk build`）
   - ブラウザ向けローカル Web サーバー & ライブリロード（`uk browser`）
+  - 静的 HTML / WASM サイト・マルチゲームポータル出力（`uk export web`）
 - **AI エージェント自律開発基盤**:
   - ヘッドレス並列多シード検証（`uk check --seeds --jobs auto --no-draw --stats --stop-on-event`）、組み込み不変条件フック（`uk_verify_once` / `uk_verify` / `check_balance`）、イベント前後連続フレーム撮影（`--capture-on --strip`）、ワークフロースキル同梱（`usakame-gamedev`）
   - 詳細は **[docs/autonomous_gamedev.md](docs/autonomous_gamedev.md)** を参照してください。
@@ -102,8 +103,15 @@ uk update-docs
 # 9. ブラウザで実行（Server-Sent Events による自動ライブリロード対応）
 uk browser game.rb
 
-# 9. 配布用単一バイナリのビルド
+# 10. 静的 Web サイト / マルチゲームポータルとして書き出し（GitHub Pages 等へそのまま公開可能）
+uk export web dist/ game.rb --release
+
+# 11. 配布用単一バイナリのビルド
 uk build game.rb -o my_game.exe
+
+# 12. 永続セーブ設定の初期化・サードパーティライセンス表記の出力
+uk save-init game.rb
+uk licenses -o THIRD_PARTY_NOTICES.txt
 ```
 
 ---
@@ -113,55 +121,72 @@ uk build game.rb -o my_game.exe
 ### 1. Ruby 再生 API
 | メソッド | 説明 |
 |---|---|
-| `sfx(id_or_spec, channel = -1, volume = 1.0)` | 効果音を再生。整数ID（`@SFX` 番号）、シンボル（プリセット `:jump` 等）、文字列（インラインMML `"square c3 e3 g3"`）を指定可能。`channel` 省略時は空いているチャンネルで自動再生。 |
+| `sfx(id_or_spec, channel = -1, volume = 1.0, pitch = 1.0)` | 効果音を再生。`@SFX` の整数ID・シンボル名（`:explode` 等）、内蔵プリセット（`:jump` 等）、インライン文字列（シンセレシピ `"wave:square freq:440->880 dur:0.15 env:decay"` または MML）を指定可能。`channel = -1` で自動割り当て（8ch）、`pitch` で音程倍率（`0.25..4.0`）を指定。 |
+| `tone(freq, dur = 0.1, wave = :square, vol = 0.5, slide = 0.0)` | 周波数（Hz）・長さ（秒）・波形・音量・ピッチスライドを指定して単音を直接再生。 |
 | `stop_sfx(channel = -1)` | 効果音を停止（`channel = -1` で全チャンネル停止）。 |
-| `music(id, loop = true, volume = 1.0)` | `@MUSIC` で定義した BGM を再生（`id = -1` で停止）。 |
+| `music(id_or_name, loop = true, volume = 1.0)` | `@MUSIC` で定義した BGM（整数ID または `:bgm_main` 等のシンボル名）を再生（`nil` または `-1` で停止）。 |
 | `stop_music()` | 再生中の BGM を停止。 |
+| `master_vol(v = nil)` / `sfx_vol(v = nil)` / `music_vol(v = nil)` | 全体・SFX・BGM 音量の取得および設定（`0.0..=1.0`）。引数省略時は現在値を `Float` で返す。 |
 
 ### 2. プリセット効果音（`:preset`）
 効果音をゼロから組まなくても、スプライトの絵文字感覚ですぐに気持ちいいレトロSEが鳴らせます。
 - `:jump` : ジャンプ上昇音
 - `:coin` / `:pickup` : コイン・アイテム取得チャイム
 - `:laser` / `:shoot` : レーザー・ショット発射音
-- `:explosion` / `:boom` : 爆発・重低音ノイズ
+- `:explode` / `:explosion` / `:boom` : 爆発・重低音ノイズ
 - `:hit` / `:damage` / `:hurt` : 被ダメージ・打撃音
 - `:powerup` : パワーアップ・アルペジオ
-- `:select` / `:cursor` : UI選択・カーソル移動
-- `:click` : 超短パーカッション
+- `:select` / `:blip` / `:cursor` : UI選択・カーソル移動
+- `:confirm` / `:ok` / `:decide` : 決定音
+- `:cancel` / `:back` / `:no` : キャンセル音
+- `:click` : 超短パーカッション・クリック音
+- `:slash` / `:sword` / `:swing` / `:cut` : 斬撃・スイング音
+- `:splash` / `:water` / `:bubble` : 水しぶき・泡音
+- `:clear` / `:win` / `:victory` / `:stage_clear` : ステージクリア・勝利ジングル
 - `:gameover` / `:lose` : 敗北・ゲームオーバー下降和音
+- `:heal` / `:recover` / `:potion` : 回復音
+- `:miss` / `:error` / `:ng` / `:buzzer` : ミス・ブザー音
+- `:pause` : ポーズ音
+- `:dash` / `:boost` / `:warp` : ダッシュ・ワープ音
+- `:bell` / `:chime` / `:ring` : ベル・チャイム音
+- `:step` / `:walk` / `:footstep` : 足音
 
-パラメータでピッチや速度の微調整も可能です：
+ピッチ指定（`sfx(:coin, -1, 1.0, 1.25)`）やインライン調整も可能です：
 ```ruby
 sfx("jump pitch=1.5")
+sfx("wave:square freq:440->880 dur:0.15 env:decay")
 ```
 
 ### 3. リソース定義記法（`__END__` 以降）
 
-#### ① `@SFX <id>`（効果音・フレーズ定義）
+#### ① `@SFX <id_or_symbol>`（効果音・フレーズ定義）
+整数 ID だけでなく、名前付きシンボル（`@SFX :explode` 等）でも定義できます。
+
 ```ruby
 __END__
-# 複数行での定義
-@SFX 0
-wave square
-speed 4
+# シンセレシピ記法（Key-Value）
+@SFX :laser
+wave:square freq:880->220 dur:0.12 env:decay vol:0.8
+
+# MML / 音符列記法（複数行・1行両対応）
+@SFX :fanfare
+wave=pulse speed=4
 c3 e3 g3 c4 g3 e3 c3:fade
 
-# 1行での定義
 @SFX 1 wave=pulse speed=3 c2 c4:slide
-@SFX 2 wave=noise speed=3 c4 r c2:fade
 
-# プリセットを特定IDに割り当ててカスタマイズ
-@SFX 3 :jump pitch=1.2 speed=1.0
+# プリセットをカスタム調整して名前付き定義
+@SFX :high_jump :jump pitch=1.2 speed=1.0
 ```
 
-- **波形 (`wave=`)**: `square` (矩形波), `pulse` (25%パルス), `pulse12` (12.5%パルス), `tri` (三角波), `saw` (ノコギリ波), `noise` (ノイズ), `organ` (オルガン), `phaser` (フェイザー)
-- **速度 (`speed=`)**: 1ステップあたりの長さ（60fps換算のフレーム数）
-- **ノートエフェクト**: `:fade` (減衰), `:slide` (前の音からポルタメント), `:vib` (ビブラート), `:drop` (音程急降下), `:arp` (高速アルペジオ)
+- **波形 (`wave:` / `wave=`)**: `square` (矩形波), `pulse` (25%パルス), `pulse12` (12.5%パルス), `triangle` / `tri` (三角波), `saw` (ノコギリ波), `noise` (ノイズ), `organ` (オルガン), `phaser` (フェイザー), `sine` (サイン波) の全 9 波形
+- **シンセレシピ項目**: `wave:`, `freq:`（単一周波数または `440->880` スイープ）, `dur:`（秒または `150ms`）, `env:`（`decay`, `attack`, `flat`, `punch`, `drop`, `vibrato`, `arp`）, `vol:`, `slide:`
+- **MML ノートエフェクト**: `:fade` (減衰), `:slide` (前の音からポルタメント), `:vib` (ビブラート), `:drop` (音程急降下), `:arp` (高速アルペジオ)
 
-#### ② `@MUSIC <id>`（BGM・パターンシーケンサ定義）
+#### ② `@MUSIC <id_or_symbol>`（BGM・パターンシーケンサ定義）
 **マルチトラック MML 記法**:
 ```ruby
-@MUSIC 0
+@MUSIC :bgm_main
 ch0 wave=square vol=4 T140 L8 O4 c e g > c < g e c e
 ch1 wave=tri    vol=6 T140 L4 O3 c c g g
 ch2 wave=noise  vol=2 T140 L8 O2 c r >>> c r <<<
@@ -184,25 +209,41 @@ ch2 wave=noise  vol=2 T140 L8 O2 c r >>> c r <<<
 
 ---
 
-## 🎨 グラフィック・描画リファレンス
+## 🎨 グラフィック・API リファレンス概要
 
-### 描画プリミティブ
-- `cls(col = 0)` : 画面クリア
-- `pset(x, y, col = 7)` : 点描画
-- `line(x0, y0, x1, y1, col = 7)` : 直線
-- `rect(x, y, w, h, col = 7)` / `rectfill(x, y, w, h, col = 7)` : 矩形・塗りつぶし矩形
-- `circ(x, y, r, col = 7)` / `circfill(x, y, r, col = 7)` : 円・塗りつぶし円
-- `oval(x, y, rx, ry, col = 7)` / `ovalfill(x, y, rx, ry, col = 7)` : 楕円・塗りつぶし楕円
-- `tri(x0, y0, x1, y1, x2, y2, col = 7)` / `trifill(...)` : 三角形・塗りつぶし三角形
-- `spr(id_or_emoji_or_array, x, y, flip_x = false, flip_y = false, rotate = 0, scale = 1.0)` : スプライト描画（整数ID、絵文字文字列、またはメモリ上の256要素ピクセル配列をダイレクト描画）
-- `draw_sprite_data(pixels, x, y, scale = 1.0, flip_x = false, flip_y = false)` : メモリ上のピクセル配列（256要素）から高速ダイレクトスプライト描画
-- `map(cel_x, cel_y, sx, sy, cel_w, cel_h)` : タイルマップ一括描画
-- `mget(cel_x, cel_y)` / `mset(cel_x, cel_y, tile_id)` : タイルマップ取得・書換
-- `objects(filter_type = nil)` : マップ上に配置されたオブジェクト一覧を取得（`objects(:apple)` で特定種別のみ抽出も可能）
-- `print_text(str, x, y, col = 7)` : 日本語（美咲ゴシック）＋英数フォント＋インライン絵文字テキスト描画
-- `camera(x = 0, y = 0)` : 仮想スクリーンのカメラ原点設定
-- `clip(x, y, w, h)` : クリッピング領域設定（引数なしでリセット）
-- `pal(c0, c1)` / `palt(col, transparent)` : パレット色置換 / 透過色設定
+詳細な引数仕様・全 API 一覧は **[docs/api.md](docs/api.md)**、mrubyedge で利用可能な Ruby 標準メソッド一覧は **[docs/mrubyedge_api.md](docs/mrubyedge_api.md)** を参照してください。
+
+### シーン管理（クラスベース / トップレベル）
+- `run(scene_obj, reset_state: true)` / `scene(...)` : `update` / `draw` を持つオブジェクトへフレーム境界で安全に遷移（ダックタイピング対応）
+- `current_scene` : 現在アクティブなシーンオブジェクトを取得
+
+### 描画プリミティブ & ステート（位置引数・半透明 `alpha` 対応）
+- `cls(col = 0, alpha = 1.0)` : 画面・サーフェスクリア（`cls(nil)` で透明クリア）
+- `pset(x, y, col = 7, alpha = 1.0)` : 点描画
+- `line(x0, y0, x1, y1, col = 7, width = 1, alpha = 1.0)` / `polyline(points, col = 7, width = 1, alpha = 1.0)` : 直線・折れ線
+- `rect(x, y, w, h, col = 7, width = 1, alpha = 1.0)` / `rectfill(x, y, w, h, col = 7, alpha = 1.0)` : 矩形・塗りつぶし矩形
+- `circ(x, y, r, col = 7, alpha = 1.0)` / `circfill(...)` : 円・塗りつぶし円（別名 `circle` / `circlefill`）
+- `oval(x, y, rx, ry, col = 7, alpha = 1.0)` / `ovalfill(...)` : 楕円・塗りつぶし楕円（別名 `ellipse` / `ellipsefill`）
+- `tri(...)` / `trifill(...)` / `quad(...)` / `quadfill(...)` / `poly(...)` / `polyfill(...)` : 三角形・四角形・多角形
+- `spr(id, x = 0, y = 0, flip_x = false, pal = nil, rotate = 0.0, scale = 1.0, alpha = 1.0)` : スプライト描画（整数ID、`:name` シンボル、内蔵絵文字文字列に対応。`pal` で一時パレットスワップ）
+- `spr_ex` / `spr_ext` / `spr_rot` : 上下反転（`flip_y`）や縦横独立スケール（`scale_x`, `scale_y`）を含む拡張スプライト描画
+- `spr_clip(id, x, y, u, v, w, h, ...)` / `blt(...)` : スプライトやバンクの矩形切り抜き描画
+- `spr_id(name, frame = 0, loop = true)` : 名前付きスプライト・アニメーションフレームからスロットIDを解決
+- `map([layer,] cel_x, cel_y, sx, sy, cel_w, cel_h)` / `map_use(:name)` / `map_reset` / `map_size` : 複数レイヤー・名前付き `@MAP` 対応のタイルマップ描画・操作
+- `mget(cel_x, cel_y)` / `mset(cel_x, cel_y, val)` / `mdel(cel_x, cel_y)` / `mfind(tile)` / `map_objects(filter_type = nil)`（別名 `objects`）: セル取得・書換・検索・配置オブジェクト取得
+- `print_text(text, x, y, col = 7, size = nil, alpha = 1.0, align = :left, outline = nil, shadow = nil)` : 日本語（美咲 / 東雲）＋英数＋絵文字テキスト描画（`text_width` / `text_height` 対応）
+- `camera(x = 0, y = 0)` / `clip(x, y, w, h)` / `blend(mode = :normal)` : カメラ・クリッピング・ブレンドモード（`:normal` / `:add` / `:mul` / `:erase`）
+- `pal(c0, c1)` / `palt(col, transparent)` / `pal_bank(id = 0)` / `spr_bank(id = 0)` / `map_bank(id = 0)` : パレット置換・透過色・カスタムパレット（`@PALETTE`）・バンク切替
+
+### 高解像度・視差スクロール背景（`bg` / `@BG`）
+- `bg(id_or_name, x = 0, y = 0, dim: 0.0, scroll_x: 0.0, loop_x: false, mirror_x: false, ...)` : 内蔵 8 プリセット（`:sky`, `:mountain`, `:forest`, `:cave`, `:city`, `:space`, `:cyber`, `:training`）および `@BG` 外部画像を描画
+
+### オフスクリーン描画 & ピクセル破壊可能地形サーフェス（`Surface`）
+- `create_surface(w, h, mode = :gpu)` / `free_surface(surf)` / `clear_surface(surf, col = nil)` / `render_to(surf) { ... }` / `draw_surface(surf, x, y, ...)` : ライトマップ・影・残像などのオフスクリーン描画
+- `:pixel` モード専用クエリ: `pget(x, y)` / `surface_pget` / `surface_pset` / `surface_swap` / `surface_solid?` / `surface_circle_solid?` / `surface_raycast` / `surface_count`
+
+### 永続セーブデータ（デスクトップ JSON / Web `localStorage`）
+- `config(save_id: "my_game", save_salt: "a3f8c21d")` を設定（`uk save-init` で自動追記可能）した上で、`save_set(key, val)` / `save_get(key, default = nil)` / `save_del` / `save_has?` / `save_keys` / `save_clear` でハイスコアや進捗を永続保存
 
 ### 入力 & システム
 - `btn(id, player = 0)` : 押し続け判定（未定義の指定で `ArgumentError`）
@@ -211,87 +252,89 @@ ch2 wave=noise  vol=2 T140 L8 O2 c r >>> c r <<<
   - マウス: `:mouse_l` (左クリック), `:mouse_r` (右クリック), `:mouse_m` (中クリック)
   - フルキーボード: `:tab`, `:ctrl`, `:shift`, `:alt`, `:space`, `:enter`, `:escape`, `:backspace`, `:del`, `:key_a`..`:key_z`, `:key_0`..`:key_9`, `:f1`..`:f12` 等のシンボルに対応
 - `btnp(id, player = 0)` : このフレームで新たに押された瞬間判定（クリック検出や単発アクションに最適）
-- `mouse_x` / `mouse_y` : 仮想画面（256x256）基準でのマウス座標（アスペクト比維持のレターボックス補正済み）
-- `mouse_wheel` : マウスホイールのスクロール量（上: 正、下: 負）
-- `show_mouse(visible = true)` : OS 標準マウスカーソルの表示 / 非表示切り替え
-- `fps` : 現在のフレームレート（FPS）を整数値で取得
-- `restart` / `reset` : ゲームを先頭（初期状態）からリスタート
+- `gamepad_count` : 接続されているゲームパッド台数（`0..4`）
+- `mouse_x` / `mouse_y` / `mouse_wheel` / `show_mouse(visible = true)` : 仮想画面基準のマウス入力・カーソル制御
+- `fps` / `wasm?` / `arg(key, default = nil)` / `restart`（別名 `reset`） : フレームレート・WASM環境判定・実行時引数取得・リスタート
 
 ### デバッグ機能 & ショートカット
 - **`F3` キー**: 実行中にいつでも画面右下に現在の **FPS 値（フレームレート）** を表示・非表示トグル可能。
-- **`F5` または `Ctrl+R`（macOS: `Cmd+R`）**: ゲームを**先頭からリスタート**。普段スクリプト保存時のホットリロードでは変数の進行状態が維持されますが、このショートカットまたは `restart` API を呼ぶことで、いつでも最初からやり直すことができます。
+- **`F5` または `Ctrl+R`（macOS: `Cmd+R`）**: ゲームを**先頭からリスタート**。普段スクリプト保存時のホットリロードではシーンや変数の進行状態が維持されますが、このショートカットまたは `restart` API を呼ぶことで、いつでも最初からやり直すことができます。
+- **`F8` キー**: **GIF録画の開始地点をリセット**。リングバッファをクリアし、この瞬間から最大10秒間の録画を開始します。
+- **`F9` キー（または `Shift+F12`）**: **アニメーションGIFを保存**。直近最大10秒間（または `F8` 押下時点から現在まで）の画面を 30FPS アニメーション GIF として `screenshots/screenshot_XXX.gif` に連番保存します。
 - **`F12` キー**: 現在の画面を**スクリーンショット撮影**。`screenshots/screenshot_XXX.png` にピクセルパーフェクトな PNG 形式（設定のウィンドウ倍率に応じたスケール）で連番保存されます。
 
 ---
 
-## 🖥️ 画面解像度・倍率・フォント設定 (`config`)
+## 🖥️ 画面解像度・倍率・フォント・セーブ設定 (`config`)
 
-ゲームの冒頭（トップレベル）で `config` を呼び出すことで、画面解像度やウィンドウ倍率、スプライトスケール、標準フォントサイズを柔軟にカスタマイズできます。
+ゲームの冒頭（トップレベル）で `config` を呼び出すことで、画面解像度やウィンドウ倍率、スプライトスケール、標準フォントサイズ、パレット、セーブ設定を柔軟にカスタマイズできます。
 
 ```ruby
 config(
-  width: 640,         # 仮想画面の横解像度（デフォルト: 256）
-  height: 480,        # 仮想画面の縦解像度（デフォルト: 256）
-  scale: 1.5,         # ウィンドウの表示倍率（デフォルト: 2.0）
-  sprite_scale: 2.0,  # spr / map のグローバルスケーリング値（デフォルト: 1.0）
-  text_size: 16,      # デフォルト文字サイズ（8 または 16、省略時は横256以下なら8、それ超なら16）
-  title: "My Game",   # ウィンドウタイトル
-  show_fps: true      # 画面右下に FPS を常時表示（F3キーでも切り替え可能）
+  width: 640,            # 仮想画面の横解像度（デフォルト: 256）
+  height: 480,           # 仮想画面の縦解像度（デフォルト: 256）
+  scale: 1.5,            # ウィンドウの表示倍率（デフォルト: 2.0）
+  sprite_scale: 2.0,     # spr / map のグローバルスケーリング値（デフォルト: 1.0）
+  text_size: 16,         # デフォルト文字サイズ（省略時は 8、16 指定時のみ 16px 東雲ゴシック）
+  title: "My Game",      # ウィンドウタイトル
+  show_fps: true,        # 画面右下に FPS を常時表示（F3キーでも切り替え可能）
+  palette: 0,            # 起動時の標準カラーパレットバンク（@PALETTE id、デフォルト: 0）
+  save_id: "my_game",    # 永続セーブデータ用のゲーム識別子（save_salt とセットで指定）
+  save_salt: "a3f8c21d"  # セーブデータ衝突防止・互換バージョン管理用ソルト
 )
 ```
 
 ### フォントシステム（美咲フォント & 東雲ゴシック 16 & Twemoji）
-- **8x8 美咲フォント**: レトロ携帯機や 256x256 の低解像度画面に最適化された超小型漢字・かなフォント。
+- **8x8 美咲フォント**: レトロ携帯機や 256x256 の低解像度画面に最適化された超小型漢字・かなフォント（デフォルト）。
 - **16x16 東雲ゴシック**: PC-98 / 90年代レトロPC風の高品位な 16x16 漢字・かな・英数フォント（Public Domain）。JIS第1・第2水準をバイナリ内蔵。
 - **16x16 Twemoji 絵文字**: テキスト内の絵文字（🐰🐢⭐など）も自動的にテキストサイズに合わせてジャストサイズで埋め込み描画されます。
-- **個別サイズ指定**: `print_text("STATUS", x, y, col, size: 8)` のように、16px 設定の画面でも部分的に 8px フォントを混在描画できます。
+- **個別サイズ指定**: `print_text("STATUS", x, y, col, 8)` のように位置引数で指定することで、16px 設定の画面でも部分的に 8px フォントを混在描画できます。
 
 ### `sprite_scale`
 - `sprite_scale: 2.0` を指定すると、既存の 16x16 スプライトやタイルマップが自動的に 32x32px サイズ（Stardew Valley や Enter the Gungeon のような現代的レトロゲームの手法）で描画されます。個別 `spr` 呼び出しで倍率をオーバーライドすることも可能です。
 
 ---
 
-## 🎨 外部リソース・ホットリロード & パックシステム
+## 🎨 開発ワークフロー（エディタ・ライブプレビュー & パックシステム）
 
-Usakame は **「1ファイルで配布・共有できる手軽さ」** と **「VSCode等のコードエディタと専用リソースツールの安全な並行編集」** を両立する「外部リソースオーバーレイ方式」を採用しています。
+Usakame は **「1ファイルで配布・共有できる手軽さ」** と **「快適なアセット制作・リアルタイム確認」** を両立しています。
 
 ```
-      [ VSCode ]                       [ Sprite Editor / Tilemap Editor ]
-          │                                          │
-    編集・保存 (Ctrl+S)                        編集・保存 (Ctrl+S)
-          ▼                                          ▼
-       game.rb                                game.spr / game.map
-  (ロジック・基本リソース)                     (専用ツールの独立保存先)
-          │                                          │
-          └─────────────────┬────────────────────────┘
-                            ▼
-              【 自動マージ & ホットリロード 】
-                    uk run game.rb
-              (ゲーム画面が即座に最新反映！)
+    [ コードエディタ ]            [ 内蔵スプライトエディタ ]
+         (VSCode)                       (uk edit)
+            │                               │
+       編集・保存                      非破壊インプレース保存
+            ▼                       (または .spr 分離保存)
+        game.rb  ◄──────────────────────────┘
+   (+ 任意で game.spr / .map / .sfx)
+            │
+            ├───────────────────────────────┐
+            ▼                               ▼
+     [ uk run game.rb ]          [ uk preview game.rb ]
+   (自動マージ & ホットリロード)    (SPR / SFX / MAP 統合ライブプレビュー)
 ```
 
-### 1. 安全な非破壊・並行開発
-- VSCode 等で `game.rb` を開いたまま、スプライトエディタやタイルマップエディタを同時に起動して作業できます。
-- エディタは `game.rb` のコードを直接書き換えるのではなく、`game.spr` や `game.map` に保存します。
-- これにより、**コードエディタとリソースエディタが同一ファイルを上書きし合うバッティング（競合）が一切発生しません。**
-- ゲーム側（`uk run game.rb`）は `game.rb` 本体だけでなく関連する `game.spr` や `game.map` の変更も常時監視しており、エディタで保存した瞬間に即座にホットリロードされます。
+### 1. 内蔵スプライトエディタ（`uk edit`）
+- `uk edit game.rb` でドット絵・カスタムパレット（`@PALETTE`）を編集できる内蔵スプライトエディタが起動します。
+- 単一ファイル構成の `game.rb` を開いた場合は、Ruby コードや他のセクションを壊さず `__END__` 内の該当 `@SPRITE` ブロックだけを書き換える**非破壊インプレース保存**に対応しています。
+- 分離ファイル構成（`game.spr`）が開かれている場合は `.spr` ファイルへ直接保存され、コードエディタとの安全な並行作業も可能です。
 
-### 2. エディタ同士の相互同期
-- スプライトエディタで保存した `game.spr` は、同時に起動しているタイルマップエディタにも自動検知・即座に反映されます。
-- スプライトを描きながら、そのタイルのマップ上での見え方をリアルタイムに確認できます。
+### 2. 統合ライブプレビュー（`uk preview` / `uk spr` / `uk sfx` / `uk map`）
+- `uk preview game.rb` を起動すると、1つのウィンドウ内で **`SPR` / `SFX` / `MAP` のタブ切替（`Ctrl+Tab`）** ができるホットリロード付きライブプレビューが開きます。
+- コードやテキスト定義（`@SPRITE`, `@SFX`, `@MUSIC`, `@MAP`）を保存するたびに即座に再描画・試聴でき、ヘッダーの `[ > RUN ]` ボタンからゲーム本体を起動することもできます。
 
-### 3. 1ファイル配布（Pack & Unpack）
-開発時はファイルを分離して快適に作業し、配布時はいつでも単一ファイルに戻せます。
+### 3. 分離開発と 1 ファイル集約（`uk pack` / `uk unpack`）
+外部ファイル（`.spr` / `.map` / `.sfx`）に分離して開発している場合でも、`uk run` が自動的にマージしてホットリロードします。配布時はいつでも 1 ファイルに統合できます。
 - **パック（Pack）**:
   ```bash
   uk pack game.rb -o my_game_packed.rb
   ```
-  外部の `.spr` や `.map` などのリソースを `__END__` 以降にすべて統合した、配布用シングルスクリプトを出力します。
+  外部の `.spr` / `.map` / `.sfx` などのリソースを `__END__` 以降にすべて統合した、配布用シングルスクリプトを出力します。
 - **アンパック（Unpack）**:
   ```bash
   uk unpack my_game_packed.rb
   ```
-  1ファイルにパックされたスクリプトからリソースを `.spr` や `.map` に安全に分離展開します。
+  1ファイルにパックされたスクリプトからリソースを `.spr` / `.map` / `.sfx` に安全に分離展開します。
 
 ---
 
@@ -311,11 +354,20 @@ uk pack game.rb -o standalone_game.rb
 # シングルスクリプトから外部リソースを分離展開
 uk unpack standalone_game.rb
 
+# 静的 HTML / WASM サイトまたはマルチゲームポータルを生成
+uk export web dist/ game.rb --release
+
 # 配布用スタンドアロンバイナリ生成（外部アセット不要の1実行ファイル）
 uk build game.rb -o my_game.exe
 
 # ブラウザ向けローカル配信（ライブリロード付き）
 uk browser game.rb
+
+# 永続セーブ設定（save_id / save_salt）を config(...) に自動追記
+uk save-init game.rb
+
+# サードパーティライセンス表記（THIRD_PARTY_NOTICES.txt）を出力
+uk licenses -o THIRD_PARTY_NOTICES.txt
 
 # 画像（PNG）や音声（WAV/OGG）を Base64 リソースブロックにエンコードして出力
 uk encode my_icon.png --id 0
