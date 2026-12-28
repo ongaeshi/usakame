@@ -37,8 +37,10 @@ Rust（`macroquad` + `mrubyedge`）で構築されており、ネイティブデ
 ## 🚀 クイックスタート
 
 ### 動作要件
-- Rust 1.85+（2024 edition）
-- （ブラウザ実行時）`rustup target add wasm32-unknown-unknown`
+- **公式リリースバイナリ（`uk` / `uk.exe`）を利用する場合**: **追加のツールやランタイムは一切不要**です。配布バイナリには release 版 `uk.wasm` が圧縮同梱されているため、Rust や `wasm32-unknown-unknown` をインストールせずに `uk run` / `uk browser` / `uk export web` / `uk build` がすべて単体で動作します。
+- **Usakame エンジン自体をソースコードからビルドする場合のみ必要**:
+  - Rust 1.85+（2024 edition）
+  - （ソースビルド版でブラウザ実行・Web エクスポートを行う場合）`rustup target add wasm32-unknown-unknown`
 
 ### バイナリのダウンロード（GitHub Releases）
 
@@ -55,6 +57,13 @@ Rust の開発環境をセットアップしなくても、GitHub Releases か�
 ```bash
 cargo build --release
 # 生成された target/release/uk を PATH の通った場所に配置
+```
+
+配布バイナリと同様に `uk.wasm` をバイナリ内へ圧縮同梱してビルドしたい場合は、事前に `wasm32-unknown-unknown` ターゲットで `uk.wasm` をビルドし、環境変数 `UK_EMBED_WASM_PATH` にパスを指定してネイティブビルドを実行します（未指定時は空でビルドされるため、通常の開発ビルドにはオーバーヘッドがありません。また `wasm32` ターゲット自身のビルド時は自動的に無視されます）：
+
+```bash
+cargo build --release --target wasm32-unknown-unknown --bin uk
+UK_EMBED_WASM_PATH=target/wasm32-unknown-unknown/release/uk.wasm cargo build --release
 ```
 
 ### 新規プロジェクトの作成 (`uk new`) & 実行

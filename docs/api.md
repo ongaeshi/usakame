@@ -683,11 +683,20 @@ uk export web dist/ games/ --title "My Arcade" --thumb auto --release \
 | `--thumb-frame <N>` | `--thumb auto` 時に撮影するフレーム番号（既定: `60`）。 |
 | `--title <text>` | マルチゲームポータルのページタイトル（既定: `Usakame Games`）。 |
 | `--pad` | 画面上の仮想ゲームパッドを既定で有効化します。 |
-| `--release` | ダウンロードサイズ削減のため release ビルドの `uk.wasm` を優先使用／ビルドします。 |
+| `--release` | ダウンロードサイズ削減のため release ビルドの `uk.wasm` を優先使用／ビルドします（公式リリースバイナリには release 版 `uk.wasm` が同梱されているため、Rust 環境なしでも `--release` の有無にかかわらずそのまま動作します）。 |
 | `--portal-script <path>` | 指定した JS ファイルを `output_dir/` へコピーし、マルチゲームポータル `index.html` の `</body>` 直前に `<script src="..."></script>` を挿入します（複数指定可）。同名ファイルが衝突した場合は `name_2.js` のように安全なユニーク名で出力されます。 |
 | `--portal-css <path>` | 指定した CSS ファイルを `output_dir/` へコピーし、マルチゲームポータル `index.html` の `</head>` 直前に `<link rel="stylesheet" href="...">` を挿入します（複数指定可）。同名ファイルが衝突した場合は安全なユニーク名で出力されます。 |
 
-### 5.2 マルチゲームポータルのメタデータ出力（`data-save-key` / `data-slug` / `games.json`）
+### 5.2 `uk.wasm` ランタイムの解決優先順位と環境変数
+
+`uk browser` および `uk export web`（`--release` 指定時を含む）で使用する `uk.wasm` は、以下の優先順位で解決されます。
+
+1. **環境変数 `UK_WASM_PATH`**（最優先オーバーライド。指定したファイルが存在しない場合はフォールバックせずエラーになります）
+2. **実行ファイルと同じディレクトリの `<exe_dir>/uk.wasm`**（サイドバイサイド配置。`--release` の有無にかかわらず優先使用）
+3. **バイナリ内蔵の圧縮 `uk.wasm`**（公式リリースバイナリ、またはビルド時に環境変数 `UK_EMBED_WASM_PATH` を指定して圧縮同梱したバイナリ）
+4. **ローカル開発ツリーのビルドキャッシュおよび自動 `cargo build --target wasm32-unknown-unknown`**（上記 1〜3 が無いソースビルド環境のみ。`src/**/*.rs` と `Cargo.toml` の最新更新時刻より古い場合は自動再ビルド）
+
+### 5.3 マルチゲームポータルのメタデータ出力（`data-save-key` / `data-slug` / `games.json`）
 
 マルチゲームエクスポート時には、ポータル上のカスタム JS/CSS から各ゲームの情報やブラウザの `localStorage` セーブデータへ汎用的にアクセスできるよう、以下の属性とメタデータファイルが出力されます。
 

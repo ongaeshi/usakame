@@ -12,8 +12,31 @@ permissions:
   contents: write
 
 jobs:
+  build-wasm:
+    name: Build WASM Runtime (wasm32-unknown-unknown)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Build release uk.wasm
+        run: cargo build --release --target wasm32-unknown-unknown --bin uk
+
+      - name: Upload WASM runtime artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-runtime
+          path: target/wasm32-unknown-unknown/release/uk.wasm
+          if-no-files-found: error
+
   build:
     name: Build (${{ matrix.target }})
+    needs: build-wasm
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -22,15 +45,24 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             asset_name: uk-linux-x86_64
+            can_smoke_test: true
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             asset_name: uk-windows-x86_64
+            can_smoke_test: true
           - os: macos-15-intel
             target: aarch64-apple-darwin
             asset_name: uk-macos-arm64
+            can_smoke_test: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Download WASM runtime artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: wasm-runtime
+          path: prebuilt
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -46,7 +78,55 @@ jobs:
       - name: Build release binary
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
+          UK_EMBED_WASM_PATH: ${{ github.workspace }}/prebuilt/uk.wasm
         run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Smoke test embedded WASM export (Windows)
+        if: matrix.can_smoke_test && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP "uk-smoke"
+          if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/uk.exe" "$tmp/uk.exe"
+          Copy-Item "examples/demo.rb" "$tmp/demo.rb"
+          Push-Location $tmp
+          try {
+            & "$tmp/uk.exe" export web "$tmp/dist" "$tmp/demo.rb" --thumb none --release
+            if ($LASTEXITCODE -ne 0) { throw "uk export web failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+          foreach ($f in @("uk.wasm", "index.html", "mq_js_bundle.js", "__uk_bundle.bin")) {
+            $p = Join-Path "$tmp/dist" $f
+            if (-not (Test-Path $p)) { throw "Missing exported file: $p" }
+          }
+          $wasmBytes = [System.IO.File]::ReadAllBytes("$tmp/dist/uk.wasm")
+          if ($wasmBytes.Length -lt 4) { throw "Exported uk.wasm is too small ($($wasmBytes.Length) bytes)" }
+          if ($wasmBytes[0] -ne 0x00 -or $wasmBytes[1] -ne 0x61 -or $wasmBytes[2] -ne 0x73 -or $wasmBytes[3] -ne 0x6D) {
+            throw "Exported uk.wasm does not have valid \0asm magic header"
+          }
+          Write-Host "Smoke test passed: uk.wasm ($($wasmBytes.Length) bytes)"
+
+      - name: Smoke test embedded WASM export (Unix)
+        if: matrix.can_smoke_test && runner.os != 'Windows'
+        run: |
+          tmp_dir="$RUNNER_TEMP/uk-smoke"
+          rm -rf "$tmp_dir"
+          mkdir -p "$tmp_dir"
+          cp "target/${{ matrix.target }}/release/uk" "$tmp_dir/uk"
+          chmod +x "$tmp_dir/uk"
+          cp "examples/demo.rb" "$tmp_dir/demo.rb"
+          (cd "$tmp_dir" && ./uk export web "$tmp_dir/dist" "$tmp_dir/demo.rb" --thumb none --release)
+          for f in uk.wasm index.html mq_js_bundle.js __uk_bundle.bin; do
+            test -s "$tmp_dir/dist/$f" || { echo "Missing or empty: $f" >&2; exit 1; }
+          done
+          magic=$(od -An -tx1 -N4 "$tmp_dir/dist/uk.wasm" | tr -d ' \n')
+          if [ "$magic" != "0061736d" ]; then
+            echo "Invalid WASM magic header: $magic" >&2
+            exit 1
+          fi
+          echo "Smoke test passed: uk.wasm ($(wc -c < "$tmp_dir/dist/uk.wasm") bytes)"
 
       - name: Package binary (Windows)
         if: runner.os == 'Windows'
@@ -71,7 +151,7 @@ jobs:
 
   publish:
     name: Publish Release
-    needs: build
+    needs: [build, build-wasm]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -79,11 +159,17 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download all artifacts
+      - name: Download all binary artifacts
         uses: actions/download-artifact@v4
         with:
           pattern: binary-*
           merge-multiple: true
+          path: artifacts
+
+      - name: Download standalone WASM runtime artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: wasm-runtime
           path: artifacts
 
       - name: Determine if latest release
@@ -120,6 +206,7 @@ jobs:
             - **Windows (x64)**: [`uk-windows-x86_64.zip`](https://github.com/${{ github.repository }}/releases/download/latest/uk-windows-x86_64.zip)
             - **Linux (x64)**: [`uk-linux-x86_64.tar.gz`](https://github.com/${{ github.repository }}/releases/download/latest/uk-linux-x86_64.tar.gz)
             - **macOS (Apple Silicon - M1/M2/M3/M4)**: [`uk-macos-arm64.tar.gz`](https://github.com/${{ github.repository }}/releases/download/latest/uk-macos-arm64.tar.gz)
+            - **Standalone WASM Runtime (Optional)**: [`uk.wasm`](https://github.com/${{ github.repository }}/releases/download/latest/uk.wasm) *(already bundled inside each `uk` binary)*
           files: artifacts/*
           make_latest: true
           overwrite: true

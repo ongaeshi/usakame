@@ -42,6 +42,52 @@ fn main() {
         Path::new(".agents").join("skills").as_path(),
         &Path::new(&out_dir).join("skills_archive.bin"),
     );
+    build_embedded_wasm(&Path::new(&out_dir).join("embedded_wasm.bin"));
+}
+
+fn build_embedded_wasm(out_path: &Path) {
+    println!("cargo:rerun-if-env-changed=UK_EMBED_WASM_PATH");
+
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    if target_arch == "wasm32" {
+        fs::write(out_path, []).expect("Failed to write empty embedded_wasm.bin for wasm32 target");
+        return;
+    }
+
+    let raw_path = env::var("UK_EMBED_WASM_PATH").unwrap_or_default();
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        fs::write(out_path, []).expect("Failed to write empty embedded_wasm.bin");
+        return;
+    }
+
+    let wasm_path = PathBuf::from(trimmed);
+    println!("cargo:rerun-if-changed={}", wasm_path.display());
+
+    let wasm_bytes = fs::read(&wasm_path).unwrap_or_else(|e| {
+        panic!(
+            "Failed to read UK_EMBED_WASM_PATH `{}`: {}",
+            wasm_path.display(),
+            e
+        )
+    });
+
+    const WASM_MAGIC: [u8; 4] = [0x00, 0x61, 0x73, 0x6D];
+    if wasm_bytes.len() < 4 || wasm_bytes[..4] != WASM_MAGIC {
+        panic!(
+            "UK_EMBED_WASM_PATH `{}` is not a valid WebAssembly binary (missing `\\0asm` magic header)",
+            wasm_path.display()
+        );
+    }
+
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    encoder
+        .write_all(&wasm_bytes)
+        .expect("Failed to compress embedded uk.wasm");
+    let compressed = encoder
+        .finish()
+        .expect("Failed to finish compressing embedded uk.wasm");
+    fs::write(out_path, compressed).expect("Failed to write embedded_wasm.bin");
 }
 
 fn is_ignored_bundle_entry(name: &str) -> bool {

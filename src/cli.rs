@@ -25,6 +25,10 @@ pub const EMBEDDED_EXAMPLES_ARCHIVE: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/examples_archive.bin"));
 pub const EMBEDDED_PROJECT_EXAMPLES_MANIFEST: &str =
     include_str!("../examples/PROJECT_EXAMPLES");
+/// Release ビルド時に `UK_EMBED_WASM_PATH` で圧縮同梱された `uk.wasm`（通常開発時は空バイト列）
+const EMBEDDED_WASM_ZLIB: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/embedded_wasm.bin"));
+const WASM_MAGIC: [u8; 4] = [0x00, 0x61, 0x73, 0x6D];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewProjectOptions {
@@ -2747,47 +2751,118 @@ fn write_http_response(
     stream.flush()
 }
 
-fn locate_or_build_wasm() -> Result<Vec<u8>, String> {
-    locate_or_build_wasm_with_mode(false)
+pub(crate) fn decompress_embedded_wasm(compressed: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    if compressed.is_empty() {
+        return Ok(None);
+    }
+    let mut decoder = flate2::read::ZlibDecoder::new(compressed);
+    let mut bytes = Vec::new();
+    decoder
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to decompress embedded WASM runtime: {}", e))?;
+    if bytes.len() < 4 || bytes[..4] != WASM_MAGIC {
+        return Err(
+            "Embedded WASM runtime is corrupted (missing `\\0asm` magic header)".to_string(),
+        );
+    }
+    Ok(Some(bytes))
 }
 
-fn locate_or_build_wasm_with_mode(prefer_release: bool) -> Result<Vec<u8>, String> {
-    if let Ok(custom_path) = std::env::var("UK_WASM_PATH") {
-        let p = PathBuf::from(custom_path);
-        if p.exists() {
+fn collect_latest_rs_modified(dir: &Path, latest: &mut Option<std::time::SystemTime>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_latest_rs_modified(&path, latest);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+            && let Ok(meta) = fs::metadata(&path)
+            && let Ok(modified) = meta.modified()
+            && latest.is_none_or(|cur| modified > cur)
+        {
+            *latest = Some(modified);
+        }
+    }
+}
+
+fn latest_wasm_source_modified(root: &Path) -> Option<std::time::SystemTime> {
+    let mut latest = fs::metadata(root.join("Cargo.toml"))
+        .and_then(|m| m.modified())
+        .ok();
+    collect_latest_rs_modified(&root.join("src"), &mut latest);
+    latest
+}
+
+fn missing_wasm_runtime_help(detail: &str) -> String {
+    format!(
+        "{}\n\
+         Hint: Use an official Usakame release binary (which bundles `uk.wasm`), \
+         place `uk.wasm` in the same directory as `uk`, \
+         or set `UK_WASM_PATH=/path/to/uk.wasm`.",
+        detail
+    )
+}
+
+pub(crate) fn resolve_wasm_runtime_with<F>(
+    prefer_release: bool,
+    env_wasm_path: Option<&str>,
+    exe_dir: Option<&Path>,
+    embedded_wasm_zlib: &[u8],
+    cwd: &Path,
+    manifest_dir: Option<&Path>,
+    build_wasm: F,
+) -> Result<Vec<u8>, String>
+where
+    F: FnOnce(&Path, bool) -> Result<Vec<u8>, String>,
+{
+    // 1. 環境変数 UK_WASM_PATH（最優先オーバーライド）
+    if let Some(raw) = env_wasm_path {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if !p.is_file() {
+                return Err(format!("UK_WASM_PATH file not found: `{}`", p.display()));
+            }
             return fs::read(&p)
                 .map_err(|e| format!("Failed to read UK_WASM_PATH `{}`: {}", p.display(), e));
         }
     }
 
-    // 実行ファイルと同じディレクトリに uk.wasm がある場合（配布環境など）
-    if !prefer_release
-        && let Ok(exe_path) = std::env::current_exe()
-        && let Some(exe_dir) = exe_path.parent()
-    {
-        let side_by_side = exe_dir.join("uk.wasm");
-        if side_by_side.exists() {
+    // 2. 実行ファイルと同じディレクトリの <exe_dir>/uk.wasm（サイドバイサイド配置）
+    if let Some(dir) = exe_dir {
+        let side_by_side = dir.join("uk.wasm");
+        if side_by_side.is_file() {
             return fs::read(&side_by_side)
                 .map_err(|e| format!("Failed to read `{}`: {}", side_by_side.display(), e));
         }
     }
 
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut candidates = vec![
-        PathBuf::from("target/wasm32-unknown-unknown/release/uk.wasm"),
-        manifest_dir.join("target/wasm32-unknown-unknown/release/uk.wasm"),
-    ];
-    if !prefer_release {
-        candidates.push(PathBuf::from("target/wasm32-unknown-unknown/debug/uk.wasm"));
-        candidates.push(manifest_dir.join("target/wasm32-unknown-unknown/debug/uk.wasm"));
+    // 3. バイナリ内蔵の圧縮 WASM（Release ビルド同梱）
+    if let Some(bytes) = decompress_embedded_wasm(embedded_wasm_zlib)? {
+        return Ok(bytes);
     }
 
-    let src_modified = fs::metadata(manifest_dir.join("src/main.rs"))
-        .and_then(|m| m.modified())
-        .ok();
+    // 4. ローカル開発ツリーでのキャッシュ検索および cargo build 自動ビルド
+    let mut candidates = vec![cwd.join("target/wasm32-unknown-unknown/release/uk.wasm")];
+    if let Some(m) = manifest_dir {
+        candidates.push(m.join("target/wasm32-unknown-unknown/release/uk.wasm"));
+    }
+    if !prefer_release {
+        candidates.push(cwd.join("target/wasm32-unknown-unknown/debug/uk.wasm"));
+        if let Some(m) = manifest_dir {
+            candidates.push(m.join("target/wasm32-unknown-unknown/debug/uk.wasm"));
+        }
+    }
+
+    let work_dir = manifest_dir
+        .filter(|m| m.join("Cargo.toml").is_file())
+        .or_else(|| cwd.join("Cargo.toml").is_file().then_some(cwd));
+
+    let src_modified = work_dir.and_then(latest_wasm_source_modified);
 
     for candidate in &candidates {
-        if candidate.exists() {
+        if candidate.is_file() {
             let wasm_up_to_date = match (
                 src_modified,
                 fs::metadata(candidate).and_then(|m| m.modified()).ok(),
@@ -2802,40 +2877,73 @@ fn locate_or_build_wasm_with_mode(prefer_release: bool) -> Result<Vec<u8>, Strin
         }
     }
 
-    // 未ビルドまたはソース更新時は自動で cargo build --target wasm32-unknown-unknown を実行
-    if prefer_release {
-        println!("Building WASM runtime (`uk.wasm`, release)...");
-    } else {
-        println!("Building WASM runtime (`uk.wasm`)...");
-    }
-    let work_dir = if manifest_dir.join("Cargo.toml").exists() {
-        manifest_dir.clone()
-    } else {
-        PathBuf::from(".")
+    let Some(work_dir) = work_dir else {
+        return Err(missing_wasm_runtime_help(
+            "WASM runtime (`uk.wasm`) was not found, and no Usakame source tree (`Cargo.toml`) is available to build it.",
+        ));
     };
 
-    let mut args = vec!["build", "--target", "wasm32-unknown-unknown", "--bin", "uk"];
-    if prefer_release {
-        args.push("--release");
-    }
+    build_wasm(work_dir, prefer_release)
+}
 
-    let status = Command::new("cargo")
-        .args(&args)
-        .current_dir(&work_dir)
-        .status()
-        .map_err(|e| format!("Failed to invoke `cargo build --target wasm32-unknown-unknown`: {}", e))?;
+fn locate_or_build_wasm() -> Result<Vec<u8>, String> {
+    locate_or_build_wasm_with_mode(false)
+}
 
-    if !status.success() {
-        return Err(
-            "Failed to build WASM runtime. Make sure `rustup target add wasm32-unknown-unknown` is installed."
-                .to_string(),
-        );
-    }
+fn locate_or_build_wasm_with_mode(prefer_release: bool) -> Result<Vec<u8>, String> {
+    let env_wasm_path = std::env::var("UK_WASM_PATH").ok();
+    let exe_path = std::env::current_exe().ok();
+    let exe_dir = exe_path.as_deref().and_then(|p| p.parent());
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 
-    let profile_dir = if prefer_release { "release" } else { "debug" };
-    let built_wasm = work_dir.join(format!("target/wasm32-unknown-unknown/{}/uk.wasm", profile_dir));
-    fs::read(&built_wasm)
-        .map_err(|e| format!("Failed to read built WASM `{}`: {}", built_wasm.display(), e))
+    resolve_wasm_runtime_with(
+        prefer_release,
+        env_wasm_path.as_deref(),
+        exe_dir,
+        EMBEDDED_WASM_ZLIB,
+        &cwd,
+        Some(&manifest_dir),
+        |work_dir, release| {
+            // 未ビルドまたはソース更新時は自動で cargo build --target wasm32-unknown-unknown を実行
+            if release {
+                println!("Building WASM runtime (`uk.wasm`, release)...");
+            } else {
+                println!("Building WASM runtime (`uk.wasm`)...");
+            }
+
+            let mut args = vec!["build", "--target", "wasm32-unknown-unknown", "--bin", "uk"];
+            if release {
+                args.push("--release");
+            }
+
+            let status = Command::new("cargo")
+                .args(&args)
+                .current_dir(work_dir)
+                .status()
+                .map_err(|e| {
+                    missing_wasm_runtime_help(&format!(
+                        "Failed to invoke `cargo build --target wasm32-unknown-unknown`: {}",
+                        e
+                    ))
+                })?;
+
+            if !status.success() {
+                return Err(missing_wasm_runtime_help(
+                    "Failed to build WASM runtime. Make sure `rustup target add wasm32-unknown-unknown` is installed.",
+                ));
+            }
+
+            let profile_dir = if release { "release" } else { "debug" };
+            let built_wasm = work_dir.join(format!(
+                "target/wasm32-unknown-unknown/{}/uk.wasm",
+                profile_dir
+            ));
+            fs::read(&built_wasm).map_err(|e| {
+                format!("Failed to read built WASM `{}`: {}", built_wasm.display(), e)
+            })
+        },
+    )
 }
 
 struct ExportGameEntry {

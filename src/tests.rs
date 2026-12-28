@@ -12249,3 +12249,233 @@ fn test_preview_resolve_runnable_rb_path() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn zlib_compress_for_test(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_wasm_runtime_resolution_env_override_and_missing_error() {
+    let temp_dir = std::env::temp_dir().join("uk_test_wasm_res_env");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let env_wasm_path = temp_dir.join("custom.wasm");
+    let env_bytes = b"\0asm\x01\0\0\0ENV_OVERRIDE".to_vec();
+    std::fs::write(&env_wasm_path, &env_bytes).unwrap();
+
+    let exe_dir = temp_dir.join("exe");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    std::fs::write(exe_dir.join("uk.wasm"), b"\0asm\x01\0\0\0SIDE").unwrap();
+
+    let embedded_bytes = b"\0asm\x01\0\0\0EMBEDDED";
+    let embedded_zlib = zlib_compress_for_test(embedded_bytes);
+
+    // Existing UK_WASM_PATH takes precedence over everything
+    let resolved = cli::resolve_wasm_runtime_with(
+        true,
+        Some(env_wasm_path.to_str().unwrap()),
+        Some(&exe_dir),
+        &embedded_zlib,
+        &temp_dir,
+        None,
+        |_, _| panic!("builder must not be called when UK_WASM_PATH exists"),
+    )
+    .expect("UK_WASM_PATH should resolve");
+    assert_eq!(resolved, env_bytes);
+
+    // Non-existent UK_WASM_PATH must return an explicit error instead of falling back
+    let missing_path = temp_dir.join("does_not_exist.wasm");
+    let err = cli::resolve_wasm_runtime_with(
+        false,
+        Some(missing_path.to_str().unwrap()),
+        Some(&exe_dir),
+        &embedded_zlib,
+        &temp_dir,
+        None,
+        |_, _| panic!("builder must not be called on missing UK_WASM_PATH"),
+    )
+    .expect_err("missing UK_WASM_PATH must fail");
+    assert!(
+        err.contains("UK_WASM_PATH"),
+        "error should mention UK_WASM_PATH: {}",
+        err
+    );
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_wasm_runtime_resolution_side_by_side_both_modes() {
+    let temp_dir = std::env::temp_dir().join("uk_test_wasm_res_sbs");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let exe_dir = temp_dir.join("bin");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    let sbs_bytes = b"\0asm\x01\0\0\0SIDE_BY_SIDE".to_vec();
+    std::fs::write(exe_dir.join("uk.wasm"), &sbs_bytes).unwrap();
+
+    let embedded_zlib = zlib_compress_for_test(b"\0asm\x01\0\0\0EMBEDDED");
+
+    for prefer_release in [false, true] {
+        let resolved = cli::resolve_wasm_runtime_with(
+            prefer_release,
+            None,
+            Some(&exe_dir),
+            &embedded_zlib,
+            &temp_dir,
+            None,
+            |_, _| panic!("cargo builder must not be called when <exe_dir>/uk.wasm exists"),
+        )
+        .expect("side-by-side uk.wasm should resolve");
+        assert_eq!(resolved, sbs_bytes);
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_wasm_runtime_resolution_embedded_zlib_both_modes() {
+    let temp_dir = std::env::temp_dir().join("uk_test_wasm_res_embedded");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let empty_exe_dir = temp_dir.join("bin");
+    std::fs::create_dir_all(&empty_exe_dir).unwrap();
+
+    let raw_wasm = b"\0asm\x01\0\0\0RELEASE_EMBEDDED_PAYLOAD_12345".to_vec();
+    let embedded_zlib = zlib_compress_for_test(&raw_wasm);
+
+    for prefer_release in [false, true] {
+        let resolved = cli::resolve_wasm_runtime_with(
+            prefer_release,
+            None,
+            Some(&empty_exe_dir),
+            &embedded_zlib,
+            &temp_dir,
+            None,
+            |_, _| panic!("cargo builder must not be called when embedded WASM is present"),
+        )
+        .expect("embedded compressed WASM should decompress and resolve");
+        assert_eq!(resolved, raw_wasm);
+    }
+
+    // Invalid magic inside embedded payload must return an error
+    let bad_zlib = zlib_compress_for_test(b"NOT_A_WASM_BINARY");
+    let err = cli::decompress_embedded_wasm(&bad_zlib)
+        .expect_err("non-wasm payload should fail validation");
+    assert!(err.contains("magic"), "unexpected error: {}", err);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_wasm_runtime_resolution_priority_order_and_dev_fallback() {
+    let temp_dir = std::env::temp_dir().join("uk_test_wasm_res_priority");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let env_wasm_path = temp_dir.join("env.wasm");
+    let env_bytes = b"\0asm\x01\0\0\0P1_ENV".to_vec();
+    std::fs::write(&env_wasm_path, &env_bytes).unwrap();
+
+    let exe_dir = temp_dir.join("exe");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    let sbs_bytes = b"\0asm\x01\0\0\0P2_SBS".to_vec();
+    std::fs::write(exe_dir.join("uk.wasm"), &sbs_bytes).unwrap();
+
+    let emb_bytes = b"\0asm\x01\0\0\0P3_EMB".to_vec();
+    let emb_zlib = zlib_compress_for_test(&emb_bytes);
+
+    let dev_dir = temp_dir.join("dev_repo");
+    std::fs::create_dir_all(dev_dir.join("src")).unwrap();
+    std::fs::write(dev_dir.join("Cargo.toml"), "[package]\nname = \"usakame\"\n").unwrap();
+    std::fs::write(dev_dir.join("src").join("sound.rs"), "// sound\n").unwrap();
+    let built_bytes = b"\0asm\x01\0\0\0P4_BUILT".to_vec();
+
+    // Priority 1: UK_WASM_PATH beats side-by-side, embedded, and dev build
+    let r1 = cli::resolve_wasm_runtime_with(
+        true,
+        Some(env_wasm_path.to_str().unwrap()),
+        Some(&exe_dir),
+        &emb_zlib,
+        &temp_dir,
+        Some(&dev_dir),
+        |_, _| Ok(built_bytes.clone()),
+    )
+    .unwrap();
+    assert_eq!(r1, env_bytes);
+
+    // Priority 2: side-by-side beats embedded and dev build
+    let r2 = cli::resolve_wasm_runtime_with(
+        true,
+        None,
+        Some(&exe_dir),
+        &emb_zlib,
+        &temp_dir,
+        Some(&dev_dir),
+        |_, _| Ok(built_bytes.clone()),
+    )
+    .unwrap();
+    assert_eq!(r2, sbs_bytes);
+
+    // Priority 3: embedded beats dev build when side-by-side is absent
+    let empty_exe_dir = temp_dir.join("empty_exe");
+    std::fs::create_dir_all(&empty_exe_dir).unwrap();
+    let r3 = cli::resolve_wasm_runtime_with(
+        true,
+        None,
+        Some(&empty_exe_dir),
+        &emb_zlib,
+        &temp_dir,
+        Some(&dev_dir),
+        |_, _| Ok(built_bytes.clone()),
+    )
+    .unwrap();
+    assert_eq!(r3, emb_bytes);
+
+    // Priority 4: dev build is invoked when 1..3 are absent and Cargo.toml exists
+    let mut called_release = None;
+    let r4 = cli::resolve_wasm_runtime_with(
+        true,
+        None,
+        Some(&empty_exe_dir),
+        &[],
+        &temp_dir,
+        Some(&dev_dir),
+        |work_dir, prefer_release| {
+            assert_eq!(work_dir, dev_dir.as_path());
+            called_release = Some(prefer_release);
+            Ok(built_bytes.clone())
+        },
+    )
+    .unwrap();
+    assert_eq!(r4, built_bytes);
+    assert_eq!(called_release, Some(true));
+
+    // When 1..3 are absent AND no Cargo.toml exists, return helpful error without invoking cargo
+    let no_src_dir = temp_dir.join("no_src");
+    std::fs::create_dir_all(&no_src_dir).unwrap();
+    let err = cli::resolve_wasm_runtime_with(
+        false,
+        None,
+        Some(&empty_exe_dir),
+        &[],
+        &no_src_dir,
+        None,
+        |_, _| panic!("builder must not be called without Cargo.toml"),
+    )
+    .expect_err("should fail cleanly without source tree");
+    assert!(err.contains("UK_WASM_PATH"), "error should include guidance: {}", err);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
