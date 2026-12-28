@@ -208,13 +208,15 @@ pub enum CliAction {
         pad: bool,
         open_browser: bool,
     },
-    /// `uk export web <out_dir> [scripts...] [--thumb auto|manual|none] [--thumb-frame <N>] [--title <text>] [--pad] [--release] [--portal-script <path>] [--portal-css <path>]`
+    /// `uk export web <out_dir> [scripts...] [--thumb auto|manual|none] [--thumb-frame <N>] [--title <text>] [--base-url <url>] [--description <text>] [--pad] [--release] [--portal-script <path>] [--portal-css <path>]`
     ExportWeb {
         output_dir: PathBuf,
         scripts: Vec<PathBuf>,
         thumb_mode: ThumbMode,
         thumb_frame: u32,
         title: Option<String>,
+        base_url: Option<String>,
+        description: Option<String>,
         pad: bool,
         release_wasm: bool,
         portal_scripts: Vec<PathBuf>,
@@ -409,6 +411,8 @@ USAGE:
         --thumb <auto|manual|none>      Thumbnail mode (default: auto; prefers <name>.png if present)
         --thumb-frame <N>               Frame to capture for auto thumbnails (default: 60)
         --title <text>                  Portal page title for multi-game export (default: Usakame Games)
+        --base-url <url>                Public site base URL for absolute OGP/canonical URLs (env: UK_EXPORT_BASE_URL)
+        --description <text>            Site/game description for OGP and meta tags
         --pad                           Enable on-screen virtual gamepad by default
         --release                       Prefer/build release uk.wasm for smaller download size
         --portal-script <path>          Copy JS file and inject <script> into multi-game portal (repeatable)
@@ -622,7 +626,7 @@ where
             let target = rest.get(1).map(|s| s.as_str()).unwrap_or("");
             if target != "web" {
                 return Err(
-                    "Usage: uk export web <out_dir> [script1.rb ...] [--thumb auto|manual|none] [--thumb-frame <N>] [--title <text>] [--pad] [--release] [--portal-script <path>] [--portal-css <path>]"
+                    "Usage: uk export web <out_dir> [script1.rb ...] [--thumb auto|manual|none] [--thumb-frame <N>] [--title <text>] [--base-url <url>] [--description <text>] [--pad] [--release] [--portal-script <path>] [--portal-css <path>]"
                         .to_string(),
                 );
             }
@@ -631,6 +635,8 @@ where
             let mut thumb_mode = ThumbMode::Auto;
             let mut thumb_frame: u32 = 60;
             let mut title: Option<String> = None;
+            let mut base_url: Option<String> = None;
+            let mut description: Option<String> = None;
             let mut pad = false;
             let mut release_wasm = false;
             let mut portal_scripts: Vec<PathBuf> = Vec::new();
@@ -670,6 +676,20 @@ where
                             .get(i)
                             .ok_or_else(|| "Missing argument for --title".to_string())?;
                         title = Some(t_str.clone());
+                    }
+                    "--base-url" => {
+                        i += 1;
+                        let u_str = rest
+                            .get(i)
+                            .ok_or_else(|| "Missing argument for --base-url".to_string())?;
+                        base_url = Some(u_str.clone());
+                    }
+                    "--description" => {
+                        i += 1;
+                        let d_str = rest
+                            .get(i)
+                            .ok_or_else(|| "Missing argument for --description".to_string())?;
+                        description = Some(d_str.clone());
                     }
                     "--pad" => {
                         pad = true;
@@ -713,6 +733,8 @@ where
                 thumb_mode,
                 thumb_frame,
                 title,
+                base_url,
+                description,
                 pad,
                 release_wasm,
                 portal_scripts,
@@ -2503,12 +2525,16 @@ pub fn cmd_browser(
     let initial_bundle = pack_bundle(&tail_data, &mrb_bytes);
     let initial_cfg = crate::config::parse_config_from_source(&initial_source);
     let (initial_title, _, _) = extract_script_title_and_save_id(&initial_source, script_path);
+    let initial_pad = if pad { Some(true) } else { initial_cfg.pad };
     let initial_html = render_player_html(
         &initial_title,
-        pad,
+        initial_pad,
         false,
         initial_cfg.screen_width,
         initial_cfg.screen_height,
+        None,
+        None,
+        None,
         None,
     );
 
@@ -2575,12 +2601,16 @@ pub fn cmd_browser(
                         let new_cfg = crate::config::parse_config_from_source(&new_src);
                         let (new_title, _, _) =
                             extract_script_title_and_save_id(&new_src, &watch_path);
+                        let new_pad = if pad { Some(true) } else { new_cfg.pad };
                         let new_html = render_player_html(
                             &new_title,
-                            pad,
+                            new_pad,
                             false,
                             new_cfg.screen_width,
                             new_cfg.screen_height,
+                            None,
+                            None,
+                            None,
                             None,
                         );
                         if let Ok(mut guard) = shared_html_for_watcher.lock() {
@@ -2724,14 +2754,25 @@ pub(crate) fn resolve_static_request_path(root_dir: &Path, raw_req_path: &str) -
     let trimmed = clean_path.trim_start_matches('/');
     let rel_str = if trimmed.is_empty() { "index.html" } else { trimmed };
 
-    let mut rel = PathBuf::new();
+    let mut segments: Vec<&str> = Vec::new();
     for seg in rel_str.split('/') {
         if seg.is_empty() || seg == "." {
             continue;
         }
-        if seg == ".." || seg.contains('\\') {
+        if seg.contains('\\') {
             return None;
         }
+        if seg == ".." {
+            if segments.pop().is_none() {
+                return None;
+            }
+            continue;
+        }
+        segments.push(seg);
+    }
+
+    let mut rel = PathBuf::new();
+    for seg in segments {
         rel.push(seg);
     }
 
@@ -2766,7 +2807,7 @@ fn static_content_type(path: &Path) -> &'static str {
     }
 }
 
-fn handle_static_http_client(mut stream: TcpStream, root_dir: &Path) {
+pub(crate) fn handle_static_http_client(mut stream: TcpStream, root_dir: &Path) {
     let mut buf = [0u8; 4096];
     let Ok(n) = stream.read(&mut buf) else {
         return;
@@ -3108,11 +3149,130 @@ fn locate_or_build_wasm_with_mode(prefer_release: bool) -> Result<Vec<u8>, Strin
     )
 }
 
+const INLINE_FAVICON_TAG: &str = r#"<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231d2b53'/%3E%3Crect x='3' y='4' width='4' height='8' fill='%2329adff'/%3E%3Crect x='9' y='4' width='4' height='8' fill='%23ffec27'/%3E%3C/svg%3E">"#;
+
+struct ResolvedThumbnail {
+    rel_path: String,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+struct OgpMeta {
+    title: String,
+    description: String,
+    canonical_url: Option<String>,
+    image_url: Option<String>,
+    image_width: Option<u32>,
+    image_height: Option<u32>,
+}
+
+fn normalize_base_url(raw: Option<&str>) -> Option<String> {
+    let candidate = match raw {
+        Some(s) if !s.trim().is_empty() => Some(s.to_string()),
+        _ => std::env::var("UK_EXPORT_BASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty()),
+    }?;
+    let trimmed = candidate.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn default_game_description(title: &str) -> String {
+    format!(
+        "Play {} in your browser — powered by Usakame Retro Game Engine.",
+        title
+    )
+}
+
+fn default_portal_description(count: usize) -> String {
+    format!(
+        "Play {} retro games in your browser — powered by Usakame Retro Game Engine.",
+        count
+    )
+}
+
+fn render_ogp_head_tags(ogp: &OgpMeta) -> String {
+    let esc_title = html_escape(&ogp.title);
+    let esc_desc = html_escape(&ogp.description);
+    let mut out = String::new();
+    out.push_str(&format!(
+        "    <meta name=\"description\" content=\"{}\">\n",
+        esc_desc
+    ));
+    out.push_str("    <meta property=\"og:type\" content=\"website\">\n");
+    out.push_str(&format!(
+        "    <meta property=\"og:title\" content=\"{}\">\n",
+        esc_title
+    ));
+    out.push_str(&format!(
+        "    <meta property=\"og:description\" content=\"{}\">\n",
+        esc_desc
+    ));
+    if let Some(ref url) = ogp.canonical_url {
+        let esc_url = html_escape(url);
+        out.push_str(&format!(
+            "    <meta property=\"og:url\" content=\"{}\">\n",
+            esc_url
+        ));
+        out.push_str(&format!(
+            "    <link rel=\"canonical\" href=\"{}\">\n",
+            esc_url
+        ));
+    }
+    if let Some(ref img) = ogp.image_url {
+        let esc_img = html_escape(img);
+        out.push_str(&format!(
+            "    <meta property=\"og:image\" content=\"{}\">\n",
+            esc_img
+        ));
+        if let (Some(w), Some(h)) = (ogp.image_width, ogp.image_height) {
+            out.push_str(&format!(
+                "    <meta property=\"og:image:width\" content=\"{}\">\n",
+                w
+            ));
+            out.push_str(&format!(
+                "    <meta property=\"og:image:height\" content=\"{}\">\n",
+                h
+            ));
+        }
+        out.push_str("    <meta name=\"twitter:card\" content=\"summary_large_image\">\n");
+        out.push_str(&format!(
+            "    <meta name=\"twitter:title\" content=\"{}\">\n",
+            esc_title
+        ));
+        out.push_str(&format!(
+            "    <meta name=\"twitter:description\" content=\"{}\">\n",
+            esc_desc
+        ));
+        out.push_str(&format!(
+            "    <meta name=\"twitter:image\" content=\"{}\">\n",
+            esc_img
+        ));
+    } else {
+        out.push_str("    <meta name=\"twitter:card\" content=\"summary\">\n");
+        out.push_str(&format!(
+            "    <meta name=\"twitter:title\" content=\"{}\">\n",
+            esc_title
+        ));
+        out.push_str(&format!(
+            "    <meta name=\"twitter:description\" content=\"{}\">\n",
+            esc_desc
+        ));
+    }
+    out
+}
+
 struct ExportGameEntry {
     slug: String,
     title: String,
     filename: String,
     thumb_rel: Option<String>,
+    thumb_width: Option<u32>,
+    thumb_height: Option<u32>,
     width: u32,
     height: u32,
     save_key: Option<String>,
@@ -3127,6 +3287,8 @@ pub fn cmd_export_web(
     thumb_mode: ThumbMode,
     thumb_frame: u32,
     portal_title: Option<&str>,
+    base_url: Option<&str>,
+    description: Option<&str>,
     pad: bool,
     release_wasm: bool,
     portal_scripts: &[PathBuf],
@@ -3139,6 +3301,8 @@ pub fn cmd_export_web(
         thumb_mode,
         thumb_frame,
         portal_title,
+        base_url,
+        description,
         pad,
         portal_scripts,
         portal_css,
@@ -3216,6 +3380,8 @@ pub(crate) fn cmd_export_web_with_wasm(
     thumb_mode: ThumbMode,
     thumb_frame: u32,
     portal_title: Option<&str>,
+    base_url: Option<&str>,
+    description: Option<&str>,
     pad: bool,
     portal_scripts: &[PathBuf],
     portal_css: &[PathBuf],
@@ -3225,6 +3391,7 @@ pub(crate) fn cmd_export_web_with_wasm(
     validate_portal_asset_paths(portal_css, "CSS")?;
 
     let scripts = expand_export_scripts(raw_scripts)?;
+    let norm_base_url = normalize_base_url(base_url);
 
     fs::create_dir_all(output_dir).map_err(|e| {
         format!(
@@ -3247,14 +3414,42 @@ pub(crate) fn cmd_export_web_with_wasm(
         let (title, _save_id, _save_salt) = extract_script_title_and_save_id(&source, script_path);
         let parsed_cfg = crate::config::parse_config_from_source(&source);
 
+        let mut used_slugs = std::collections::HashSet::new();
+        let slug = make_unique_slug(script_path, &mut used_slugs);
+        let thumbs_dir = output_dir.join("thumbs");
+        let resolved_thumb =
+            resolve_game_thumbnail(script_path, &slug, &thumbs_dir, thumb_mode, thumb_frame);
+
+        let desc = description
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| default_game_description(&title));
+        let canonical_url = norm_base_url.as_ref().map(|b| format!("{}/", b));
+        let image_url = resolved_thumb.as_ref().map(|t| match norm_base_url {
+            Some(ref b) => format!("{}/{}", b, t.rel_path),
+            None => t.rel_path.clone(),
+        });
+        let ogp = OgpMeta {
+            title: title.clone(),
+            description: desc,
+            canonical_url,
+            image_url,
+            image_width: resolved_thumb.as_ref().and_then(|t| t.width),
+            image_height: resolved_thumb.as_ref().and_then(|t| t.height),
+        };
+        let pad_hint = if pad { Some(true) } else { parsed_cfg.pad };
+
         fs::write(output_dir.join("__uk_bundle.bin"), &bundle)
             .map_err(|e| format!("Failed to write `__uk_bundle.bin`: {}", e))?;
         let html = render_export_player_html(
             &title,
-            pad,
+            pad_hint,
             parsed_cfg.screen_width,
             parsed_cfg.screen_height,
             None,
+            None,
+            None,
+            Some(&ogp),
         );
         fs::write(output_dir.join("index.html"), html.as_bytes())
             .map_err(|e| format!("Failed to write `index.html`: {}", e))?;
@@ -3272,9 +3467,12 @@ pub(crate) fn cmd_export_web_with_wasm(
     }
 
     let games_dir = output_dir.join("games");
+    let play_dir = output_dir.join("play");
     let thumbs_dir = output_dir.join("thumbs");
     fs::create_dir_all(&games_dir)
         .map_err(|e| format!("Failed to create `{}`: {}", games_dir.display(), e))?;
+    fs::create_dir_all(&play_dir)
+        .map_err(|e| format!("Failed to create `{}`: {}", play_dir.display(), e))?;
 
     let mut used_slugs = std::collections::HashSet::new();
     let mut seen_save_ids: std::collections::HashMap<String, String> =
@@ -3317,7 +3515,7 @@ pub(crate) fn cmd_export_web_with_wasm(
         fs::write(games_dir.join(format!("{}.bin", slug)), &bundle)
             .map_err(|e| format!("Failed to write bundle for `{}`: {}", slug, e))?;
 
-        let thumb_rel =
+        let resolved_thumb =
             resolve_game_thumbnail(script_path, &slug, &thumbs_dir, thumb_mode, thumb_frame);
 
         let filename = script_path
@@ -3326,11 +3524,53 @@ pub(crate) fn cmd_export_web_with_wasm(
             .unwrap_or(&slug)
             .to_string();
 
+        let (thumb_rel, thumb_width, thumb_height) = match resolved_thumb {
+            Some(t) => (Some(t.rel_path), t.width, t.height),
+            None => (None, None, None),
+        };
+
+        let game_desc = description
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| default_game_description(&title));
+        let encoded_slug = url_encode_component(&slug);
+        let game_canonical = norm_base_url
+            .as_ref()
+            .map(|b| format!("{}/play/{}.html", b, encoded_slug));
+        let game_image_url = thumb_rel.as_ref().map(|rel| match norm_base_url {
+            Some(ref b) => format!("{}/{}", b, rel),
+            None => format!("../{}", rel),
+        });
+        let game_ogp = OgpMeta {
+            title: title.clone(),
+            description: game_desc,
+            canonical_url: game_canonical,
+            image_url: game_image_url,
+            image_width: thumb_width,
+            image_height: thumb_height,
+        };
+        let game_pad_hint = if pad { Some(true) } else { parsed_cfg.pad };
+        let game_bundle_url = format!("../games/{}.bin", encoded_slug);
+        let game_html = render_export_player_html(
+            &title,
+            game_pad_hint,
+            parsed_cfg.screen_width,
+            parsed_cfg.screen_height,
+            Some("../index.html"),
+            Some("../"),
+            Some(&game_bundle_url),
+            Some(&game_ogp),
+        );
+        fs::write(play_dir.join(format!("{}.html", slug)), game_html.as_bytes())
+            .map_err(|e| format!("Failed to write `play/{}.html`: {}", slug, e))?;
+
         entries.push(ExportGameEntry {
             slug,
             title,
             filename,
             thumb_rel,
+            thumb_width,
+            thumb_height,
             width: parsed_cfg.screen_width,
             height: parsed_cfg.screen_height,
             save_key,
@@ -3353,12 +3593,60 @@ pub(crate) fn cmd_export_web_with_wasm(
         copy_portal_assets(portal_scripts, "script", output_dir, &mut used_asset_names)?;
 
     let page_title = portal_title.unwrap_or("Usakame Games");
+    let portal_desc = description
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| default_portal_description(entries.len()));
+
+    let (portal_thumb_rel, portal_thumb_w, portal_thumb_h) = {
+        let ogp_png = output_dir.join("ogp.png");
+        if ogp_png.is_file() {
+            let dims = read_png_dimensions(&ogp_png);
+            (
+                Some("ogp.png".to_string()),
+                dims.map(|(w, _)| w),
+                dims.map(|(_, h)| h),
+            )
+        } else if let Some(first) = entries.iter().find(|e| e.thumb_rel.is_some()) {
+            (
+                first.thumb_rel.clone(),
+                first.thumb_width,
+                first.thumb_height,
+            )
+        } else {
+            (None, None, None)
+        }
+    };
+    let portal_image_url = portal_thumb_rel.as_ref().map(|rel| match norm_base_url {
+        Some(ref b) => format!("{}/{}", b, rel),
+        None => rel.clone(),
+    });
+    let portal_ogp = OgpMeta {
+        title: page_title.to_string(),
+        description: portal_desc.clone(),
+        canonical_url: norm_base_url.as_ref().map(|b| format!("{}/", b)),
+        image_url: portal_image_url.clone(),
+        image_width: portal_thumb_w,
+        image_height: portal_thumb_h,
+    };
+
+    let play_fallback_ogp = OgpMeta {
+        title: page_title.to_string(),
+        description: portal_desc,
+        canonical_url: norm_base_url.as_ref().map(|b| format!("{}/play.html", b)),
+        image_url: portal_image_url,
+        image_width: portal_thumb_w,
+        image_height: portal_thumb_h,
+    };
     let play_html = render_export_player_html(
         page_title,
-        pad,
+        if pad { Some(true) } else { None },
         crate::config::SCREEN_WIDTH,
         crate::config::SCREEN_HEIGHT,
         Some("index.html"),
+        None,
+        None,
+        Some(&play_fallback_ogp),
     );
     fs::write(output_dir.join("play.html"), play_html.as_bytes())
         .map_err(|e| format!("Failed to write `play.html`: {}", e))?;
@@ -3367,8 +3655,14 @@ pub(crate) fn cmd_export_web_with_wasm(
     fs::write(output_dir.join("games.json"), games_json.as_bytes())
         .map_err(|e| format!("Failed to write `games.json`: {}", e))?;
 
-    let portal_html =
-        render_export_portal_html(page_title, &entries, pad, &copied_css, &copied_scripts);
+    let portal_html = render_export_portal_html(
+        page_title,
+        &entries,
+        pad,
+        &copied_css,
+        &copied_scripts,
+        &portal_ogp,
+    );
     fs::write(output_dir.join("index.html"), portal_html.as_bytes())
         .map_err(|e| format!("Failed to write `index.html`: {}", e))?;
 
@@ -3583,13 +3877,119 @@ fn make_unique_slug(script_path: &Path, used: &mut std::collections::HashSet<Str
     }
 }
 
+fn read_png_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let file = fs::File::open(path).ok()?;
+    let decoder = png::Decoder::new(file);
+    let reader = decoder.read_info().ok()?;
+    let info = reader.info();
+    if info.width > 0 && info.height > 0 {
+        Some((info.width, info.height))
+    } else {
+        None
+    }
+}
+
+/// PNG サムネイルの幅・高さがともに 512px 未満の場合、アスペクト比を維持したまま
+/// 長辺が 512px 以上になる最小の整数倍率でニアレストネイバー拡大して上書き保存し、
+/// 最終的な画像ピクセル寸法 `(width, height)` を返す。
+fn upscale_pixel_art_png_if_small(path: &Path) -> Option<(u32, u32)> {
+    let file = fs::File::open(path).ok()?;
+    let mut decoder = png::Decoder::new(file);
+    decoder.set_transformations(
+        png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
+    );
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let w = info.width;
+    let h = info.height;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    if w >= 512 || h >= 512 {
+        return Some((w, h));
+    }
+
+    let raw = &buf[..info.buffer_size()];
+    let pixel_count = (w as usize) * (h as usize);
+    let mut rgba = Vec::with_capacity(pixel_count * 4);
+    match info.color_type {
+        png::ColorType::Rgba => {
+            if raw.len() < pixel_count * 4 {
+                return Some((w, h));
+            }
+            rgba.extend_from_slice(&raw[..pixel_count * 4]);
+        }
+        png::ColorType::Rgb => {
+            if raw.len() < pixel_count * 3 {
+                return Some((w, h));
+            }
+            for chunk in raw[..pixel_count * 3].chunks_exact(3) {
+                rgba.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
+            }
+        }
+        png::ColorType::GrayscaleAlpha => {
+            if raw.len() < pixel_count * 2 {
+                return Some((w, h));
+            }
+            for chunk in raw[..pixel_count * 2].chunks_exact(2) {
+                rgba.extend_from_slice(&[chunk[0], chunk[0], chunk[0], chunk[1]]);
+            }
+        }
+        png::ColorType::Grayscale => {
+            if raw.len() < pixel_count {
+                return Some((w, h));
+            }
+            for &g in &raw[..pixel_count] {
+                rgba.extend_from_slice(&[g, g, g, 255]);
+            }
+        }
+        _ => return Some((w, h)),
+    }
+
+    let max_dim = w.max(h);
+    let scale = 512u32.div_ceil(max_dim).max(2);
+    let new_w = w * scale;
+    let new_h = h * scale;
+    let mut out_rgba = vec![0u8; (new_w as usize) * (new_h as usize) * 4];
+    for ny in 0..new_h as usize {
+        let sy = ny / (scale as usize);
+        let src_row = sy * (w as usize) * 4;
+        let dst_row = ny * (new_w as usize) * 4;
+        for nx in 0..new_w as usize {
+            let sx = nx / (scale as usize);
+            let s_idx = src_row + sx * 4;
+            let d_idx = dst_row + nx * 4;
+            out_rgba[d_idx..d_idx + 4].copy_from_slice(&rgba[s_idx..s_idx + 4]);
+        }
+    }
+
+    let mut encoded = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut encoded, new_w, new_h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let Ok(mut writer) = encoder.write_header() else {
+            return Some((w, h));
+        };
+        if writer.write_image_data(&out_rgba).is_err() {
+            return Some((w, h));
+        }
+    }
+    if fs::write(path, &encoded).is_ok() {
+        Some((new_w, new_h))
+    } else {
+        Some((w, h))
+    }
+}
+
 fn resolve_game_thumbnail(
     script_path: &Path,
     slug: &str,
     thumbs_dir: &Path,
     mode: ThumbMode,
     frame: u32,
-) -> Option<String> {
+) -> Option<ResolvedThumbnail> {
     if mode == ThumbMode::None {
         return None;
     }
@@ -3616,7 +4016,16 @@ fn resolve_game_thumbnail(
                     );
                     return None;
                 }
-                return Some(format!("thumbs/{}", dest_name));
+                let dims = if ext.eq_ignore_ascii_case("png") {
+                    upscale_pixel_art_png_if_small(&dest)
+                } else {
+                    image::image_dimensions(&dest).ok()
+                };
+                return Some(ResolvedThumbnail {
+                    rel_path: format!("thumbs/{}", dest_name),
+                    width: dims.map(|(w, _)| w),
+                    height: dims.map(|(_, h)| h),
+                });
             }
         }
     }
@@ -3644,7 +4053,14 @@ fn resolve_game_thumbnail(
         .status();
 
     match status {
-        Ok(st) if st.success() && out_png.is_file() => Some(format!("thumbs/{}", out_name)),
+        Ok(st) if st.success() && out_png.is_file() => {
+            let dims = upscale_pixel_art_png_if_small(&out_png);
+            Some(ResolvedThumbnail {
+                rel_path: format!("thumbs/{}", out_name),
+                width: dims.map(|(w, _)| w),
+                height: dims.map(|(_, h)| h),
+            })
+        }
         Ok(_) => {
             eprintln!(
                 "[WARNING] Failed to auto-capture thumbnail for `{}`; falling back to text card.",
@@ -3693,13 +4109,17 @@ fn url_encode_component(s: &str) -> String {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_player_html(
     title: &str,
-    pad: bool,
+    pad: Option<bool>,
     static_mode: bool,
     width: u32,
     height: u32,
     home_href: Option<&str>,
+    root_prefix: Option<&str>,
+    bundle_url: Option<&str>,
+    ogp: Option<&OgpMeta>,
 ) -> String {
     let mut attrs = format!(
         r#"<html lang="ja" data-uk-width="{}" data-uk-height="{}""#,
@@ -3708,37 +4128,74 @@ fn render_player_html(
     if static_mode {
         attrs.push_str(r#" data-uk-static="1""#);
     }
-    if pad {
-        attrs.push_str(r#" data-uk-pad="1""#);
+    match pad {
+        Some(true) => attrs.push_str(r#" data-uk-pad="1""#),
+        Some(false) => attrs.push_str(r#" data-uk-pad="0""#),
+        None => {}
     }
     if let Some(href) = home_href {
         attrs.push_str(&format!(r#" data-uk-home="{}""#, html_escape(href)));
     }
+    if let Some(root) = root_prefix {
+        attrs.push_str(&format!(r#" data-uk-root="{}""#, html_escape(root)));
+    }
+    if let Some(bundle) = bundle_url {
+        attrs.push_str(&format!(r#" data-uk-bundle="{}""#, html_escape(bundle)));
+    }
     attrs.push('>');
 
     let esc_title = html_escape(title);
-    WEB_INDEX_HTML
-        .replacen(r#"<html lang="ja">"#, &attrs, 1)
-        .replacen(
-            "<title>Usakame Retro Engine</title>",
-            &format!("<title>{}</title>", esc_title),
-            1,
+    let title_replacement = if let Some(ogp_meta) = ogp {
+        format!(
+            "<title>{}</title>\n{}",
+            esc_title,
+            render_ogp_head_tags(ogp_meta).trim_end_matches('\n')
         )
+    } else {
+        format!("<title>{}</title>", esc_title)
+    };
+
+    let mut html = WEB_INDEX_HTML
+        .replacen(r#"<html lang="ja">"#, &attrs, 1)
+        .replacen("<title>Usakame Retro Engine</title>", &title_replacement, 1)
         .replacen(
             "Usakame Retro Engine (256x256)",
             &format!("{} ({}x{})", esc_title, width, height),
             1,
-        )
+        );
+
+    if let Some(root) = root_prefix {
+        html = html.replacen(
+            r#"<script src="mq_js_bundle.js"></script>"#,
+            &format!(r#"<script src="{}mq_js_bundle.js"></script>"#, html_escape(root)),
+            1,
+        );
+    }
+    html
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_export_player_html(
     title: &str,
-    pad: bool,
+    pad: Option<bool>,
     width: u32,
     height: u32,
     home_href: Option<&str>,
+    root_prefix: Option<&str>,
+    bundle_url: Option<&str>,
+    ogp: Option<&OgpMeta>,
 ) -> String {
-    render_player_html(title, pad, true, width, height, home_href)
+    render_player_html(
+        title,
+        pad,
+        true,
+        width,
+        height,
+        home_href,
+        root_prefix,
+        bundle_url,
+        ogp,
+    )
 }
 
 fn json_escape_str(s: &str) -> String {
@@ -3774,6 +4231,7 @@ fn render_export_games_json(entries: &[ExportGameEntry]) -> String {
             Some(k) => json_escape_str(k),
             None => "null".to_string(),
         };
+        let url_rel = format!("play/{}.html", url_encode_component(&entry.slug));
         out.push_str("  {\n");
         out.push_str(&format!("    \"slug\": {},\n", json_escape_str(&entry.slug)));
         out.push_str(&format!("    \"title\": {},\n", json_escape_str(&entry.title)));
@@ -3781,6 +4239,7 @@ fn render_export_games_json(entries: &[ExportGameEntry]) -> String {
             "    \"filename\": {},\n",
             json_escape_str(&entry.filename)
         ));
+        out.push_str(&format!("    \"url\": {},\n", json_escape_str(&url_rel)));
         out.push_str(&format!("    \"thumb\": {},\n", thumb_json));
         out.push_str(&format!("    \"width\": {},\n", entry.width));
         out.push_str(&format!("    \"height\": {},\n", entry.height));
@@ -3801,6 +4260,7 @@ fn render_export_portal_html(
     pad: bool,
     portal_css: &[String],
     portal_scripts: &[String],
+    ogp: &OgpMeta,
 ) -> String {
     let esc_portal = html_escape(portal_title);
     let mut cards = String::new();
@@ -3812,15 +4272,8 @@ fn render_export_portal_html(
             Some(sk) => format!(r#" data-save-key="{}""#, html_escape(sk)),
             None => String::new(),
         };
-        let pad_q = if pad { "&pad=1" } else { "" };
-        let href = format!(
-            "play.html?game=games/{}.bin&title={}&w={}&h={}{}",
-            url_encode_component(&entry.slug),
-            url_encode_component(&entry.title),
-            entry.width,
-            entry.height,
-            pad_q
-        );
+        let pad_q = if pad { "?pad=1" } else { "" };
+        let href = format!("play/{}.html{}", url_encode_component(&entry.slug), pad_q);
         let thumb_html = if let Some(ref thumb_rel) = entry.thumb_rel {
             format!(
                 r#"<div class="thumb-wrap"><img src="{}" alt="{}" loading="lazy"></div>"#,
@@ -3841,6 +4294,8 @@ fn render_export_portal_html(
         ));
     }
 
+    let ogp_tags = render_ogp_head_tags(ogp);
+
     let mut extra_css = String::new();
     for css_file in portal_css {
         extra_css.push_str(&format!(
@@ -3857,13 +4312,15 @@ fn render_export_portal_html(
     }
 
     format!(
-        r#"<!DOCTYPE html>
+        r##"<!DOCTYPE html>
 <html lang="ja">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#0d1117">
+    {favicon}
     <title>{title}</title>
-    <style>
+{ogp_tags}    <style>
         * {{ box-sizing: border-box; }}
         body {{
             margin: 0;
@@ -3964,6 +4421,31 @@ fn render_export_portal_html(
             padding: 2px 6px;
             font-weight: bold;
         }}
+        @media (max-width: 520px) {{
+            body {{
+                padding: 14px 10px 28px;
+            }}
+            header {{
+                margin-bottom: 14px;
+            }}
+            h1 {{
+                font-size: 17px;
+            }}
+            .grid {{
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+                gap: 10px;
+            }}
+            .card-body {{
+                padding: 8px;
+                gap: 6px;
+            }}
+            .card-title {{
+                font-size: 13px;
+            }}
+            .card-meta {{
+                font-size: 10px;
+            }}
+        }}
     </style>
 {extra_css}</head>
 <body>
@@ -3976,8 +4458,10 @@ fn render_export_portal_html(
     </main>
 {extra_scripts}</body>
 </html>
-"#,
+"##,
+        favicon = INLINE_FAVICON_TAG,
         title = esc_portal,
+        ogp_tags = ogp_tags,
         count = entries.len(),
         cards = cards,
         extra_css = extra_css,

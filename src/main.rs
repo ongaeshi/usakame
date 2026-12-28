@@ -9809,6 +9809,13 @@ fn register_engine_api(
                                 };
                                 cfg.save_salt = s_opt.filter(|s| !s.trim().is_empty());
                             }
+                            "pad" => {
+                                if matches!(v.value, RValue::Nil) {
+                                    cfg.pad = None;
+                                } else if let Some(b) = robject_to_bool(v) {
+                                    cfg.pad = Some(b);
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -16952,6 +16959,8 @@ fn main() {
             thumb_mode,
             thumb_frame,
             title,
+            base_url,
+            description,
             pad,
             release_wasm,
             portal_scripts,
@@ -16963,6 +16972,8 @@ fn main() {
                 thumb_mode,
                 thumb_frame,
                 title.as_deref(),
+                base_url.as_deref(),
+                description.as_deref(),
                 pad,
                 release_wasm,
                 &portal_scripts,

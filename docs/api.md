@@ -243,6 +243,7 @@ end
 | **`palette`** / **`pal`** | `Integer` | `0` | 起動時に適用するカラーパレットバンク番号（`@PALETTE <id>` を適用、`0` は標準 PICO-8 16色）。 |
 | **`save_id`** | `String` / `Symbol` / `nil` | `nil` | 永続セーブデータ（`save_set` / `save_get`）用のゲーム識別子。`save_salt` とセットで指定します。 |
 | **`save_salt`** | `String` / `Symbol` / `nil` | `nil` | 永続セーブデータ用の衝突防止・互換バージョン管理ソルト文字列。`save_id` とセットで指定します。 |
+| **`pad`** | `Boolean` / `nil` | `nil` | Web 実行時（`uk browser` / `uk export web`）の仮想ゲームパッド初期表示ヒント。`false` でタッチ端末でも初期非表示（タップ／マウス専用ゲーム向け、`[PAD]` ボタンでいつでも表示可能）、`true` で常に初期表示、`nil`（省略時）でタッチ端末のみ自動表示します（CLI `--pad` や URL クエリ `?pad=1` / `?pad=0` が優先されます）。 |
 
 ```ruby
 config(
@@ -720,25 +721,28 @@ WWWWWW
 
 ## 5. Web エクスポート CLI（`uk export web`）
 
-1 本または複数本のゲームスクリプトを、GitHub Pages 等へそのまま配置できる静的 HTML / WASM サイトとして書き出します。複数スクリプト（またはディレクトリ／ワイルドカード）を指定すると、共有 `uk.wasm` を用いたマルチゲームポータル（`index.html` + `play.html` + `games.json`）が自動生成されます。
+1 本または複数本のゲームスクリプトを、GitHub Pages 等へそのまま配置できる静的 HTML / WASM サイトとして書き出します。複数スクリプト（またはディレクトリ／ワイルドカード）を指定すると、共有 `uk.wasm` を用いたマルチゲームポータル（`index.html` + 個別ゲーム OGP ページ `play/<slug>.html` + 後方互換 `play.html` + `games.json`）が自動生成されます。
 
 ### 5.1 基本コマンドとオプション
 
 ```sh
-# 単一ゲームを静的サイトとして出力
-uk export web dist/ game.rb --release
+# 単一ゲームを静的サイトとして出力（OGP 絶対 URL 付き）
+uk export web dist/ game.rb --base-url https://example.com/mygame --release
 
-# 複数ゲームをポータル付き静的サイトとして出力（カスタム JS/CSS 注入付き）
-uk export web dist/ games/ --title "My Arcade" --thumb auto --release \
+# 複数ゲームをポータル付き静的サイトとして出力（OGP・カスタム JS/CSS 注入付き）
+uk export web dist/ games/ --title "My Arcade" --base-url https://example.com/arcade \
+  --description "Retro mini-games built with Usakame" --thumb auto --release \
   --portal-css portal/style.css --portal-script portal/badges.js
 ```
 
 | オプション | 説明 |
 | :--- | :--- |
-| `--thumb <auto\|manual\|none>` | ポータル用サムネイルの生成モード（既定: `auto`。<br>`auto`: 同名画像があれば採用し、無ければ自動撮影 / `manual`: 同名画像または `thumbs/<stem>.*` のみ使用 / `none`: テキストカード表示）。 |
+| `--thumb <auto\|manual\|none>` | サムネイルおよび OGP 画像の生成モード（単一・複数出力共通、既定: `auto`。<br>`auto`: 同名画像があれば採用し、無ければ自動撮影 / `manual`: 同名画像または `thumbs/<stem>.*` のみ使用 / `none`: サムネイル無し）。幅・高さともに `512px` 未満の PNG は SNS カードでのボケ防止のため長辺 `512px` 以上へ整数倍ニアレストネイバー拡大して保存されます。 |
 | `--thumb-frame <N>` | `--thumb auto` 時に撮影するフレーム番号（既定: `60`）。 |
 | `--title <text>` | マルチゲームポータルのページタイトル（既定: `Usakame Games`）。 |
-| `--pad` | 画面上の仮想ゲームパッドを既定で有効化します。 |
+| `--base-url <url>` | 公開サイトのベース URL（末尾 `/` は自動正規化、未指定時は環境変数 `UK_EXPORT_BASE_URL` にフォールバック）。指定時は `og:image`, `twitter:image`, `og:url`, `<link rel="canonical">` を完全な絶対 URL で出力します。未指定時は `og:url` / `canonical` を省略し、`og:image` は相対パスで出力します。 |
+| `--description <text>` | サイト／ゲームの説明文（`description` / `og:description` / `twitter:description`）。未指定時はタイトルまたはゲーム数に応じたデフォルト説明文を自動生成します。 |
+| `--pad` | 画面上の仮想ゲームパッドを既定で有効化します（ゲーム側 `config(pad: false)` より優先）。 |
 | `--release` | ダウンロードサイズ削減のため release ビルドの `uk.wasm` を優先使用／ビルドします（公式リリースバイナリには release 版 `uk.wasm` が同梱されているため、Rust 環境なしでも `--release` の有無にかかわらずそのまま動作します）。 |
 | `--portal-script <path>` | 指定した JS ファイルを `output_dir/` へコピーし、マルチゲームポータル `index.html` の `</body>` 直前に `<script src="..."></script>` を挿入します（複数指定可）。同名ファイルが衝突した場合は `name_2.js` のように安全なユニーク名で出力されます。 |
 | `--portal-css <path>` | 指定した CSS ファイルを `output_dir/` へコピーし、マルチゲームポータル `index.html` の `</head>` 直前に `<link rel="stylesheet" href="...">` を挿入します（複数指定可）。同名ファイルが衝突した場合は安全なユニーク名で出力されます。 |
@@ -759,6 +763,8 @@ uk export web dist/ games/ --title "My Arcade" --thumb auto --release \
 * **各ゲームカード（`<a class="card">`）の `data-*` 属性**:
   * `data-slug="<slug>"`: 各ゲームの一意なスラッグ（常に付与）。
   * `data-save-key="usakame_save:<save_id>:<save_salt>"`: スクリプトの `config(...)` に `save_id` と `save_salt` が両方設定されている場合のみ付与されます。キー文字列は WASM ランタイム（`localStorage`）と同一のサニタイズ規則で生成されるため、`localStorage.getItem(card.dataset.saveKey)` でそのままセーブ JSON を参照できます（未設定ゲームでは属性自体が省略されます）。
+* **`output_dir/play/<slug>.html`**:
+  マルチゲーム出力時には、各ゲーム固有の OGP / Twitter Card メタタグ（タイトル・説明・サムネイル画像）を埋め込んだ静的ページ `play/<slug>.html` が生成され、ルートの共有 `../uk.wasm` と `../mq_js_bundle.js` を参照して動作します（ポータル `index.html` のカードリンク先も `play/<slug>.html` になります）。既存リンク互換のためルートの `play.html`（`?game=games/<slug>.bin...` 形式）も引き続き出力されます。
 * **`output_dir/games.json`**:
   各ゲームのメタデータをまとめた JSON 配列が出力されます。
 
@@ -768,6 +774,7 @@ uk export web dist/ games/ --title "My Arcade" --thumb auto --release \
     "slug": "alpha",
     "title": "Alpha Quest",
     "filename": "alpha.rb",
+    "url": "play/alpha.html",
     "thumb": "thumbs/alpha.png",
     "width": 480,
     "height": 270,

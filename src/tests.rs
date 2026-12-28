@@ -775,6 +775,8 @@ fn test_cli_arg_parsing() {
             thumb_mode: cli::ThumbMode::Auto,
             thumb_frame: 60,
             title: None,
+            base_url: None,
+            description: None,
             pad: false,
             release_wasm: false,
             portal_scripts: vec![],
@@ -795,6 +797,10 @@ fn test_cli_arg_parsing() {
             "120",
             "--title",
             "My Arcade",
+            "--base-url",
+            "https://example.com/arcade/",
+            "--description",
+            "Retro games collection",
             "--pad",
             "--release",
             "--portal-script",
@@ -817,6 +823,8 @@ fn test_cli_arg_parsing() {
             thumb_mode: cli::ThumbMode::Manual,
             thumb_frame: 120,
             title: Some("My Arcade".to_string()),
+            base_url: Some("https://example.com/arcade/".to_string()),
+            description: Some("Retro games collection".to_string()),
             pad: true,
             release_wasm: true,
             portal_scripts: vec![
@@ -831,6 +839,14 @@ fn test_cli_arg_parsing() {
     );
     assert!(
         cli::parse_cli_args(["uk", "export", "web", "out", "--portal-script"].map(String::from))
+            .is_err()
+    );
+    assert!(
+        cli::parse_cli_args(["uk", "export", "web", "out", "--base-url"].map(String::from))
+            .is_err()
+    );
+    assert!(
+        cli::parse_cli_args(["uk", "export", "web", "out", "--description"].map(String::from))
             .is_err()
     );
     assert!(
@@ -9865,6 +9881,8 @@ fn test_export_web_single_and_multi_portal() {
         cli::ThumbMode::None,
         60,
         None,
+        None,
+        None,
         true,
         &[],
         &[],
@@ -9895,6 +9913,8 @@ fn test_export_web_single_and_multi_portal() {
         cli::ThumbMode::Manual,
         60,
         Some("Usakame Arcade"),
+        None,
+        None,
         false,
         &[js_a.clone(), js_b.clone()],
         &[css_a.clone(), css_b.clone()],
@@ -9907,6 +9927,9 @@ fn test_export_web_single_and_multi_portal() {
     assert_eq!(expanded, vec![game_a.clone(), game_b.clone(), game_c.clone()]);
     assert!(multi_out.join("index.html").is_file());
     assert!(multi_out.join("play.html").is_file());
+    assert!(multi_out.join("play").join("alpha.html").is_file());
+    assert!(multi_out.join("play").join("beta.html").is_file());
+    assert!(multi_out.join("play").join("gamma.html").is_file());
     assert!(multi_out.join("games.json").is_file());
     assert!(multi_out.join("mq_js_bundle.js").is_file());
     assert!(multi_out.join("uk.wasm").is_file());
@@ -9949,8 +9972,9 @@ fn test_export_web_single_and_multi_portal() {
     let portal_html = std::fs::read_to_string(multi_out.join("index.html")).unwrap();
     assert!(portal_html.contains("<title>Usakame Arcade</title>"));
     assert!(portal_html.contains("3 games"));
-    assert!(portal_html.contains("play.html?game=games/alpha.bin&title=Alpha%20Quest&w=480&h=270"));
-    assert!(portal_html.contains("play.html?game=games/beta.bin&title=Beta%20Blaster&w=640&h=480"));
+    assert!(portal_html.contains("href=\"play/alpha.html\""));
+    assert!(portal_html.contains("href=\"play/beta.html\""));
+    assert!(portal_html.contains("href=\"play/gamma.html\""));
     assert!(portal_html.contains("thumbs/alpha.png"));
     assert!(portal_html.contains("card card-text"));
     // data-slug & data-save-key attributes on cards
@@ -9989,6 +10013,7 @@ fn test_export_web_single_and_multi_portal() {
     assert_eq!(obj0.get("slug"), Some(&crate::save::SaveValue::String("alpha".to_string())));
     assert_eq!(obj0.get("title"), Some(&crate::save::SaveValue::String("Alpha Quest".to_string())));
     assert_eq!(obj0.get("filename"), Some(&crate::save::SaveValue::String("alpha.rb".to_string())));
+    assert_eq!(obj0.get("url"), Some(&crate::save::SaveValue::String("play/alpha.html".to_string())));
     assert_eq!(obj0.get("thumb"), Some(&crate::save::SaveValue::String("thumbs/alpha.png".to_string())));
     assert_eq!(obj0.get("width"), Some(&crate::save::SaveValue::Int(480)));
     assert_eq!(obj0.get("height"), Some(&crate::save::SaveValue::Int(270)));
@@ -9996,12 +10021,14 @@ fn test_export_web_single_and_multi_portal() {
 
     let obj1 = get_obj(&items[1]);
     assert_eq!(obj1.get("slug"), Some(&crate::save::SaveValue::String("beta".to_string())));
+    assert_eq!(obj1.get("url"), Some(&crate::save::SaveValue::String("play/beta.html".to_string())));
     assert_eq!(obj1.get("thumb"), Some(&crate::save::SaveValue::Null));
     assert_eq!(obj1.get("save_key"), Some(&crate::save::SaveValue::Null));
 
     let obj2 = get_obj(&items[2]);
     assert_eq!(obj2.get("slug"), Some(&crate::save::SaveValue::String("gamma".to_string())));
     assert_eq!(obj2.get("title"), Some(&crate::save::SaveValue::String("Gamma Drift".to_string())));
+    assert_eq!(obj2.get("url"), Some(&crate::save::SaveValue::String("play/gamma.html".to_string())));
     assert_eq!(obj2.get("width"), Some(&crate::save::SaveValue::Int(256)));
     assert_eq!(obj2.get("height"), Some(&crate::save::SaveValue::Int(256)));
     assert_eq!(obj2.get("save_key"), Some(&crate::save::SaveValue::Null));
@@ -10013,6 +10040,8 @@ fn test_export_web_single_and_multi_portal() {
         &[games_dir.clone()],
         cli::ThumbMode::None,
         60,
+        None,
+        None,
         None,
         false,
         &[missing_js],
@@ -10028,6 +10057,8 @@ fn test_export_web_single_and_multi_portal() {
         &[games_dir.clone()],
         cli::ThumbMode::None,
         60,
+        None,
+        None,
         None,
         false,
         &[],
@@ -12551,6 +12582,8 @@ fn test_export_web_and_build_generate_third_party_notices() {
         cli::ThumbMode::None,
         60,
         None,
+        None,
+        None,
         false,
         &[],
         &[],
@@ -12584,6 +12617,8 @@ fn test_export_web_and_build_generate_third_party_notices() {
         cli::ThumbMode::None,
         60,
         Some("Test Portal"),
+        None,
+        None,
         false,
         &[],
         &[],
@@ -12969,4 +13004,426 @@ ch0 wave=square vol=4 T140 L8 O4 c e g > c < g e c e
         rt.call_draw_result()
             .expect("draw should succeed without error");
     }
+}
+
+fn write_test_rgba_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(rgba).unwrap();
+    }
+    std::fs::write(path, &out).unwrap();
+}
+
+#[test]
+fn test_export_web_single_ogp_and_nearest_upscale() {
+    let temp_dir = std::env::temp_dir().join("uk_test_export_web_single_ogp");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let script_path = temp_dir.join("solo.rb");
+    std::fs::write(
+        &script_path,
+        "config(title: \"Solo Star\", width: 256, height: 192)\ndef update; end\ndef draw; cls(1); end\n",
+    )
+    .unwrap();
+
+    // 256x192 PNG: top-left pixel red, (1, 0) pixel blue, rest black
+    let mut pixels = vec![0u8; 256 * 192 * 4];
+    for px in pixels.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+    pixels[0..4].copy_from_slice(&[255, 0, 77, 255]);
+    pixels[4..8].copy_from_slice(&[41, 173, 255, 255]);
+    write_test_rgba_png(&temp_dir.join("solo.png"), 256, 192, &pixels);
+
+    let dummy_wasm = b"\0asm\x01\0\0\0";
+
+    // 1. With --base-url (trailing slash) & --description
+    let out_abs = temp_dir.join("dist_abs");
+    cli::cmd_export_web_with_wasm(
+        &out_abs,
+        &[script_path.clone()],
+        cli::ThumbMode::Manual,
+        60,
+        None,
+        Some("https://games.example.com/solo/"),
+        Some("Custom solo description"),
+        false,
+        &[],
+        &[],
+        dummy_wasm,
+    )
+    .expect("single export with base_url should succeed");
+
+    // Thumbnail must be nearest-neighbor upscaled 2x -> 512x384
+    let thumb_path = out_abs.join("thumbs").join("solo.png");
+    assert!(thumb_path.is_file());
+    let dec = png::Decoder::new(std::fs::File::open(&thumb_path).unwrap());
+    let mut reader = dec.read_info().unwrap();
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    assert_eq!((info.width, info.height), (512, 384));
+    let stride = 512 * 4;
+    // (0,0), (1,0), (0,1), (1,1) must all be exact red; (2,0) exact blue (no bilinear blending)
+    assert_eq!(&buf[0..4], &[255, 0, 77, 255]);
+    assert_eq!(&buf[4..8], &[255, 0, 77, 255]);
+    assert_eq!(&buf[stride..stride + 4], &[255, 0, 77, 255]);
+    assert_eq!(&buf[stride + 4..stride + 8], &[255, 0, 77, 255]);
+    assert_eq!(&buf[8..12], &[41, 173, 255, 255]);
+
+    let html_abs = std::fs::read_to_string(out_abs.join("index.html")).unwrap();
+    assert!(html_abs.contains("<meta property=\"og:type\" content=\"website\">"));
+    assert!(html_abs.contains("<meta property=\"og:title\" content=\"Solo Star\">"));
+    assert!(html_abs.contains("<meta property=\"og:description\" content=\"Custom solo description\">"));
+    assert!(html_abs.contains("<meta property=\"og:url\" content=\"https://games.example.com/solo/\">"));
+    assert!(html_abs.contains("<link rel=\"canonical\" href=\"https://games.example.com/solo/\">"));
+    assert!(html_abs.contains("<meta property=\"og:image\" content=\"https://games.example.com/solo/thumbs/solo.png\">"));
+    assert!(html_abs.contains("<meta property=\"og:image:width\" content=\"512\">"));
+    assert!(html_abs.contains("<meta property=\"og:image:height\" content=\"384\">"));
+    assert!(html_abs.contains("<meta name=\"twitter:card\" content=\"summary_large_image\">"));
+    assert!(html_abs.contains("<meta name=\"twitter:image\" content=\"https://games.example.com/solo/thumbs/solo.png\">"));
+    assert!(html_abs.contains("<meta name=\"theme-color\" content=\"#0d1117\">"));
+    assert!(html_abs.contains("rel=\"icon\" type=\"image/svg+xml\""));
+
+    // 2. Without --base-url and without --description (relative og:image, no og:url/canonical)
+    let out_rel = temp_dir.join("dist_rel");
+    cli::cmd_export_web_with_wasm(
+        &out_rel,
+        &[script_path.clone()],
+        cli::ThumbMode::Manual,
+        60,
+        None,
+        None,
+        None,
+        false,
+        &[],
+        &[],
+        dummy_wasm,
+    )
+    .expect("single export without base_url should succeed");
+    let html_rel = std::fs::read_to_string(out_rel.join("index.html")).unwrap();
+    assert!(html_rel.contains("Play Solo Star in your browser"));
+    assert!(html_rel.contains("<meta property=\"og:image\" content=\"thumbs/solo.png\">"));
+    assert!(!html_rel.contains("og:url"));
+    assert!(!html_rel.contains("rel=\"canonical\""));
+
+    // 3. Without thumbnail -> twitter:card="summary", no og:image
+    let out_no_thumb = temp_dir.join("dist_no_thumb");
+    cli::cmd_export_web_with_wasm(
+        &out_no_thumb,
+        &[script_path],
+        cli::ThumbMode::None,
+        60,
+        None,
+        None,
+        None,
+        false,
+        &[],
+        &[],
+        dummy_wasm,
+    )
+    .expect("single export without thumb should succeed");
+    let html_no_thumb = std::fs::read_to_string(out_no_thumb.join("index.html")).unwrap();
+    assert!(html_no_thumb.contains("<meta name=\"twitter:card\" content=\"summary\">"));
+    assert!(!html_no_thumb.contains("og:image"));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_export_web_multi_ogp_individual_play_pages_and_ogp_png() {
+    let temp_dir = std::env::temp_dir().join("uk_test_export_web_multi_ogp");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    let games_dir = temp_dir.join("games");
+    std::fs::create_dir_all(&games_dir).unwrap();
+
+    let game_a = games_dir.join("alpha.rb");
+    let game_b = games_dir.join("beta.rb");
+    std::fs::write(
+        &game_a,
+        "config(title: \"Alpha Quest\", width: 256, height: 256)\ndef update; end\ndef draw; cls(1); end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &game_b,
+        "config(title: \"Beta Puzzle\", width: 320, height: 240, pad: false)\ndef update; end\ndef draw; cls(2); end\n",
+    )
+    .unwrap();
+
+    // 128x128 PNG for alpha -> nearest-neighbor upscaled 4x to 512x512
+    let mut alpha_px = vec![0u8; 128 * 128 * 4];
+    for px in alpha_px.chunks_exact_mut(4) {
+        px.copy_from_slice(&[29, 43, 83, 255]);
+    }
+    write_test_rgba_png(&games_dir.join("alpha.png"), 128, 128, &alpha_px);
+
+    let dummy_wasm = b"\0asm\x01\0\0\0";
+    let out_dir = temp_dir.join("dist");
+    cli::cmd_export_web_with_wasm(
+        &out_dir,
+        &[games_dir.clone()],
+        cli::ThumbMode::Manual,
+        60,
+        Some("Usakame Arcade"),
+        Some("https://games.example.com/arcade/"),
+        None,
+        true,
+        &[],
+        &[],
+        dummy_wasm,
+    )
+    .expect("multi export with base_url should succeed");
+
+    // Shared runtime is NOT duplicated into play/
+    assert!(out_dir.join("uk.wasm").is_file());
+    assert!(!out_dir.join("play").join("uk.wasm").exists());
+
+    // play/alpha.html
+    let alpha_html = std::fs::read_to_string(out_dir.join("play").join("alpha.html")).unwrap();
+    assert!(alpha_html.contains("<title>Alpha Quest</title>"));
+    assert!(alpha_html.contains("data-uk-root=\"../\""));
+    assert!(alpha_html.contains("data-uk-bundle=\"../games/alpha.bin\""));
+    assert!(alpha_html.contains("data-uk-home=\"../index.html\""));
+    assert!(alpha_html.contains("data-uk-pad=\"1\""));
+    assert!(alpha_html.contains("<script src=\"../mq_js_bundle.js\"></script>"));
+    assert!(alpha_html.contains("<meta property=\"og:title\" content=\"Alpha Quest\">"));
+    assert!(alpha_html.contains("<meta property=\"og:url\" content=\"https://games.example.com/arcade/play/alpha.html\">"));
+    assert!(alpha_html.contains("<meta property=\"og:image\" content=\"https://games.example.com/arcade/thumbs/alpha.png\">"));
+    assert!(alpha_html.contains("<meta property=\"og:image:width\" content=\"512\">"));
+    assert!(alpha_html.contains("<meta property=\"og:image:height\" content=\"512\">"));
+    assert!(alpha_html.contains("<meta name=\"twitter:card\" content=\"summary_large_image\">"));
+
+    // play/beta.html (no thumbnail -> summary card; --pad overrides pad: false)
+    let beta_html = std::fs::read_to_string(out_dir.join("play").join("beta.html")).unwrap();
+    assert!(beta_html.contains("<title>Beta Puzzle</title>"));
+    assert!(beta_html.contains("data-uk-root=\"../\""));
+    assert!(beta_html.contains("data-uk-bundle=\"../games/beta.bin\""));
+    assert!(beta_html.contains("data-uk-pad=\"1\""));
+    assert!(beta_html.contains("<meta property=\"og:url\" content=\"https://games.example.com/arcade/play/beta.html\">"));
+    assert!(beta_html.contains("<meta name=\"twitter:card\" content=\"summary\">"));
+    assert!(!beta_html.contains("og:image"));
+
+    // Portal index.html links to play/<slug>.html?pad=1 and has portal OGP tags
+    let portal_html = std::fs::read_to_string(out_dir.join("index.html")).unwrap();
+    assert!(portal_html.contains("href=\"play/alpha.html?pad=1\""));
+    assert!(portal_html.contains("href=\"play/beta.html?pad=1\""));
+    assert!(portal_html.contains("<meta property=\"og:title\" content=\"Usakame Arcade\">"));
+    assert!(portal_html.contains("Play 2 retro games in your browser"));
+    assert!(portal_html.contains("<meta property=\"og:url\" content=\"https://games.example.com/arcade/\">"));
+    assert!(portal_html.contains("<meta property=\"og:image\" content=\"https://games.example.com/arcade/thumbs/alpha.png\">"));
+    assert!(portal_html.contains("@media (max-width: 520px)"));
+
+    // games.json includes url field
+    let games_json = std::fs::read_to_string(out_dir.join("games.json")).unwrap();
+    assert!(games_json.contains("\"url\": \"play/alpha.html\""));
+    assert!(games_json.contains("\"url\": \"play/beta.html\""));
+
+    // Backward-compatible root play.html
+    assert!(out_dir.join("play.html").is_file());
+
+    // If output_dir/ogp.png exists, portal index.html prefers ogp.png
+    let ogp_px = vec![255u8; 600 * 315 * 4];
+    write_test_rgba_png(&out_dir.join("ogp.png"), 600, 315, &ogp_px);
+    cli::cmd_export_web_with_wasm(
+        &out_dir,
+        &[games_dir],
+        cli::ThumbMode::Manual,
+        60,
+        Some("Usakame Arcade"),
+        Some("https://games.example.com/arcade"),
+        None,
+        false,
+        &[],
+        &[],
+        dummy_wasm,
+    )
+    .expect("re-export with ogp.png should succeed");
+    let portal_with_ogp = std::fs::read_to_string(out_dir.join("index.html")).unwrap();
+    assert!(portal_with_ogp.contains("<meta property=\"og:image\" content=\"https://games.example.com/arcade/ogp.png\">"));
+    assert!(portal_with_ogp.contains("<meta property=\"og:image:width\" content=\"600\">"));
+    assert!(portal_with_ogp.contains("<meta property=\"og:image:height\" content=\"315\">"));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_config_pad_hint_parsing_and_html_output() {
+    // 1. Static source parsing
+    let cfg_false = config::parse_config_from_source("config(title: \"Tap\", pad: false)\n");
+    assert_eq!(cfg_false.pad, Some(false));
+    let cfg_true = config::parse_config_from_source("config(title: \"Act\", pad: true)\n");
+    assert_eq!(cfg_true.pad, Some(true));
+    let cfg_nil = config::parse_config_from_source("config(title: \"Auto\", pad: nil)\n");
+    assert_eq!(cfg_nil.pad, None);
+    let cfg_default = config::parse_config_from_source("config(title: \"Default\")\n");
+    assert_eq!(cfg_default.pad, None);
+
+    // 2. VM runtime config(pad: false) & config(pad: true)
+    let src_false = "config(title: \"Tap\", pad: false)\ndef update; end\ndef draw; cls(0); end\n";
+    let (tail, mrb) = cli::compile_ruby_script_str_with_filename(src_false, Some("pad_false.rb")).unwrap();
+    let rt = GameRuntime::new(&tail, &mrb, true).unwrap();
+    assert_eq!(rt.config.borrow().pad, Some(false));
+
+    let src_true = "config(title: \"Act\", pad: true)\ndef update; end\ndef draw; cls(0); end\n";
+    let (tail2, mrb2) = cli::compile_ruby_script_str_with_filename(src_true, Some("pad_true.rb")).unwrap();
+    let rt2 = GameRuntime::new(&tail2, &mrb2, true).unwrap();
+    assert_eq!(rt2.config.borrow().pad, Some(true));
+
+    // 3. Exported HTML reflects data-uk-pad="0" / "1" / omitted
+    let temp_dir = std::env::temp_dir().join("uk_test_config_pad_html");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let p_false = temp_dir.join("tap.rb");
+    let p_true = temp_dir.join("act.rb");
+    let p_auto = temp_dir.join("auto.rb");
+    std::fs::write(&p_false, src_false).unwrap();
+    std::fs::write(&p_true, src_true).unwrap();
+    std::fs::write(&p_auto, "config(title: \"Auto\")\ndef update; end\ndef draw; cls(0); end\n").unwrap();
+
+    let dummy_wasm = b"\0asm\x01\0\0\0";
+    let out_multi = temp_dir.join("dist");
+    cli::cmd_export_web_with_wasm(
+        &out_multi,
+        &[p_false.clone(), p_true, p_auto],
+        cli::ThumbMode::None,
+        60,
+        None,
+        None,
+        None,
+        false,
+        &[],
+        &[],
+        dummy_wasm,
+    )
+    .unwrap();
+    let html_false = std::fs::read_to_string(out_multi.join("play").join("tap.html")).unwrap();
+    let html_true = std::fs::read_to_string(out_multi.join("play").join("act.html")).unwrap();
+    let html_auto = std::fs::read_to_string(out_multi.join("play").join("auto.html")).unwrap();
+    assert!(html_false.contains("data-uk-pad=\"0\""));
+    assert!(html_true.contains("data-uk-pad=\"1\""));
+    assert!(!html_auto.contains("data-uk-pad="));
+
+    // CLI --pad overrides config(pad: false)
+    let out_override = temp_dir.join("dist_override");
+    cli::cmd_export_web_with_wasm(
+        &out_override,
+        &[p_false],
+        cli::ThumbMode::None,
+        60,
+        None,
+        None,
+        None,
+        true,
+        &[],
+        &[],
+        dummy_wasm,
+    )
+    .unwrap();
+    let html_override = std::fs::read_to_string(out_override.join("index.html")).unwrap();
+    assert!(html_override.contains("data-uk-pad=\"1\""));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_static_http_server_serves_play_subpath_and_parent_assets() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    let temp_dir = std::env::temp_dir().join("uk_test_static_http_play_subpath");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    let games_dir = temp_dir.join("games_src");
+    std::fs::create_dir_all(&games_dir).unwrap();
+    std::fs::write(
+        games_dir.join("alpha.rb"),
+        "config(title: \"Alpha\")\ndef update; end\ndef draw; cls(1); end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        games_dir.join("beta.rb"),
+        "config(title: \"Beta\")\ndef update; end\ndef draw; cls(2); end\n",
+    )
+    .unwrap();
+
+    let exported = temp_dir.join("dist");
+    let dummy_wasm = b"\0asm\x01\0\0\0WASM_OK";
+    cli::cmd_export_web_with_wasm(
+        &exported,
+        &[games_dir],
+        cli::ThumbMode::None,
+        60,
+        None,
+        None,
+        None,
+        false,
+        &[],
+        &[],
+        dummy_wasm,
+    )
+    .unwrap();
+
+    // Path resolution checks
+    assert_eq!(
+        cli::resolve_static_request_path(&exported, "/play/alpha.html"),
+        Some(exported.join("play").join("alpha.html"))
+    );
+    assert_eq!(
+        cli::resolve_static_request_path(&exported, "/play/../uk.wasm"),
+        Some(exported.join("uk.wasm"))
+    );
+    assert_eq!(
+        cli::resolve_static_request_path(&exported, "/play/../games/alpha.bin"),
+        Some(exported.join("games").join("alpha.bin"))
+    );
+    assert_eq!(
+        cli::resolve_static_request_path(&exported, "/../secret.txt"),
+        None
+    );
+    assert_eq!(
+        cli::resolve_static_request_path(&exported, "/play/../../secret.txt"),
+        None
+    );
+
+    // Actual HTTP request/response checks through handle_static_http_client
+    let send_get = |req_path: &str| -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let root = exported.clone();
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            cli::handle_static_http_client(stream, &root);
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        write!(
+            client,
+            "GET {} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            req_path
+        )
+        .unwrap();
+        let mut resp = Vec::new();
+        client.read_to_end(&mut resp).unwrap();
+        handle.join().unwrap();
+        String::from_utf8_lossy(&resp).to_string()
+    };
+
+    let resp_play = send_get("/play/alpha.html");
+    assert!(resp_play.starts_with("HTTP/1.1 200 OK"));
+    assert!(resp_play.contains("data-uk-bundle=\"../games/alpha.bin\""));
+
+    let resp_wasm = send_get("/play/../uk.wasm");
+    assert!(resp_wasm.starts_with("HTTP/1.1 200 OK"));
+    assert!(resp_wasm.contains("application/wasm"));
+    assert!(resp_wasm.contains("WASM_OK"));
+
+    let resp_bin = send_get("/play/../games/alpha.bin");
+    assert!(resp_bin.starts_with("HTTP/1.1 200 OK"));
+
+    let resp_traversal = send_get("/play/../../secret.txt");
+    assert!(resp_traversal.starts_with("HTTP/1.1 404 Not Found"));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }

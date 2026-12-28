@@ -22,6 +22,7 @@ pub struct AppConfig {
     pub default_palette: i32,
     pub save_id: Option<String>,
     pub save_salt: Option<String>,
+    pub pad: Option<bool>,
 }
 
 impl Default for AppConfig {
@@ -37,6 +38,7 @@ impl Default for AppConfig {
             default_palette: 0,
             save_id: None,
             save_salt: None,
+            pad: None,
         }
     }
 }
@@ -93,6 +95,12 @@ pub fn parse_config_from_source(source: &str) -> AppConfig {
                     "palette" | "pal" => if let Ok(n) = v.parse::<i32>() { config.default_palette = n; },
                     "save_id" => if !v.is_empty() { config.save_id = Some(v.to_string()); },
                     "save_salt" => if !v.is_empty() { config.save_salt = Some(v.to_string()); },
+                    "pad" => match v {
+                        "true" | "1" => config.pad = Some(true),
+                        "false" | "0" => config.pad = Some(false),
+                        "nil" => config.pad = None,
+                        _ => {}
+                    },
                     _ => {}
                 }
             }
