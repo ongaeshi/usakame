@@ -6823,7 +6823,7 @@ fn convert_arg_value_for_default(raw_val: &str, default_obj: &Rc<RObject>) -> Rc
     }
 }
 
-fn register_args_and_env_api(
+fn register_args_api(
     vm: &mut VM,
     script_args: &[String],
     named_args: &std::collections::BTreeMap<String, String>,
@@ -6850,23 +6850,6 @@ fn register_args_and_env_api(
     }
     vm.consts
         .insert("ARGS".to_string(), Rc::new(RObject::hash(args_hash)));
-
-    // ENV 定数の登録（キー・値ともに String。wasm32 では空 Hash {}）
-    let mut env_hash = mrubyedge::yamrb::value::RHash::default();
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        for (k_os, v_os) in std::env::vars_os() {
-            let k = k_os.to_string_lossy().into_owned();
-            let v = v_os.to_string_lossy().into_owned();
-            let key_obj = Rc::new(RObject::string(k));
-            let val_obj = Rc::new(RObject::string(v));
-            if let Ok(hkey) = key_obj.as_hash_key() {
-                env_hash.insert(hkey, (key_obj, val_obj));
-            }
-        }
-    }
-    vm.consts
-        .insert("ENV".to_string(), Rc::new(RObject::hash(env_hash)));
 
     // arg(key, default = nil) の登録
     let named_rc = Rc::new(named_args.clone());
@@ -9521,6 +9504,7 @@ fn register_engine_api(
     trace_state: Rc<RefCell<TraceState>>,
     stats_collector: Rc<RefCell<StatsCollector>>,
     headless: bool,
+    internal_editor_mode: bool,
 ) {
     register_numeric_extensions(vm);
     register_array_extensions(vm);
@@ -10272,627 +10256,6 @@ fn register_engine_api(
         }),
     );
 
-    // read_file(path): 指定パスのテキストを読み込み、文字列またはnilを返す
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "read_file",
-        Box::new(|_vm, args| {
-            let path = args
-                .first()
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            if path.is_empty() {
-                return Ok(Rc::new(RObject::nil()));
-            }
-            match std::fs::read_to_string(&path) {
-                Ok(text) => Ok(Rc::new(RObject::string(text))),
-                Err(_) => Ok(Rc::new(RObject::nil())),
-            }
-        }),
-    );
-
-    // save_file(path, content): 指定パスにテキストを書き込む
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "save_file",
-        Box::new(|_vm, args| {
-            let path = args
-                .first()
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            let content = args
-                .get(1)
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            if path.is_empty() {
-                return Ok(Rc::new(RObject::boolean(false)));
-            }
-            match std::fs::write(&path, content) {
-                Ok(()) => Ok(Rc::new(RObject::boolean(true))),
-                Err(e) => {
-                    eprintln!("[save_file] Error writing `{}`: {}", path, e);
-                    Ok(Rc::new(RObject::boolean(false)))
-                }
-            }
-        }),
-    );
-
-    // is_resource_read_only(path) / resource_read_only?(path): リソースが外部PNG直接参照で読み込み専用かどうか判定
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "is_resource_read_only",
-        Box::new(|_vm, args| {
-            let path = args
-                .first()
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            Ok(Rc::new(RObject::boolean(check_resource_read_only(&path))))
-        }),
-    );
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "resource_read_only?",
-        Box::new(|_vm, args| {
-            let path = args
-                .first()
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            Ok(Rc::new(RObject::boolean(check_resource_read_only(&path))))
-        }),
-    );
-
-    // load_resource_sprites(path, num_slots = 16): 指定スクリプトまたは外部リソースファイルから
-    // スプライト（16x16）を読み込み、スロットごとのドット配列 (256要素 or nil) の配列を返す。
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "load_resource_sprites",
-        Box::new(|_vm, args| {
-            let path_str = args
-                .first()
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            let num_slots = arg_i32(args, 1, 16).max(1) as usize;
-
-            if path_str.is_empty() {
-                return Ok(Rc::new(RObject::array(vec![Rc::new(RObject::nil()); num_slots])));
-            }
-
-            let p = std::path::Path::new(&path_str);
-            let tail = if p.extension().and_then(|s| s.to_str()) == Some("rb") {
-                compile_tail_from_rb_file(p)
-            } else if p.is_file() {
-                std::fs::read_to_string(p).unwrap_or_default()
-            } else {
-                String::new()
-            };
-
-            let (sprites, banks, _, _) = parse_tail_resources_full(&tail, p.parent());
-            let bank0_opt = banks.get(&0);
-            let mut slot_list = Vec::with_capacity(num_slots);
-
-            for sid in 0..num_slots {
-                if let Some(sp) = sprites.get(&(sid as i32)) {
-                    let mut pixels = Vec::with_capacity(256);
-                    let w = sp.width.min(16) as usize;
-                    let h = sp.height.min(16) as usize;
-                    for y in 0..16 {
-                        for x in 0..16 {
-                            if x < w && y < h {
-                                let off = (y * sp.width as usize + x) * 4;
-                                if off + 4 <= sp.rgba.len() {
-                                    let r = sp.rgba[off];
-                                    let g = sp.rgba[off + 1];
-                                    let b = sp.rgba[off + 2];
-                                    let a = sp.rgba[off + 3];
-                                    if a == 0 {
-                                        pixels.push(Rc::new(RObject::nil()));
-                                    } else {
-                                        let c = nearest_palette_index(r, g, b) as i64;
-                                        pixels.push(Rc::new(RObject::integer(c)));
-                                    }
-                                } else {
-                                    pixels.push(Rc::new(RObject::nil()));
-                                }
-                            } else {
-                                pixels.push(Rc::new(RObject::nil()));
-                            }
-                        }
-                    }
-                    slot_list.push(Rc::new(RObject::array(pixels)));
-                } else if let Some(bank) = bank0_opt {
-                    let mut pixels = Vec::with_capacity(256);
-                    let slot_x = (sid % 16) * 16;
-                    let slot_y = (sid / 16) * 16;
-                    let mut has_pixel = false;
-                    for y in 0..16 {
-                        for x in 0..16 {
-                            let off = ((slot_y + y) * BANK_WIDTH + slot_x + x) * 4;
-                            if off + 4 <= bank.rgba.len() {
-                                let a = bank.rgba[off + 3];
-                                if a == 0 {
-                                    pixels.push(Rc::new(RObject::nil()));
-                                } else {
-                                    has_pixel = true;
-                                    let c = nearest_palette_index(bank.rgba[off], bank.rgba[off + 1], bank.rgba[off + 2]) as i64;
-                                    pixels.push(Rc::new(RObject::integer(c)));
-                                }
-                            } else {
-                                pixels.push(Rc::new(RObject::nil()));
-                            }
-                        }
-                    }
-                    if has_pixel || sid == 0 {
-                        slot_list.push(Rc::new(RObject::array(pixels)));
-                    } else {
-                        slot_list.push(Rc::new(RObject::nil()));
-                    }
-                } else {
-                    slot_list.push(Rc::new(RObject::nil()));
-                }
-            }
-
-            Ok(Rc::new(RObject::array(slot_list)))
-        }),
-    );
-
-    // load_resource_bank(path, bank_id = 0): バンク（256x256）全体のドット配列 (65536要素) を返す
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "load_resource_bank",
-        Box::new(|_vm, args| {
-            let path_str = args
-                .first()
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            let bank_id = arg_i32(args, 1, 0);
-
-            let p = std::path::Path::new(&path_str);
-            let base_dir = p.parent();
-
-            if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("png")) == Some(true)
-                && p.is_file()
-            {
-                if let Ok(bank) = BankData::from_file_or_base64(bank_id, &path_str, None) {
-                    let mut pixels = Vec::with_capacity(BANK_PIXELS);
-                    for px in bank.rgba.chunks_exact(4) {
-                        if px[3] == 0 {
-                            pixels.push(Rc::new(RObject::nil()));
-                        } else {
-                            let c = nearest_palette_index(px[0], px[1], px[2]) as i64;
-                            pixels.push(Rc::new(RObject::integer(c)));
-                        }
-                    }
-                    return Ok(Rc::new(RObject::array(pixels)));
-                }
-            }
-
-            let tail = if p.extension().and_then(|s| s.to_str()) == Some("rb") {
-                compile_tail_from_rb_file(p)
-            } else if p.is_file() {
-                std::fs::read_to_string(p).unwrap_or_default()
-            } else {
-                String::new()
-            };
-
-            let (sprites, banks, _, _) = parse_tail_resources_full(&tail, base_dir);
-            let has_bank_directive = tail.lines().any(|l| {
-                let t = l.trim();
-                t.starts_with("@BANK")
-                    || t.starts_with("@SHEET")
-                    || t.starts_with("@SPRITE")
-                    || t.starts_with("@PNG")
-                    || t.starts_with("@B64")
-            });
-            if (!has_bank_directive && sprites.is_empty()) || !banks.contains_key(&bank_id) {
-                return Ok(Rc::new(RObject::nil()));
-            }
-            if let Some(bank) = banks.get(&bank_id) {
-                let mut pixels = Vec::with_capacity(BANK_PIXELS);
-                for px in bank.rgba.chunks_exact(4) {
-                    if px[3] == 0 {
-                        pixels.push(Rc::new(RObject::nil()));
-                    } else {
-                        let c = nearest_palette_index(px[0], px[1], px[2]) as i64;
-                        pixels.push(Rc::new(RObject::integer(c)));
-                    }
-                }
-                Ok(Rc::new(RObject::array(pixels)))
-            } else {
-                Ok(Rc::new(RObject::nil()))
-            }
-        }),
-    );
-
-    // load_resource_palettes(path): ターゲットファイル内の全パレットをランタイムに登録し、有効なパレットID配列を返す
-    let palettes_for_load_palettes = palettes.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "load_resource_palettes",
-        Box::new(move |_vm, args| {
-            let path_str = args
-                .first()
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            let p = std::path::Path::new(&path_str);
-            let tail = if p.extension().and_then(|s| s.to_str()) == Some("rb") {
-                compile_tail_from_rb_file(p)
-            } else if p.is_file() {
-                let content = std::fs::read_to_string(p).unwrap_or_default();
-                if p.extension().and_then(|s| s.to_str()) == Some("map") {
-                    let spr_path = p.with_extension("spr");
-                    if spr_path.is_file() {
-                        let spr_content = std::fs::read_to_string(&spr_path).unwrap_or_default();
-                        format!("{}\n{}", content, spr_content)
-                    } else {
-                        content
-                    }
-                } else {
-                    content
-                }
-            } else {
-                String::new()
-            };
-
-            let parsed_pals = parse_tail_palettes(&tail);
-            let mut pal_ids: Vec<i32> = Vec::new();
-            if !parsed_pals.is_empty() {
-                let mut pals_mut = palettes_for_load_palettes.borrow_mut();
-                for (id, pal) in parsed_pals {
-                    pals_mut.insert(id, pal);
-                    pal_ids.push(id);
-                }
-            }
-            if !pal_ids.contains(&0) {
-                pal_ids.push(0);
-            }
-            pal_ids.sort();
-            let ary: Vec<Rc<RObject>> = pal_ids
-                .into_iter()
-                .map(|id| Rc::new(RObject::integer(id as i64)))
-                .collect();
-            Ok(Rc::new(RObject::array(ary)))
-        }),
-    );
-
-    // load_resource_sprite_palettes(path): ターゲットファイル内の全スプライトのパレット割り当て { sprite_id => palette_id } を返す
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "load_resource_sprite_palettes",
-        Box::new(move |_vm, args| {
-            let path_str = args
-                .first()
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            let p = std::path::Path::new(&path_str);
-            let base_dir = p.parent();
-            let tail = if p.extension().and_then(|s| s.to_str()) == Some("rb") {
-                compile_tail_from_rb_file(p)
-            } else if p.is_file() {
-                let content = std::fs::read_to_string(p).unwrap_or_default();
-                if p.extension().and_then(|s| s.to_str()) == Some("map") {
-                    let spr_path = p.with_extension("spr");
-                    if spr_path.is_file() {
-                        let spr_content = std::fs::read_to_string(&spr_path).unwrap_or_default();
-                        format!("{}\n{}", content, spr_content)
-                    } else {
-                        content
-                    }
-                } else {
-                    content
-                }
-            } else {
-                String::new()
-            };
-
-            let (sprites, _, _, _) = parse_tail_resources_full(&tail, base_dir);
-            let mut hash = mrubyedge::yamrb::value::RHash::default();
-            for (id, sp) in &sprites {
-                let slot_x = *id as usize % 16;
-                let slot_y = *id as usize / 16;
-                let tiles_w = (sp.width as usize + 15) / 16;
-                let tiles_h = (sp.height as usize + 15) / 16;
-                for ty in slot_y..slot_y + tiles_h {
-                    for tx in slot_x..slot_x + tiles_w {
-                        if tx < 16 && ty < 16 {
-                            let tile_id = (ty * 16 + tx) as i64;
-                            let key = Rc::new(RObject::integer(tile_id));
-                            let val = Rc::new(RObject::integer(sp.palette_id as i64));
-                            if let Ok(hkey) = key.as_hash_key() {
-                                hash.insert(hkey, (key, val));
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(Rc::new(RObject::hash(hash)))
-        }),
-    );
-
-    // load_bank(bank_id, path_or_source, src_bank_id = nil):
-    // 外部ファイル（PNG画像、.spr、.rb、.map等の定義）から減色処理を行わずにフルカラーRGBAのまま直接バンクへロードする。
-    let banks_for_load_bank = banks.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "load_bank",
-        Box::new(move |_vm, args| {
-            let bank_id = arg_i32(args, 0, 0);
-            let path_str = args
-                .get(1)
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            let src_bank_id = if args.len() >= 3 && !args[2].is_nil() {
-                arg_i32(args, 2, bank_id)
-            } else {
-                bank_id
-            };
-
-            let p = std::path::Path::new(&path_str);
-            let base_dir = p.parent();
-
-            // 1. PNG 画像ファイル直接指定の場合
-            if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("png")) == Some(true)
-                && p.is_file()
-            {
-                if let Ok(bank) = BankData::from_file_or_base64(bank_id, &path_str, None) {
-                    if !headless {
-                        bank.build_texture();
-                    }
-                    let mut banks_mut = banks_for_load_bank.borrow_mut();
-                    banks_mut.insert(bank_id, bank);
-                    return Ok(Rc::new(RObject::boolean(true)));
-                }
-            }
-
-            // 2. スクリプトまたは外部リソースファイルからのパース
-            let tail = if p.extension().and_then(|s| s.to_str()) == Some("rb") {
-                compile_tail_from_rb_file(p)
-            } else if p.is_file() {
-                let content = std::fs::read_to_string(p).unwrap_or_default();
-                if p.extension().and_then(|s| s.to_str()) == Some("map") {
-                    let spr_path = p.with_extension("spr");
-                    if spr_path.is_file() {
-                        let spr_content = std::fs::read_to_string(&spr_path).unwrap_or_default();
-                        format!("{}\n{}", content, spr_content)
-                    } else {
-                        content
-                    }
-                } else {
-                    content
-                }
-            } else {
-                path_str.clone()
-            };
-
-            let (parsed_sprites, parsed_banks, _, _) = parse_tail_resources_full(&tail, base_dir);
-            let has_bank_directive = tail.lines().any(|l| {
-                let t = l.trim();
-                t.starts_with("@BANK")
-                    || t.starts_with("@SHEET")
-                    || t.starts_with("@SPRITE")
-                    || t.starts_with("@PNG")
-                    || t.starts_with("@B64")
-            });
-            if !has_bank_directive && parsed_sprites.is_empty() {
-                return Ok(Rc::new(RObject::boolean(false)));
-            }
-            let source_bank = parsed_banks
-                .get(&src_bank_id)
-                .or_else(|| parsed_banks.get(&0))
-                .or_else(|| parsed_banks.values().next());
-
-            if let Some(src_bank) = source_bank {
-                let mut loaded_bank = src_bank.clone();
-                loaded_bank.id = bank_id;
-                if !headless {
-                    loaded_bank.build_texture();
-                }
-                let mut banks_mut = banks_for_load_bank.borrow_mut();
-                banks_mut.insert(bank_id, loaded_bank);
-                Ok(Rc::new(RObject::boolean(true)))
-            } else {
-                Ok(Rc::new(RObject::boolean(false)))
-            }
-        }),
-    );
-
-    // bank_size(bank_id = 0): バンクのシートサイズ [sheet_width, sheet_height] を返す
-    let banks_for_bank_size = banks.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "bank_size",
-        Box::new(move |_vm, args| {
-            let bank_id = arg_i32(args, 0, 0);
-            let banks_ref = banks_for_bank_size.borrow();
-            let (w, h) = if let Some(bank) = banks_ref.get(&bank_id) {
-                (bank.sheet_width as i64, bank.sheet_height as i64)
-            } else {
-                (BANK_WIDTH as i64, BANK_HEIGHT as i64)
-            };
-            Ok(Rc::new(RObject::array(vec![
-                Rc::new(RObject::integer(w)),
-                Rc::new(RObject::integer(h)),
-            ])))
-        }),
-    );
-
-    // bank_to_b64_png(pixels): 65536要素のカラーインデックス配列から Base64 PNG を生成
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "bank_to_b64_png",
-        Box::new(|_vm, args| {
-            if let Some(first) = args.first()
-                && let RValue::Array(ref ary_cell) = first.value
-            {
-                let ary = ary_cell.borrow();
-                let mut bank = BankData::new(0);
-                for (i, val) in ary.iter().take(BANK_PIXELS).enumerate() {
-                    let col_idx = match &val.value {
-                        RValue::Integer(c) if (0..=15).contains(c) => Some(*c as usize),
-                        _ => None,
-                    };
-                    if let Some(idx) = col_idx {
-                        let off = i * 4;
-                        bank.rgba[off..off + 4].copy_from_slice(&PALETTE_RGBA[idx]);
-                    }
-                }
-                if let Ok(b64) = bank.to_base64_png() {
-                    return Ok(Rc::new(RObject::string(b64)));
-                }
-            }
-            Ok(Rc::new(RObject::nil()))
-        }),
-    );
-
-    // load_resource_map(path, width = nil, height = nil): 指定スクリプトまたは外部リソースから
-    // タイルマップデータを読み込み、(width * height) 要素のタイルID配列を返す。@MAPがない場合はnilを返す。
-    // width / height が省略された場合は @MAP の実サイズ（幅・高さ）を自動検出する。
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "load_resource_map",
-        Box::new(|_vm, args| {
-            let path_str = args
-                .first()
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-
-            if path_str.is_empty() {
-                return Ok(Rc::new(RObject::nil()));
-            }
-
-            let p = std::path::Path::new(&path_str);
-            let tail = if p.extension().and_then(|s| s.to_str()) == Some("rb") {
-                compile_tail_from_rb_file(p)
-            } else if p.is_file() {
-                std::fs::read_to_string(p).unwrap_or_default()
-            } else {
-                String::new()
-            };
-
-            if !tail.contains("@MAP") {
-                return Ok(Rc::new(RObject::nil()));
-            }
-
-            let tmap = parse_tail_map(&tail);
-            let opt_w = args.get(1).and_then(|v| match v.value {
-                RValue::Integer(n) if n > 0 => Some(n as usize),
-                _ => None,
-            });
-            let opt_h = args.get(2).and_then(|v| match v.value {
-                RValue::Integer(n) if n > 0 => Some(n as usize),
-                _ => None,
-            });
-            let width = opt_w.unwrap_or(tmap.width.max(1) as usize);
-            let height = opt_h.unwrap_or(tmap.height.max(1) as usize);
-
-            let mut tiles = Vec::with_capacity(width * height);
-            for y in 0..height {
-                for x in 0..width {
-                    let tid = tmap.get(x as i32, y as i32);
-                    if tid < 0 {
-                        tiles.push(Rc::new(RObject::nil()));
-                    } else {
-                        tiles.push(Rc::new(RObject::integer(tid as i64)));
-                    }
-                }
-            }
-
-            Ok(Rc::new(RObject::array(tiles)))
-        }),
-    );
-
-    // load_resource_map_dimensions(path): 指定スクリプトまたは外部リソースから
-    // タイルマップの幅と高さを [width, height] 配列で返す。@MAP がない場合は nil を返す。
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "load_resource_map_dimensions",
-        Box::new(|_vm, args| {
-            let path_str = args
-                .first()
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            if path_str.is_empty() {
-                return Ok(Rc::new(RObject::nil()));
-            }
-            let p = std::path::Path::new(&path_str);
-            let tail = if p.extension().and_then(|s| s.to_str()) == Some("rb") {
-                compile_tail_from_rb_file(p)
-            } else if p.is_file() {
-                std::fs::read_to_string(p).unwrap_or_default()
-            } else {
-                String::new()
-            };
-            if !tail.contains("@MAP") {
-                return Ok(Rc::new(RObject::nil()));
-            }
-            let tmap = parse_tail_map(&tail);
-            let dims = vec![
-                Rc::new(RObject::integer(tmap.width.max(1) as i64)),
-                Rc::new(RObject::integer(tmap.height.max(1) as i64)),
-            ];
-            Ok(Rc::new(RObject::array(dims)))
-        }),
-    );
-
-    // load_resource_objects(path, filter_type = nil): 指定スクリプトまたは外部マップファイルから
-    // オブジェクト一覧を読み込んで配列で返す。@OBJECTS がない場合は空配列を返す。
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "load_resource_objects",
-        Box::new(|_vm, args| {
-            let path_str = args
-                .first()
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            if path_str.is_empty() {
-                return Ok(Rc::new(RObject::array(Vec::new())));
-            }
-
-            let filter_opt: Option<String> = args.get(1).and_then(|arg| {
-                match &arg.value {
-                    RValue::Symbol(sym) => Some(sym.name.to_string()),
-                    RValue::String(s, _) => String::from_utf8(s.borrow().clone()).ok(),
-                    _ => None,
-                }
-            });
-
-            let p = std::path::Path::new(&path_str);
-            let tail = if p.extension().and_then(|s| s.to_str()) == Some("rb") {
-                compile_tail_from_rb_file(p)
-            } else if p.is_file() {
-                std::fs::read_to_string(p).unwrap_or_default()
-            } else {
-                String::new()
-            };
-
-            let objs = parse_tail_objects(&tail);
-            let mut result = Vec::new();
-            for obj in objs.iter() {
-                if let Some(ref filter) = filter_opt {
-                    if &obj.obj_type != filter {
-                        continue;
-                    }
-                }
-                result.push(obj.to_ruby_hash());
-            }
-
-            Ok(Rc::new(RObject::array(result)))
-        }),
-    );
-
     // map_objects(filter_type = nil, name = nil) / objects(filter_type = nil, name = nil):
     // 指定マップ（nil でカレントマップ）に配置されたオブジェクト一覧を取得する。
     let store_for_objects = tilemap_store.clone();
@@ -10954,889 +10317,704 @@ fn register_engine_api(
         Box::new(move |vm, args| map_objects_fn_alias(vm, args)),
     );
 
-    // file_mtime(path): 指定ファイルの最終更新時刻（UNIXミリ秒）を返す。存在しない場合は0。
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "file_mtime",
-        Box::new(|_vm, args| {
-            let path_str = args
-                .first()
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            if path_str.is_empty() {
-                return Ok(Rc::new(RObject::integer(0)));
-            }
-            let mtime_ms = std::fs::metadata(&path_str)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
-            Ok(Rc::new(RObject::integer(mtime_ms)))
-        }),
-    );
-
-    // get_palette_color(pal_id, col_idx): 指定パレットの色番号 col_idx (0..15) の [r, g, b, is_modified] を返す
-    let palettes_for_get_pal_col = palettes.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "get_palette_color",
-        Box::new(move |_vm, args| {
-            let pal_id = arg_i32(args, 0, 0);
-            let col_idx = (arg_i32(args, 1, 0).rem_euclid(16)) as usize;
-            let base = PALETTE_RGBA[col_idx];
-            let rgba = if pal_id <= 0 {
-                base
-            } else {
-                palettes_for_get_pal_col
-                    .borrow()
-                    .get(&pal_id)
-                    .map(|p| p[col_idx])
-                    .unwrap_or(base)
-            };
-            let is_mod = pal_id > 0
-                && (rgba[0] != base[0] || rgba[1] != base[1] || rgba[2] != base[2]);
-            Ok(Rc::new(RObject::array(vec![
-                Rc::new(RObject::integer(rgba[0] as i64)),
-                Rc::new(RObject::integer(rgba[1] as i64)),
-                Rc::new(RObject::integer(rgba[2] as i64)),
-                Rc::new(RObject::boolean(is_mod)),
-            ])))
-        }),
-    );
-
-    // set_palette_color(pal_id, col_idx, r, g, b): パレット色を変更 (pal_id >= 1)
-    let palettes_for_set_pal_col = palettes.clone();
-    let state_for_set_pal_col = draw_state.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "set_palette_color",
-        Box::new(move |_vm, args| {
-            let pal_id = arg_i32(args, 0, 1);
-            if pal_id <= 0 {
-                return Ok(Rc::new(RObject::boolean(false)));
-            }
-            let col_idx = (arg_i32(args, 1, 0).rem_euclid(16)) as usize;
-            let r = arg_i32(args, 2, 0).clamp(0, 255) as u8;
-            let g = arg_i32(args, 3, 0).clamp(0, 255) as u8;
-            let b = arg_i32(args, 4, 0).clamp(0, 255) as u8;
-            {
-                let mut pals = palettes_for_set_pal_col.borrow_mut();
-                let entry = pals.entry(pal_id).or_insert(PALETTE_RGBA);
-                entry[col_idx] = [r, g, b, 255];
-            }
-            {
-                let mut st = state_for_set_pal_col.borrow_mut();
-                if st.active_pal_bank == pal_id {
-                    st.palette_rgba[col_idx] = [r, g, b, 255];
+    // 内蔵スプライトエディタ (`uk edit`) 専用・完全非公開 API
+    if internal_editor_mode {
+        // read_file(path): 指定パスのテキストを読み込み、文字列またはnilを返す
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "read_file",
+            Box::new(|_vm, args| {
+                let path = args
+                    .first()
+                    .and_then(|v| String::try_from(v.as_ref()).ok())
+                    .unwrap_or_default();
+                if path.is_empty() {
+                    return Ok(Rc::new(RObject::nil()));
                 }
-            }
-            Ok(Rc::new(RObject::boolean(true)))
-        }),
-    );
-
-    // copy_palette(src_pal_id, dst_pal_id): src_pal_id の16色を dst_pal_id (>= 1) に複製
-    let palettes_for_copy_pal = palettes.clone();
-    let state_for_copy_pal = draw_state.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "copy_palette",
-        Box::new(move |_vm, args| {
-            let src_id = arg_i32(args, 0, 0);
-            let dst_id = arg_i32(args, 1, 1);
-            if dst_id <= 0 {
-                return Ok(Rc::new(RObject::boolean(false)));
-            }
-            let src_pal = if src_id <= 0 {
-                PALETTE_RGBA
-            } else {
-                palettes_for_copy_pal
-                    .borrow()
-                    .get(&src_id)
-                    .copied()
-                    .unwrap_or(PALETTE_RGBA)
-            };
-            palettes_for_copy_pal.borrow_mut().insert(dst_id, src_pal);
-            let mut st = state_for_copy_pal.borrow_mut();
-            if st.active_pal_bank == dst_id {
-                st.palette_rgba = src_pal;
-            }
-            Ok(Rc::new(RObject::boolean(true)))
-        }),
-    );
-
-    // hsv_to_rgb(h_deg, s_pct, v_pct) -> [r, g, b]
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "hsv_to_rgb",
-        Box::new(|_vm, args| {
-            let h = arg_f32(args, 0, 0.0).rem_euclid(360.0);
-            let s = (arg_f32(args, 1, 100.0) / 100.0).clamp(0.0, 1.0);
-            let v = (arg_f32(args, 2, 100.0) / 100.0).clamp(0.0, 1.0);
-            let c = v * s;
-            let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
-            let m = v - c;
-            let (r1, g1, b1) = if h < 60.0 {
-                (c, x, 0.0)
-            } else if h < 120.0 {
-                (x, c, 0.0)
-            } else if h < 180.0 {
-                (0.0, c, x)
-            } else if h < 240.0 {
-                (0.0, x, c)
-            } else if h < 300.0 {
-                (x, 0.0, c)
-            } else {
-                (c, 0.0, x)
-            };
-            let r = ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as i64;
-            let g = ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as i64;
-            let b = ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as i64;
-            Ok(Rc::new(RObject::array(vec![
-                Rc::new(RObject::integer(r)),
-                Rc::new(RObject::integer(g)),
-                Rc::new(RObject::integer(b)),
-            ])))
-        }),
-    );
-
-    // rgb_to_hsv(r, g, b) -> [h_deg, s_pct, v_pct]
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "rgb_to_hsv",
-        Box::new(|_vm, args| {
-            let r = arg_i32(args, 0, 0).clamp(0, 255) as f32 / 255.0;
-            let g = arg_i32(args, 1, 0).clamp(0, 255) as f32 / 255.0;
-            let b = arg_i32(args, 2, 0).clamp(0, 255) as f32 / 255.0;
-            let max_c = r.max(g).max(b);
-            let min_c = r.min(g).min(b);
-            let delta = max_c - min_c;
-            let h = if delta < 1e-5 {
-                0.0
-            } else if (max_c - r).abs() < 1e-5 {
-                60.0 * (((g - b) / delta).rem_euclid(6.0))
-            } else if (max_c - g).abs() < 1e-5 {
-                60.0 * (((b - r) / delta) + 2.0)
-            } else {
-                60.0 * (((r - g) / delta) + 4.0)
-            };
-            let s = if max_c < 1e-5 { 0.0 } else { delta / max_c };
-            let v = max_c;
-            let h_deg = (h.round() as i64).rem_euclid(360);
-            let s_pct = (s * 100.0).round().clamp(0.0, 100.0) as i64;
-            let v_pct = (v * 100.0).round().clamp(0.0, 100.0) as i64;
-            Ok(Rc::new(RObject::array(vec![
-                Rc::new(RObject::integer(h_deg)),
-                Rc::new(RObject::integer(s_pct)),
-                Rc::new(RObject::integer(v_pct)),
-            ])))
-        }),
-    );
-
-    // rectfill_rgb(x, y, w, h, r, g, b, alpha = 1.0): 任意のRGB値で塗りつぶし矩形を描画
-    let state_for_rect_rgb = draw_state.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "rectfill_rgb",
-        Box::new(move |_vm, args| {
-            if headless {
-                return Ok(Rc::new(RObject::nil()));
-            }
-            let x = arg_i32(args, 0, 0);
-            let y = arg_i32(args, 1, 0);
-            let w = arg_i32(args, 2, 16);
-            let h = arg_i32(args, 3, 16);
-            let r = arg_i32(args, 4, 255).clamp(0, 255) as u8;
-            let g = arg_i32(args, 5, 255).clamp(0, 255) as u8;
-            let b = arg_i32(args, 6, 255).clamp(0, 255) as u8;
-            let alpha = arg_alpha(args, 7);
-            if w > 0 && h > 0 && alpha > 0.0 {
-                let state = state_for_rect_rgb.borrow();
-                let sx = x as f32 - state.cam_x;
-                let sy = y as f32 - state.cam_y;
-                draw_rectangle(
-                    sx,
-                    sy,
-                    w as f32,
-                    h as f32,
-                    Color::from_rgba(r, g, b, (alpha * 255.0).round() as u8),
-                );
-            }
-            Ok(Rc::new(RObject::nil()))
-        }),
-    );
-
-    // draw_hsv_picker(sv_x, sv_y, sv_w, sv_h, h_x, h_y, h_w, h_h, hue_deg):
-    // 2D 彩度・明度グラデーションボックスと色相バーを高速描画する
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "draw_hsv_picker",
-        Box::new(move |_vm, args| {
-            if headless {
-                return Ok(Rc::new(RObject::nil()));
-            }
-            let sv_x = arg_i32(args, 0, 0);
-            let sv_y = arg_i32(args, 1, 0);
-            let sv_w = arg_i32(args, 2, 80).max(1);
-            let sv_h = arg_i32(args, 3, 80).max(1);
-            let h_x = arg_i32(args, 4, 90);
-            let h_y = arg_i32(args, 5, 0);
-            let h_w = arg_i32(args, 6, 12).max(1);
-            let h_h = arg_i32(args, 7, 80).max(1);
-            let hue = arg_f32(args, 8, 0.0).rem_euclid(360.0);
-
-            let hsv_rgb = |hh: f32, ss: f32, vv: f32| -> Color {
-                let c = vv * ss;
-                let x = c * (1.0 - ((hh / 60.0) % 2.0 - 1.0).abs());
-                let m = vv - c;
-                let (r1, g1, b1) = if hh < 60.0 {
-                    (c, x, 0.0)
-                } else if hh < 120.0 {
-                    (x, c, 0.0)
-                } else if hh < 180.0 {
-                    (0.0, c, x)
-                } else if hh < 240.0 {
-                    (0.0, x, c)
-                } else if hh < 300.0 {
-                    (x, 0.0, c)
-                } else {
-                    (c, 0.0, x)
-                };
-                Color::new(r1 + m, g1 + m, b1 + m, 1.0)
-            };
-
-            let step = 2;
-            let mut dy = 0;
-            while dy < sv_h {
-                let bh = (sv_h - dy).min(step);
-                let v = 1.0 - (dy as f32 / (sv_h - 1).max(1) as f32);
-                let mut dx = 0;
-                while dx < sv_w {
-                    let bw = (sv_w - dx).min(step);
-                    let s = dx as f32 / (sv_w - 1).max(1) as f32;
-                    let col = hsv_rgb(hue, s, v);
-                    draw_rectangle(
-                        (sv_x + dx) as f32,
-                        (sv_y + dy) as f32,
-                        bw as f32,
-                        bh as f32,
-                        col,
-                    );
-                    dx += step;
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => Ok(Rc::new(RObject::string(text))),
+                    Err(_) => Ok(Rc::new(RObject::nil())),
                 }
-                dy += step;
-            }
+            }),
+        );
 
-            let mut hy = 0;
-            while hy < h_h {
-                let bh = (h_h - hy).min(step);
-                let bar_hue = (hy as f32 / (h_h - 1).max(1) as f32) * 359.9;
-                let col = hsv_rgb(bar_hue, 1.0, 1.0);
-                draw_rectangle(
-                    h_x as f32,
-                    (h_y + hy) as f32,
-                    h_w as f32,
-                    bh as f32,
-                    col,
-                );
-                hy += step;
-            }
-            Ok(Rc::new(RObject::nil()))
-        }),
-    );
+        // is_resource_read_only(path) / resource_read_only?(path): リソースが外部PNG直接参照で読み込み専用かどうか判定
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "is_resource_read_only",
+            Box::new(|_vm, args| {
+                let path = args
+                    .first()
+                    .and_then(|v| String::try_from(v.as_ref()).ok())
+                    .unwrap_or_default();
+                Ok(Rc::new(RObject::boolean(check_resource_read_only(&path))))
+            }),
+        );
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "resource_read_only?",
+            Box::new(|_vm, args| {
+                let path = args
+                    .first()
+                    .and_then(|v| String::try_from(v.as_ref()).ok())
+                    .unwrap_or_default();
+                Ok(Rc::new(RObject::boolean(check_resource_read_only(&path))))
+            }),
+        );
 
-    // save_resource_bank(path, bank_id = 0, format = nil, sprite_palettes = nil):
-    // 指定ファイル（game.rb または .spr等）へ指定バンクのデータ・パレットを非破壊パッチ保存する。
-    // format が "text" / :text の場合は @SPRITE テキスト形式。
-    // format が "b64" / :b64 / true の場合は @BANK <id> (Base64 PNG) 形式。
-    // format が nil / false の場合は自動判定:
-    //   - bank_id == 0: 既存ファイルに @BANK 0 がありかつ @SPRITE が無い場合は Base64 を維持、それ以外は @SPRITE テキスト形式。
-    //   - bank_id > 0: Base64 形式。
-    let banks_for_save_bank = banks.clone();
-    let emoji_for_save_bank = emoji_atlas.clone();
-    let palettes_for_save_bank = palettes.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "save_resource_bank",
-        Box::new(move |_vm, args| {
-            let path_str = args
-                .first()
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            if path_str.is_empty() {
-                return Ok(Rc::new(RObject::boolean(false)));
-            }
-            let bank_id = arg_i32(args, 1, 0);
-            let format_arg = args.get(2).and_then(|v| match &v.value {
-                RValue::Symbol(s) => Some(s.name.to_string()),
-                RValue::String(s, _) => String::from_utf8(s.borrow().clone()).ok(),
-                RValue::Bool(true) => Some("b64".to_string()),
-                _ => None,
-            });
-            let sprite_pals_opt: Option<HashMap<i32, i32>> = args.get(3).and_then(|v| {
-                if let RValue::Hash(ref h_cell) = v.value {
-                    let mut map = HashMap::new();
-                    for (_, (k, val)) in h_cell.borrow().iter() {
-                        if let (RValue::Integer(kid), RValue::Integer(pid)) = (&k.value, &val.value) {
-                            map.insert(*kid as i32, *pid as i32);
+        // load_resource_palettes(path): ターゲットファイル内の全パレットをランタイムに登録し、有効なパレットID配列を返す
+        let palettes_for_load_palettes = palettes.clone();
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "load_resource_palettes",
+            Box::new(move |_vm, args| {
+                let path_str = args
+                    .first()
+                    .and_then(|v| String::try_from(v.as_ref()).ok())
+                    .unwrap_or_default();
+                let p = std::path::Path::new(&path_str);
+                let tail = if p.extension().and_then(|s| s.to_str()) == Some("rb") {
+                    compile_tail_from_rb_file(p)
+                } else if p.is_file() {
+                    let content = std::fs::read_to_string(p).unwrap_or_default();
+                    if p.extension().and_then(|s| s.to_str()) == Some("map") {
+                        let spr_path = p.with_extension("spr");
+                        if spr_path.is_file() {
+                            let spr_content = std::fs::read_to_string(&spr_path).unwrap_or_default();
+                            format!("{}\n{}", content, spr_content)
+                        } else {
+                            content
                         }
-                    }
-                    Some(map)
-                } else {
-                    None
-                }
-            });
-
-            let banks_ref = banks_for_save_bank.borrow();
-            let bank = match banks_ref.get(&bank_id) {
-                Some(b) => b,
-                None => return Ok(Rc::new(RObject::boolean(false))),
-            };
-
-            let current_content = std::fs::read_to_string(&path_str).unwrap_or_default();
-            let is_text_mode = match format_arg.as_deref() {
-                Some("text") => true,
-                Some("b64") => false,
-                _ => {
-                    if bank_id == 0 {
-                        let has_bank0 = current_content.lines().any(|l| l.trim().starts_with("@BANK 0"));
-                        let has_sprite = current_content.lines().any(|l| l.trim().starts_with("@SPRITE"));
-                        !(has_bank0 && !has_sprite)
                     } else {
-                        false
+                        content
+                    }
+                } else {
+                    String::new()
+                };
+
+                let parsed_pals = parse_tail_palettes(&tail);
+                let mut pal_ids: Vec<i32> = Vec::new();
+                if !parsed_pals.is_empty() {
+                    let mut pals_mut = palettes_for_load_palettes.borrow_mut();
+                    for (id, pal) in parsed_pals {
+                        pals_mut.insert(id, pal);
+                        pal_ids.push(id);
                     }
                 }
-            };
+                if !pal_ids.contains(&0) {
+                    pal_ids.push(0);
+                }
+                pal_ids.sort();
+                let ary: Vec<Rc<RObject>> = pal_ids
+                    .into_iter()
+                    .map(|id| Rc::new(RObject::integer(id as i64)))
+                    .collect();
+                Ok(Rc::new(RObject::array(ary)))
+            }),
+        );
 
-            let new_content = if is_text_mode {
-                let pixels = bank.get_pixels();
-                let emoji_ref = emoji_for_save_bank.borrow();
-                let pals_ref = palettes_for_save_bank.borrow();
-                let checker = |em: &str| -> Option<Vec<Option<u8>>> {
-                    emoji_ref.extract_sprite(em).map(|sp| {
-                        sp.rgba.chunks_exact(4).map(rgba_to_palette_opt).collect()
-                    })
+        // load_bank(bank_id, path_or_source, src_bank_id = nil):
+        // 外部ファイル（PNG画像、.spr、.rb、.map等の定義）から減色処理を行わずにフルカラーRGBAのまま直接バンクへロードする。
+        let banks_for_load_bank = banks.clone();
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "load_bank",
+            Box::new(move |_vm, args| {
+                let bank_id = arg_i32(args, 0, 0);
+                let path_str = args
+                    .get(1)
+                    .and_then(|v| String::try_from(v.as_ref()).ok())
+                    .unwrap_or_default();
+                let src_bank_id = if args.len() >= 3 && !args[2].is_nil() {
+                    arg_i32(args, 2, bank_id)
+                } else {
+                    bank_id
                 };
-                bundle::patch_resource_sprites_and_palettes_as_text(
-                    &current_content,
-                    bank_id,
-                    &pixels,
-                    Some(&checker),
-                    Some(&*pals_ref),
-                    sprite_pals_opt.as_ref(),
-                )
-            } else {
-                let b64 = match bank.to_base64_png() {
-                    Ok(s) => s,
-                    Err(e) => {
-                        eprintln!("[save_resource_bank] Base64 error: {}", e);
-                        return Ok(Rc::new(RObject::boolean(false)));
+
+                let p = std::path::Path::new(&path_str);
+                let base_dir = p.parent();
+
+                // 1. PNG 画像ファイル直接指定の場合
+                if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("png")) == Some(true)
+                    && p.is_file()
+                {
+                    if let Ok(bank) = BankData::from_file_or_base64(bank_id, &path_str, None) {
+                        if !headless {
+                            bank.build_texture();
+                        }
+                        let mut banks_mut = banks_for_load_bank.borrow_mut();
+                        banks_mut.insert(bank_id, bank);
+                        return Ok(Rc::new(RObject::boolean(true)));
                     }
-                };
-                bundle::patch_resource_bank_b64(&current_content, bank_id, &b64)
-            };
+                }
 
-            match std::fs::write(&path_str, new_content) {
-                Ok(()) => Ok(Rc::new(RObject::boolean(true))),
-                Err(e) => {
-                    eprintln!("[save_resource_bank] Failed to write `{}`: {}", path_str, e);
+                // 2. スクリプトまたは外部リソースファイルからのパース
+                let tail = if p.extension().and_then(|s| s.to_str()) == Some("rb") {
+                    compile_tail_from_rb_file(p)
+                } else if p.is_file() {
+                    let content = std::fs::read_to_string(p).unwrap_or_default();
+                    if p.extension().and_then(|s| s.to_str()) == Some("map") {
+                        let spr_path = p.with_extension("spr");
+                        if spr_path.is_file() {
+                            let spr_content = std::fs::read_to_string(&spr_path).unwrap_or_default();
+                            format!("{}\n{}", content, spr_content)
+                        } else {
+                            content
+                        }
+                    } else {
+                        content
+                    }
+                } else {
+                    path_str.clone()
+                };
+
+                let (parsed_sprites, parsed_banks, _, _) = parse_tail_resources_full(&tail, base_dir);
+                let has_bank_directive = tail.lines().any(|l| {
+                    let t = l.trim();
+                    t.starts_with("@BANK")
+                        || t.starts_with("@SHEET")
+                        || t.starts_with("@SPRITE")
+                        || t.starts_with("@PNG")
+                        || t.starts_with("@B64")
+                });
+                if !has_bank_directive && parsed_sprites.is_empty() {
+                    return Ok(Rc::new(RObject::boolean(false)));
+                }
+                let source_bank = parsed_banks
+                    .get(&src_bank_id)
+                    .or_else(|| parsed_banks.get(&0))
+                    .or_else(|| parsed_banks.values().next());
+
+                if let Some(src_bank) = source_bank {
+                    let mut loaded_bank = src_bank.clone();
+                    loaded_bank.id = bank_id;
+                    if !headless {
+                        loaded_bank.build_texture();
+                    }
+                    let mut banks_mut = banks_for_load_bank.borrow_mut();
+                    banks_mut.insert(bank_id, loaded_bank);
+                    Ok(Rc::new(RObject::boolean(true)))
+                } else {
                     Ok(Rc::new(RObject::boolean(false)))
                 }
-            }
-        }),
-    );
+            }),
+        );
 
-    // save_sprite_pixels_in_place(path, updates_hash):
-    // updates_hash: { sprite_order_idx => [ [row_str, ...], ... ] }
-    // 指定ファイルのコメント・空行・ヘッダー・他ブロックを一切破壊せず、該当 @SPRITE のピクセル行のみを更新する。
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "save_sprite_pixels_in_place",
-        Box::new(|_vm, args| {
-            let path_str = args
-                .first()
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            if path_str.is_empty() {
-                return Ok(Rc::new(RObject::boolean(false)));
-            }
+        // bank_size(bank_id = 0): バンクのシートサイズ [sheet_width, sheet_height] を返す
+        let banks_for_bank_size = banks.clone();
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "bank_size",
+            Box::new(move |_vm, args| {
+                let bank_id = arg_i32(args, 0, 0);
+                let banks_ref = banks_for_bank_size.borrow();
+                let (w, h) = if let Some(bank) = banks_ref.get(&bank_id) {
+                    (bank.sheet_width as i64, bank.sheet_height as i64)
+                } else {
+                    (BANK_WIDTH as i64, BANK_HEIGHT as i64)
+                };
+                Ok(Rc::new(RObject::array(vec![
+                    Rc::new(RObject::integer(w)),
+                    Rc::new(RObject::integer(h)),
+                ])))
+            }),
+        );
 
-            let mut updates: HashMap<usize, Vec<Vec<String>>> = HashMap::new();
-            if let Some(arg1) = args.get(1) {
-                if let RValue::Hash(ref h_cell) = arg1.value {
-                    for (_, (k, v)) in h_cell.borrow().iter() {
-                        if let RValue::Integer(idx) = k.value {
-                            if idx >= 0 {
-                                if let RValue::Array(ref frames_arr) = v.value {
-                                    let mut frames = Vec::new();
-                                    for f_obj in frames_arr.borrow().iter() {
-                                        if let RValue::Array(ref rows_arr) = f_obj.value {
-                                            let mut rows = Vec::new();
-                                            for r_obj in rows_arr.borrow().iter() {
-                                                if let Ok(s) = String::try_from(r_obj.as_ref()) {
-                                                    rows.push(s);
+        // update_bank_rect(bank_id, x, y, w, h, pixels): 矩形領域ピクセル配列で部分更新 (描画時に自動テクスチャ更新)
+        let banks_for_update_rect = banks.clone();
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "update_bank_rect",
+            Box::new(move |_vm, args| {
+                let bank_id = arg_i32(args, 0, 0);
+                let x = arg_i32(args, 1, 0).max(0) as usize;
+                let y = arg_i32(args, 2, 0).max(0) as usize;
+                let w = arg_i32(args, 3, 32).max(1) as usize;
+                let h = arg_i32(args, 4, 32).max(1) as usize;
+                if let Some(sixth) = args.get(5)
+                    && let RValue::Array(ref ary_cell) = sixth.value
+                {
+                    let ary = ary_cell.borrow();
+                    let mut pixels = Vec::with_capacity(ary.len());
+                    for val in ary.iter() {
+                        match &val.value {
+                            RValue::Integer(c) if (0..=15).contains(c) => pixels.push(Some(*c as u8)),
+                            _ => pixels.push(None),
+                        }
+                    }
+                    let mut banks_mut = banks_for_update_rect.borrow_mut();
+                    let bank = banks_mut.entry(bank_id).or_insert_with(|| BankData::new(bank_id));
+                    bank.update_rect(x, y, w, h, &pixels);
+                    return Ok(Rc::new(RObject::boolean(true)));
+                }
+                Ok(Rc::new(RObject::boolean(false)))
+            }),
+        );
+
+        // get_bank_rect(bank_id, x, y, w, h): 矩形領域のピクセル配列を取得 ([Option<u8>])
+        let banks_for_get_rect = banks.clone();
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "get_bank_rect",
+            Box::new(move |_vm, args| {
+                let bank_id = arg_i32(args, 0, 0);
+                let x = arg_i32(args, 1, 0).max(0) as usize;
+                let y = arg_i32(args, 2, 0).max(0) as usize;
+                let w = arg_i32(args, 3, 32).max(1) as usize;
+                let h = arg_i32(args, 4, 32).max(1) as usize;
+                let banks_ref = banks_for_get_rect.borrow();
+                let rect_pixels = if let Some(bank) = banks_ref.get(&bank_id) {
+                    bank.get_rect(x, y, w, h)
+                } else {
+                    vec![None; w * h]
+                };
+                let ary: Vec<Rc<RObject>> = rect_pixels
+                    .into_iter()
+                    .map(|opt| match opt {
+                        Some(c) => Rc::new(RObject::integer(c as i64)),
+                        None => Rc::new(RObject::nil()),
+                    })
+                    .collect();
+                Ok(Rc::new(RObject::array(ary)))
+            }),
+        );
+
+        // file_mtime(path): 指定ファイルの最終更新時刻（UNIXミリ秒）を返す。存在しない場合は0。
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "file_mtime",
+            Box::new(|_vm, args| {
+                let path_str = args
+                    .first()
+                    .and_then(|v| String::try_from(v.as_ref()).ok())
+                    .unwrap_or_default();
+                if path_str.is_empty() {
+                    return Ok(Rc::new(RObject::integer(0)));
+                }
+                let mtime_ms = std::fs::metadata(&path_str)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                Ok(Rc::new(RObject::integer(mtime_ms)))
+            }),
+        );
+
+        // get_palette_color(pal_id, col_idx): 指定パレットの色番号 col_idx (0..15) の [r, g, b, is_modified] を返す
+        let palettes_for_get_pal_col = palettes.clone();
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "get_palette_color",
+            Box::new(move |_vm, args| {
+                let pal_id = arg_i32(args, 0, 0);
+                let col_idx = (arg_i32(args, 1, 0).rem_euclid(16)) as usize;
+                let base = PALETTE_RGBA[col_idx];
+                let rgba = if pal_id <= 0 {
+                    base
+                } else {
+                    palettes_for_get_pal_col
+                        .borrow()
+                        .get(&pal_id)
+                        .map(|p| p[col_idx])
+                        .unwrap_or(base)
+                };
+                let is_mod = pal_id > 0
+                    && (rgba[0] != base[0] || rgba[1] != base[1] || rgba[2] != base[2]);
+                Ok(Rc::new(RObject::array(vec![
+                    Rc::new(RObject::integer(rgba[0] as i64)),
+                    Rc::new(RObject::integer(rgba[1] as i64)),
+                    Rc::new(RObject::integer(rgba[2] as i64)),
+                    Rc::new(RObject::boolean(is_mod)),
+                ])))
+            }),
+        );
+
+        // rectfill_rgb(x, y, w, h, r, g, b, alpha = 1.0): 任意のRGB値で塗りつぶし矩形を描画
+        let state_for_rect_rgb = draw_state.clone();
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "rectfill_rgb",
+            Box::new(move |_vm, args| {
+                if headless {
+                    return Ok(Rc::new(RObject::nil()));
+                }
+                let x = arg_i32(args, 0, 0);
+                let y = arg_i32(args, 1, 0);
+                let w = arg_i32(args, 2, 16);
+                let h = arg_i32(args, 3, 16);
+                let r = arg_i32(args, 4, 255).clamp(0, 255) as u8;
+                let g = arg_i32(args, 5, 255).clamp(0, 255) as u8;
+                let b = arg_i32(args, 6, 255).clamp(0, 255) as u8;
+                let alpha = arg_alpha(args, 7);
+                if w > 0 && h > 0 && alpha > 0.0 {
+                    let state = state_for_rect_rgb.borrow();
+                    let sx = x as f32 - state.cam_x;
+                    let sy = y as f32 - state.cam_y;
+                    draw_rectangle(
+                        sx,
+                        sy,
+                        w as f32,
+                        h as f32,
+                        Color::from_rgba(r, g, b, (alpha * 255.0).round() as u8),
+                    );
+                }
+                Ok(Rc::new(RObject::nil()))
+            }),
+        );
+
+        // save_sprite_pixels_in_place(path, updates_hash):
+        // updates_hash: { sprite_order_idx => [ [row_str, ...], ... ] }
+        // 指定ファイルのコメント・空行・ヘッダー・他ブロックを一切破壊せず、該当 @SPRITE のピクセル行のみを更新する。
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "save_sprite_pixels_in_place",
+            Box::new(|_vm, args| {
+                let path_str = args
+                    .first()
+                    .and_then(|v| String::try_from(v.as_ref()).ok())
+                    .unwrap_or_default();
+                if path_str.is_empty() {
+                    return Ok(Rc::new(RObject::boolean(false)));
+                }
+
+                let mut updates: HashMap<usize, Vec<Vec<String>>> = HashMap::new();
+                if let Some(arg1) = args.get(1) {
+                    if let RValue::Hash(ref h_cell) = arg1.value {
+                        for (_, (k, v)) in h_cell.borrow().iter() {
+                            if let RValue::Integer(idx) = k.value {
+                                if idx >= 0 {
+                                    if let RValue::Array(ref frames_arr) = v.value {
+                                        let mut frames = Vec::new();
+                                        for f_obj in frames_arr.borrow().iter() {
+                                            if let RValue::Array(ref rows_arr) = f_obj.value {
+                                                let mut rows = Vec::new();
+                                                for r_obj in rows_arr.borrow().iter() {
+                                                    if let Ok(s) = String::try_from(r_obj.as_ref()) {
+                                                        rows.push(s);
+                                                    }
                                                 }
+                                                frames.push(rows);
                                             }
-                                            frames.push(rows);
                                         }
+                                        updates.insert(idx as usize, frames);
                                     }
-                                    updates.insert(idx as usize, frames);
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            let current_content = match std::fs::read_to_string(&path_str) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("[save_sprite_pixels_in_place] Failed to read `{}`: {}", path_str, e);
-                    return Ok(Rc::new(RObject::boolean(false)));
-                }
-            };
-
-            let patched = match bundle::patch_sprite_pixels_in_place(&current_content, &updates) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("[save_sprite_pixels_in_place] Patch error: {}", e);
-                    return Ok(Rc::new(RObject::boolean(false)));
-                }
-            };
-
-            match std::fs::write(&path_str, patched) {
-                Ok(()) => Ok(Rc::new(RObject::boolean(true))),
-                Err(e) => {
-                    eprintln!("[save_sprite_pixels_in_place] Failed to write `{}`: {}", path_str, e);
-                    Ok(Rc::new(RObject::boolean(false)))
-                }
-            }
-        }),
-    );
-
-    // save_resource_map(path, map_text): 指定ファイル（game.rb または .map）へ @MAP / @OBJECTS を非破壊保存する。
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "save_resource_map",
-        Box::new(|_vm, args| {
-            let path_str = args
-                .first()
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            let map_text = args
-                .get(1)
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            if path_str.is_empty() {
-                return Ok(Rc::new(RObject::boolean(false)));
-            }
-
-            let current_content = std::fs::read_to_string(&path_str).unwrap_or_default();
-            let new_content = bundle::patch_resource_map_and_objects(&current_content, &map_text);
-
-            match std::fs::write(&path_str, new_content) {
-                Ok(()) => Ok(Rc::new(RObject::boolean(true))),
-                Err(e) => {
-                    eprintln!("[save_resource_map] Failed to write `{}`: {}", path_str, e);
-                    Ok(Rc::new(RObject::boolean(false)))
-                }
-            }
-        }),
-    );
-
-    // export_bank_sprites_text(path_or_bank_id = 0, bank_id = 0, sprite_palettes = nil):
-    // バンク内の非空スプライトおよびカスタムパレットを @PALETTE / @SPRITE テキスト形式で生成して返す。
-    let banks_for_export = banks.clone();
-    let palettes_for_export = palettes.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "export_bank_sprites_text",
-        Box::new(move |_vm, args| {
-            let (path_str, bank_id) = match args.first() {
-                Some(arg) => match &arg.value {
-                    RValue::Integer(id) => (None, *id as i32),
-                    RValue::String(s, _) => {
-                        let path = String::from_utf8(s.borrow().clone()).ok();
-                        let id = arg_i32(args, 1, 0);
-                        (path, id)
+                let current_content = match std::fs::read_to_string(&path_str) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("[save_sprite_pixels_in_place] Failed to read `{}`: {}", path_str, e);
+                        return Ok(Rc::new(RObject::boolean(false)));
                     }
-                    _ => (None, 0),
-                },
-                None => (None, 0),
-            };
-            let sprite_pals_opt: Option<HashMap<i32, i32>> = args.get(2).and_then(|v| {
-                if let RValue::Hash(ref h_cell) = v.value {
-                    let mut map = HashMap::new();
-                    for (_, (k, val)) in h_cell.borrow().iter() {
-                        if let (RValue::Integer(kid), RValue::Integer(pid)) = (&k.value, &val.value) {
-                            map.insert(*kid as i32, *pid as i32);
-                        }
+                };
+
+                let patched = match bundle::patch_sprite_pixels_in_place(&current_content, &updates) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("[save_sprite_pixels_in_place] Patch error: {}", e);
+                        return Ok(Rc::new(RObject::boolean(false)));
                     }
-                    Some(map)
-                } else {
-                    None
+                };
+
+                match std::fs::write(&path_str, patched) {
+                    Ok(()) => Ok(Rc::new(RObject::boolean(true))),
+                    Err(e) => {
+                        eprintln!("[save_sprite_pixels_in_place] Failed to write `{}`: {}", path_str, e);
+                        Ok(Rc::new(RObject::boolean(false)))
+                    }
                 }
-            });
+            }),
+        );
 
-            let banks_ref = banks_for_export.borrow();
-            let pixels = if let Some(bank) = banks_ref.get(&bank_id) {
-                bank.get_pixels()
-            } else {
-                vec![None; BANK_PIXELS]
-            };
+        // spawn_app(target_path = "game.rb"):
+        // 指定された Ruby スクリプトを別プロセス (`uk run <target_path>`) で起動する。
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "spawn_app",
+            Box::new(move |_vm, args| {
+                let target_path = args
+                    .first()
+                    .and_then(|v| String::try_from(v.as_ref()).ok())
+                    .unwrap_or_else(|| "game.rb".to_string());
 
-            let pals_ref = palettes_for_export.borrow();
-            let current_content = path_str.and_then(|p| std::fs::read_to_string(p).ok());
-            let exported = if let Some(ref content) = current_content {
-                let dummy_emoji: Option<&fn(&str) -> Option<Vec<Option<u8>>>> = None;
-                let patched = bundle::patch_tail_sprites_and_palettes_as_text(
-                    content,
-                    bank_id,
-                    &pixels,
-                    dummy_emoji,
-                    Some(&*pals_ref),
-                    sprite_pals_opt.as_ref(),
-                );
-                let blocks = bundle::parse_tail_blocks(&patched);
-                let sprite_blocks: Vec<_> = blocks
-                    .into_iter()
-                    .filter(|b| match b {
-                        bundle::TailBlock::Sprite { .. } => true,
-                        bundle::TailBlock::Other { header, .. } => {
-                            header.trim().starts_with("@PALETTE")
-                        }
-                        _ => false,
-                    })
-                    .collect();
-                bundle::format_tail_blocks(&sprite_blocks)
-            } else {
-                bundle::export_bank_sprites_text_from_pixels(&pixels)
-            };
+                if headless {
+                    return Ok(Rc::new(RObject::boolean(true)));
+                }
 
-            Ok(Rc::new(RObject::string(exported)))
-        }),
-    );
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let ok = std::process::Command::new(exe)
+                            .args(["run", &target_path])
+                            .spawn()
+                            .is_ok();
+                        return Ok(Rc::new(RObject::boolean(ok)));
+                    }
+                }
+                Ok(Rc::new(RObject::boolean(false)))
+            }),
+        );
 
-    // spawn_editor(kind = "spr", target_path = "game.rb"):
-    // スプライトエディタ ("spr") またはタイルマップエディタ ("map") を別プロセスで起動する。
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "spawn_editor",
-        Box::new(move |_vm, args| {
-            let kind = args
+        // set_clipboard(text) / clipboard_set(text): OSクリップボード（ヘッドレス時は内部バッファ）にテキストをコピー
+        let set_clip_fn = Rc::new(move |_vm: &mut VM, args: &[Rc<RObject>]| -> Result<Rc<RObject>, mrubyedge::Error> {
+            let text = args
                 .first()
                 .and_then(|v| match &v.value {
+                    RValue::String(s, _) => Some(String::from_utf8_lossy(&s.borrow()).to_string()),
                     RValue::Symbol(sym) => Some(sym.name.to_string()),
                     _ => String::try_from(v.as_ref()).ok(),
                 })
-                .unwrap_or_else(|| "spr".to_string());
-            let target_path = args
-                .get(1)
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_else(|| "game.rb".to_string());
-
-            if headless {
-                return Ok(Rc::new(RObject::boolean(true)));
-            }
-
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                if let Ok(exe) = std::env::current_exe() {
-                    let ok = std::process::Command::new(exe)
-                        .args(["edit", &kind, &target_path])
-                        .spawn()
-                        .is_ok();
-                    return Ok(Rc::new(RObject::boolean(ok)));
-                }
-            }
-            Ok(Rc::new(RObject::boolean(false)))
-        }),
-    );
-
-    // spawn_app(target_path = "game.rb"):
-    // 指定された Ruby スクリプトを別プロセス (`uk run <target_path>`) で起動する。
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "spawn_app",
-        Box::new(move |_vm, args| {
-            let target_path = args
-                .first()
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_else(|| "game.rb".to_string());
-
-            if headless {
-                return Ok(Rc::new(RObject::boolean(true)));
-            }
-
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                if let Ok(exe) = std::env::current_exe() {
-                    let ok = std::process::Command::new(exe)
-                        .args(["run", &target_path])
-                        .spawn()
-                        .is_ok();
-                    return Ok(Rc::new(RObject::boolean(ok)));
-                }
-            }
-            Ok(Rc::new(RObject::boolean(false)))
-        }),
-    );
-
-    // set_clipboard(text) / clipboard_set(text): OSクリップボード（ヘッドレス時は内部バッファ）にテキストをコピー
-    let set_clip_fn = Rc::new(move |_vm: &mut VM, args: &[Rc<RObject>]| -> Result<Rc<RObject>, mrubyedge::Error> {
-        let text = args
-            .first()
-            .and_then(|v| match &v.value {
-                RValue::String(s, _) => Some(String::from_utf8_lossy(&s.borrow()).to_string()),
-                RValue::Symbol(sym) => Some(sym.name.to_string()),
-                _ => String::try_from(v.as_ref()).ok(),
-            })
-            .unwrap_or_default();
-        CLIPBOARD_BUFFER.with(|buf| {
-            *buf.borrow_mut() = text.clone();
-        });
-        if !headless {
-            miniquad::window::clipboard_set(&text);
-        }
-        Ok(Rc::new(RObject::boolean(true)))
-    });
-    let set_clip_1 = set_clip_fn.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "set_clipboard",
-        Box::new(move |vm, args| set_clip_1(vm, args)),
-    );
-    let set_clip_2 = set_clip_fn;
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "clipboard_set",
-        Box::new(move |vm, args| set_clip_2(vm, args)),
-    );
-
-    // get_clipboard / clipboard_get: クリップボード（または内部バッファ）からテキストを取得
-    let get_clip_fn = Rc::new(move |_vm: &mut VM, _args: &[Rc<RObject>]| -> Result<Rc<RObject>, mrubyedge::Error> {
-        let text = if !headless {
-            miniquad::window::clipboard_get()
-                .unwrap_or_else(|| CLIPBOARD_BUFFER.with(|buf| buf.borrow().clone()))
-        } else {
-            CLIPBOARD_BUFFER.with(|buf| buf.borrow().clone())
-        };
-        Ok(Rc::new(RObject::string(text)))
-    });
-    let get_clip_1 = get_clip_fn.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "get_clipboard",
-        Box::new(move |vm, args| get_clip_1(vm, args)),
-    );
-    let get_clip_2 = get_clip_fn;
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "clipboard_get",
-        Box::new(move |vm, args| get_clip_2(vm, args)),
-    );
-
-    // key_chars: このフレームに入力された印字可能文字を文字列として返す（日本語・IME入力含む）
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "key_chars",
-        Box::new(move |_vm, _args| {
-            let mut out = String::new();
+                .unwrap_or_default();
+            CLIPBOARD_BUFFER.with(|buf| {
+                *buf.borrow_mut() = text.clone();
+            });
             if !headless {
-                while let Some(ch) = get_char_pressed() {
-                    if !ch.is_control() {
-                        out.push(ch);
-                    }
-                }
+                miniquad::window::clipboard_set(&text);
             }
-            Ok(Rc::new(RObject::string(out)))
-        }),
-    );
+            Ok(Rc::new(RObject::boolean(true)))
+        });
+        let set_clip_1 = set_clip_fn.clone();
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "set_clipboard",
+            Box::new(move |vm, args| set_clip_1(vm, args)),
+        );
+        let set_clip_2 = set_clip_fn;
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "clipboard_set",
+            Box::new(move |vm, args| set_clip_2(vm, args)),
+        );
 
-    // llm_edit_sprite_start(w, h, label, current_grid, palette_info, prompt)
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "llm_edit_sprite_start",
-        Box::new(move |_vm, args| {
-            let w = arg_i32(args, 0, 16).max(1) as usize;
-            let h = arg_i32(args, 1, 16).max(1) as usize;
-            let label = args
-                .get(2)
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            let current_grid = args
-                .get(3)
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            let palette_info = args
-                .get(4)
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
-            let prompt = args
-                .get(5)
-                .and_then(|v| String::try_from(v.as_ref()).ok())
-                .unwrap_or_default();
+        // get_clipboard / clipboard_get: クリップボード（または内部バッファ）からテキストを取得
+        let get_clip_fn = Rc::new(move |_vm: &mut VM, _args: &[Rc<RObject>]| -> Result<Rc<RObject>, mrubyedge::Error> {
+            let text = if !headless {
+                miniquad::window::clipboard_get()
+                    .unwrap_or_else(|| CLIPBOARD_BUFFER.with(|buf| buf.borrow().clone()))
+            } else {
+                CLIPBOARD_BUFFER.with(|buf| buf.borrow().clone())
+            };
+            Ok(Rc::new(RObject::string(text)))
+        });
+        let get_clip_1 = get_clip_fn.clone();
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "get_clipboard",
+            Box::new(move |vm, args| get_clip_1(vm, args)),
+        );
+        let get_clip_2 = get_clip_fn;
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "clipboard_get",
+            Box::new(move |vm, args| get_clip_2(vm, args)),
+        );
 
-            if prompt.trim().is_empty() {
-                return Ok(make_symbol_hash(vec![
-                    ("ok", Rc::new(RObject::boolean(false))),
-                    (
-                        "error",
-                        Rc::new(RObject::string("Prompt is empty.".to_string())),
-                    ),
-                ]));
-            }
-
-            if headless {
-                return Ok(make_symbol_hash(vec![
-                    ("ok", Rc::new(RObject::boolean(false))),
-                    (
-                        "error",
-                        Rc::new(RObject::string(
-                            "LLM edit is disabled in headless mode.".to_string(),
-                        )),
-                    ),
-                ]));
-            }
-
-            #[cfg(target_arch = "wasm32")]
-            {
-                return Ok(make_symbol_hash(vec![
-                    ("ok", Rc::new(RObject::boolean(false))),
-                    (
-                        "error",
-                        Rc::new(RObject::string(
-                            "LLM edit is not supported on WASM.".to_string(),
-                        )),
-                    ),
-                ]));
-            }
-
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let provider = match llm::resolve_llm_provider(None, None) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        return Ok(make_symbol_hash(vec![
-                            ("ok", Rc::new(RObject::boolean(false))),
-                            ("error", Rc::new(RObject::string(e))),
-                        ]));
-                    }
-                };
-                let job_id =
-                    LLM_SPRITE_NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if let Ok(mut map) = llm_sprite_jobs().lock() {
-                    map.insert(job_id, LlmSpriteEditJob::Pending);
-                }
-                std::thread::spawn(move || {
-                    let res = llm::edit_sprite_with_provider(
-                        &provider,
-                        w,
-                        h,
-                        &label,
-                        &current_grid,
-                        &palette_info,
-                        &prompt,
-                    );
-                    if let Ok(mut map) = llm_sprite_jobs().lock() {
-                        if map.contains_key(&job_id) {
-                            map.insert(job_id, LlmSpriteEditJob::Done(res));
+        // key_chars: このフレームに入力された印字可能文字を文字列として返す（日本語・IME入力含む）
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "key_chars",
+            Box::new(move |_vm, _args| {
+                let mut out = String::new();
+                if !headless {
+                    while let Some(ch) = get_char_pressed() {
+                        if !ch.is_control() {
+                            out.push(ch);
                         }
                     }
-                });
-                Ok(make_symbol_hash(vec![
-                    ("ok", Rc::new(RObject::boolean(true))),
-                    ("id", Rc::new(RObject::integer(job_id as i64))),
-                ]))
-            }
-        }),
-    );
+                }
+                Ok(Rc::new(RObject::string(out)))
+            }),
+        );
 
-    // llm_edit_sprite_poll(job_id)
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "llm_edit_sprite_poll",
-        Box::new(move |_vm, args| {
-            let job_id = arg_i32(args, 0, 0) as u64;
-            let mut map = match llm_sprite_jobs().lock() {
-                Ok(m) => m,
-                Err(_) => {
+        // llm_edit_sprite_start(w, h, label, current_grid, palette_info, prompt)
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "llm_edit_sprite_start",
+            Box::new(move |_vm, args| {
+                let w = arg_i32(args, 0, 16).max(1) as usize;
+                let h = arg_i32(args, 1, 16).max(1) as usize;
+                let label = args
+                    .get(2)
+                    .and_then(|v| String::try_from(v.as_ref()).ok())
+                    .unwrap_or_default();
+                let current_grid = args
+                    .get(3)
+                    .and_then(|v| String::try_from(v.as_ref()).ok())
+                    .unwrap_or_default();
+                let palette_info = args
+                    .get(4)
+                    .and_then(|v| String::try_from(v.as_ref()).ok())
+                    .unwrap_or_default();
+                let prompt = args
+                    .get(5)
+                    .and_then(|v| String::try_from(v.as_ref()).ok())
+                    .unwrap_or_default();
+
+                if prompt.trim().is_empty() {
                     return Ok(make_symbol_hash(vec![
-                        ("status", Rc::new(RObject::string("error".to_string()))),
+                        ("ok", Rc::new(RObject::boolean(false))),
                         (
                             "error",
-                            Rc::new(RObject::string("Lock poisoned".to_string())),
+                            Rc::new(RObject::string("Prompt is empty.".to_string())),
                         ),
                     ]));
                 }
-            };
-            match map.get(&job_id) {
-                Some(LlmSpriteEditJob::Pending) => Ok(make_symbol_hash(vec![(
-                    "status",
-                    Rc::new(RObject::string("pending".to_string())),
-                )])),
-                Some(LlmSpriteEditJob::Done(_)) => {
-                    let done = map.remove(&job_id);
-                    match done {
-                        Some(LlmSpriteEditJob::Done(Ok(grid))) => Ok(make_symbol_hash(vec![
-                            ("status", Rc::new(RObject::string("done".to_string()))),
-                            ("grid", Rc::new(RObject::string(grid))),
-                        ])),
-                        Some(LlmSpriteEditJob::Done(Err(e))) => Ok(make_symbol_hash(vec![
-                            ("status", Rc::new(RObject::string("error".to_string()))),
-                            ("error", Rc::new(RObject::string(e))),
-                        ])),
-                        _ => Ok(make_symbol_hash(vec![(
-                            "status",
-                            Rc::new(RObject::string("error".to_string())),
-                        )])),
-                    }
-                }
-                None => Ok(make_symbol_hash(vec![
-                    ("status", Rc::new(RObject::string("error".to_string()))),
-                    (
-                        "error",
-                        Rc::new(RObject::string("Unknown or cancelled job".to_string())),
-                    ),
-                ])),
-            }
-        }),
-    );
 
-    // llm_edit_sprite_cancel(job_id)
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "llm_edit_sprite_cancel",
-        Box::new(move |_vm, args| {
-            let job_id = arg_i32(args, 0, 0) as u64;
-            if let Ok(mut map) = llm_sprite_jobs().lock() {
-                map.remove(&job_id);
-            }
-            Ok(Rc::new(RObject::boolean(true)))
-        }),
-    );
+                if headless {
+                    return Ok(make_symbol_hash(vec![
+                        ("ok", Rc::new(RObject::boolean(false))),
+                        (
+                            "error",
+                            Rc::new(RObject::string(
+                                "LLM edit is disabled in headless mode.".to_string(),
+                            )),
+                        ),
+                    ]));
+                }
+
+                #[cfg(target_arch = "wasm32")]
+                {
+                    return Ok(make_symbol_hash(vec![
+                        ("ok", Rc::new(RObject::boolean(false))),
+                        (
+                            "error",
+                            Rc::new(RObject::string(
+                                "LLM edit is not supported on WASM.".to_string(),
+                            )),
+                        ),
+                    ]));
+                }
+
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let provider = match llm::resolve_llm_provider(None, None) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return Ok(make_symbol_hash(vec![
+                                ("ok", Rc::new(RObject::boolean(false))),
+                                ("error", Rc::new(RObject::string(e))),
+                            ]));
+                        }
+                    };
+                    let job_id =
+                        LLM_SPRITE_NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if let Ok(mut map) = llm_sprite_jobs().lock() {
+                        map.insert(job_id, LlmSpriteEditJob::Pending);
+                    }
+                    std::thread::spawn(move || {
+                        let res = llm::edit_sprite_with_provider(
+                            &provider,
+                            w,
+                            h,
+                            &label,
+                            &current_grid,
+                            &palette_info,
+                            &prompt,
+                        );
+                        if let Ok(mut map) = llm_sprite_jobs().lock() {
+                            if map.contains_key(&job_id) {
+                                map.insert(job_id, LlmSpriteEditJob::Done(res));
+                            }
+                        }
+                    });
+                    Ok(make_symbol_hash(vec![
+                        ("ok", Rc::new(RObject::boolean(true))),
+                        ("id", Rc::new(RObject::integer(job_id as i64))),
+                    ]))
+                }
+            }),
+        );
+
+        // llm_edit_sprite_poll(job_id)
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "llm_edit_sprite_poll",
+            Box::new(move |_vm, args| {
+                let job_id = arg_i32(args, 0, 0) as u64;
+                let mut map = match llm_sprite_jobs().lock() {
+                    Ok(m) => m,
+                    Err(_) => {
+                        return Ok(make_symbol_hash(vec![
+                            ("status", Rc::new(RObject::string("error".to_string()))),
+                            (
+                                "error",
+                                Rc::new(RObject::string("Lock poisoned".to_string())),
+                            ),
+                        ]));
+                    }
+                };
+                match map.get(&job_id) {
+                    Some(LlmSpriteEditJob::Pending) => Ok(make_symbol_hash(vec![(
+                        "status",
+                        Rc::new(RObject::string("pending".to_string())),
+                    )])),
+                    Some(LlmSpriteEditJob::Done(_)) => {
+                        let done = map.remove(&job_id);
+                        match done {
+                            Some(LlmSpriteEditJob::Done(Ok(grid))) => Ok(make_symbol_hash(vec![
+                                ("status", Rc::new(RObject::string("done".to_string()))),
+                                ("grid", Rc::new(RObject::string(grid))),
+                            ])),
+                            Some(LlmSpriteEditJob::Done(Err(e))) => Ok(make_symbol_hash(vec![
+                                ("status", Rc::new(RObject::string("error".to_string()))),
+                                ("error", Rc::new(RObject::string(e))),
+                            ])),
+                            _ => Ok(make_symbol_hash(vec![(
+                                "status",
+                                Rc::new(RObject::string("error".to_string())),
+                            )])),
+                        }
+                    }
+                    None => Ok(make_symbol_hash(vec![
+                        ("status", Rc::new(RObject::string("error".to_string()))),
+                        (
+                            "error",
+                            Rc::new(RObject::string("Unknown or cancelled job".to_string())),
+                        ),
+                    ])),
+                }
+            }),
+        );
+
+        // llm_edit_sprite_cancel(job_id)
+        mrb_define_cmethod(
+            vm,
+            obj_class.clone(),
+            "llm_edit_sprite_cancel",
+            Box::new(move |_vm, args| {
+                let job_id = arg_i32(args, 0, 0) as u64;
+                if let Ok(mut map) = llm_sprite_jobs().lock() {
+                    map.remove(&job_id);
+                }
+                Ok(Rc::new(RObject::boolean(true)))
+            }),
+        );
+    }
 
     register_shape_api(vm, draw_state.clone(), surfaces.clone(), headless);
 
@@ -12040,154 +11218,6 @@ fn register_engine_api(
                     }
                 }
                 Ok(Rc::new(RObject::nil()))
-            }),
-        );
-        let banks_for_headless_update = banks.clone();
-        mrb_define_cmethod(
-            vm,
-            obj_class.clone(),
-            "update_bank",
-            Box::new(move |_vm, args| {
-                let bank_id = arg_i32(args, 0, 0);
-                if let Some(second) = args.get(1)
-                    && let RValue::Array(ref ary_cell) = second.value
-                {
-                    let ary = ary_cell.borrow();
-                    let mut pixels = Vec::with_capacity(ary.len());
-                    for val in ary.iter() {
-                        match &val.value {
-                            RValue::Integer(c) if (0..=15).contains(c) => pixels.push(Some(*c as u8)),
-                            _ => pixels.push(None),
-                        }
-                    }
-                    let mut banks_mut = banks_for_headless_update.borrow_mut();
-                    let bank = banks_mut.entry(bank_id).or_insert_with(|| BankData::new(bank_id));
-                    bank.update_pixels(&pixels);
-                    return Ok(Rc::new(RObject::boolean(true)));
-                }
-                Ok(Rc::new(RObject::boolean(false)))
-            }),
-        );
-        let banks_for_headless_set_pixel = banks.clone();
-        mrb_define_cmethod(
-            vm,
-            obj_class.clone(),
-            "set_bank_pixel",
-            Box::new(move |_vm, args| {
-                let bank_id = arg_i32(args, 0, 0);
-                let x = arg_i32(args, 1, 0);
-                let y = arg_i32(args, 2, 0);
-                let col = match args.get(3).map(|v| &v.value) {
-                    Some(RValue::Integer(c)) if (0..=15).contains(c) => Some(*c as u8),
-                    _ => None,
-                };
-                if x >= 0 && x < BANK_WIDTH as i32 && y >= 0 && y < BANK_HEIGHT as i32 {
-                    let mut banks_mut = banks_for_headless_set_pixel.borrow_mut();
-                    let bank = banks_mut.entry(bank_id).or_insert_with(|| BankData::new(bank_id));
-                    bank.set_pixel(x as usize, y as usize, col);
-                    return Ok(Rc::new(RObject::boolean(true)));
-                }
-                Ok(Rc::new(RObject::boolean(false)))
-            }),
-        );
-        let banks_for_headless_update_rect = banks.clone();
-        mrb_define_cmethod(
-            vm,
-            obj_class.clone(),
-            "update_bank_rect",
-            Box::new(move |_vm, args| {
-                let bank_id = arg_i32(args, 0, 0);
-                let x = arg_i32(args, 1, 0).max(0) as usize;
-                let y = arg_i32(args, 2, 0).max(0) as usize;
-                let w = arg_i32(args, 3, 32).max(1) as usize;
-                let h = arg_i32(args, 4, 32).max(1) as usize;
-                if let Some(sixth) = args.get(5)
-                    && let RValue::Array(ref ary_cell) = sixth.value
-                {
-                    let ary = ary_cell.borrow();
-                    let mut pixels = Vec::with_capacity(ary.len());
-                    for val in ary.iter() {
-                        match &val.value {
-                            RValue::Integer(c) if (0..=15).contains(c) => pixels.push(Some(*c as u8)),
-                            _ => pixels.push(None),
-                        }
-                    }
-                    let mut banks_mut = banks_for_headless_update_rect.borrow_mut();
-                    let bank = banks_mut.entry(bank_id).or_insert_with(|| BankData::new(bank_id));
-                    bank.update_rect(x, y, w, h, &pixels);
-                    return Ok(Rc::new(RObject::boolean(true)));
-                }
-                Ok(Rc::new(RObject::boolean(false)))
-            }),
-        );
-        let banks_for_headless_get_rect = banks.clone();
-        mrb_define_cmethod(
-            vm,
-            obj_class.clone(),
-            "get_bank_rect",
-            Box::new(move |_vm, args| {
-                let bank_id = arg_i32(args, 0, 0);
-                let x = arg_i32(args, 1, 0).max(0) as usize;
-                let y = arg_i32(args, 2, 0).max(0) as usize;
-                let w = arg_i32(args, 3, 32).max(1) as usize;
-                let h = arg_i32(args, 4, 32).max(1) as usize;
-                let banks_ref = banks_for_headless_get_rect.borrow();
-                let rect_pixels = if let Some(bank) = banks_ref.get(&bank_id) {
-                    bank.get_rect(x, y, w, h)
-                } else {
-                    vec![None; w * h]
-                };
-                let ary: Vec<Rc<RObject>> = rect_pixels
-                    .into_iter()
-                    .map(|opt| match opt {
-                        Some(c) => Rc::new(RObject::integer(c as i64)),
-                        None => Rc::new(RObject::nil()),
-                    })
-                    .collect();
-                Ok(Rc::new(RObject::array(ary)))
-            }),
-        );
-        let banks_for_headless_get_pixel = banks.clone();
-        mrb_define_cmethod(
-            vm,
-            obj_class.clone(),
-            "get_bank_pixel",
-            Box::new(move |_vm, args| {
-                let bank_id = arg_i32(args, 0, 0);
-                let x = arg_i32(args, 1, 0);
-                let y = arg_i32(args, 2, 0);
-                if x >= 0 && x < BANK_WIDTH as i32 && y >= 0 && y < BANK_HEIGHT as i32 {
-                    let banks_ref = banks_for_headless_get_pixel.borrow();
-                    if let Some(bank) = banks_ref.get(&bank_id) {
-                        if let Some(col) = bank.get_pixel(x as usize, y as usize) {
-                            return Ok(Rc::new(RObject::integer(col as i64)));
-                        }
-                    }
-                }
-                Ok(Rc::new(RObject::nil()))
-            }),
-        );
-        let banks_for_headless_get_pixels = banks.clone();
-        mrb_define_cmethod(
-            vm,
-            obj_class.clone(),
-            "get_bank_pixels",
-            Box::new(move |_vm, args| {
-                let bank_id = arg_i32(args, 0, 0);
-                let banks_ref = banks_for_headless_get_pixels.borrow();
-                let pixels = if let Some(bank) = banks_ref.get(&bank_id) {
-                    bank.get_pixels()
-                } else {
-                    vec![None; BANK_PIXELS]
-                };
-                let ary: Vec<Rc<RObject>> = pixels
-                    .into_iter()
-                    .map(|opt| match opt {
-                        Some(c) => Rc::new(RObject::integer(c as i64)),
-                        None => Rc::new(RObject::nil()),
-                    })
-                    .collect();
-                Ok(Rc::new(RObject::array(ary)))
             }),
         );
         // spr_id(name, frame = 0, loop = true)
@@ -12778,25 +11808,6 @@ fn register_engine_api(
             "fps",
             Box::new(|_vm, _args| Ok(Rc::new(RObject::integer(60)))),
         );
-        let banks_for_headless_bank_size = banks.clone();
-        mrb_define_cmethod(
-            vm,
-            obj_class.clone(),
-            "bank_size",
-            Box::new(move |_vm, args| {
-                let bank_id = arg_i32(args, 0, 0);
-                let banks_ref = banks_for_headless_bank_size.borrow();
-                let (w, h) = if let Some(bank) = banks_ref.get(&bank_id) {
-                    (bank.sheet_width as i64, bank.sheet_height as i64)
-                } else {
-                    (BANK_WIDTH as i64, BANK_HEIGHT as i64)
-                };
-                Ok(Rc::new(RObject::array(vec![
-                    Rc::new(RObject::integer(w)),
-                    Rc::new(RObject::integer(h)),
-                ])))
-            }),
-        );
         mrb_define_cmethod(
             vm,
             obj_class.clone(),
@@ -12914,166 +11925,6 @@ fn register_engine_api(
                 );
             }
             Ok(Rc::new(RObject::nil()))
-        }),
-    );
-
-    // update_bank(bank_id, pixels): ランタイム内のバンクデータを更新し、テクスチャを再構築
-    let banks_for_update = banks.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "update_bank",
-        Box::new(move |_vm, args| {
-            let bank_id = arg_i32(args, 0, 0);
-            if let Some(second) = args.get(1)
-                && let RValue::Array(ref ary_cell) = second.value
-            {
-                let ary = ary_cell.borrow();
-                let mut pixels = Vec::with_capacity(ary.len());
-                for val in ary.iter() {
-                    match &val.value {
-                        RValue::Integer(c) if (0..=15).contains(c) => pixels.push(Some(*c as u8)),
-                        _ => pixels.push(None),
-                    }
-                }
-                let mut banks_mut = banks_for_update.borrow_mut();
-                let bank = banks_mut.entry(bank_id).or_insert_with(|| BankData::new(bank_id));
-                bank.update_pixels(&pixels);
-                return Ok(Rc::new(RObject::boolean(true)));
-            }
-            Ok(Rc::new(RObject::boolean(false)))
-        }),
-    );
-
-    // set_bank_pixel(bank_id, x, y, col): 1ピクセルを即座に更新 (描画時に自動テクスチャ更新)
-    let banks_for_set_pixel = banks.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "set_bank_pixel",
-        Box::new(move |_vm, args| {
-            let bank_id = arg_i32(args, 0, 0);
-            let x = arg_i32(args, 1, 0);
-            let y = arg_i32(args, 2, 0);
-            let col = match args.get(3).map(|v| &v.value) {
-                Some(RValue::Integer(c)) if (0..=15).contains(c) => Some(*c as u8),
-                _ => None,
-            };
-            if x >= 0 && x < BANK_WIDTH as i32 && y >= 0 && y < BANK_HEIGHT as i32 {
-                let mut banks_mut = banks_for_set_pixel.borrow_mut();
-                let bank = banks_mut.entry(bank_id).or_insert_with(|| BankData::new(bank_id));
-                bank.set_pixel(x as usize, y as usize, col);
-                return Ok(Rc::new(RObject::boolean(true)));
-            }
-            Ok(Rc::new(RObject::boolean(false)))
-        }),
-    );
-
-    // update_bank_rect(bank_id, x, y, w, h, pixels): 矩形領域ピクセル配列で部分更新 (描画時に自動テクスチャ更新)
-    let banks_for_update_rect = banks.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "update_bank_rect",
-        Box::new(move |_vm, args| {
-            let bank_id = arg_i32(args, 0, 0);
-            let x = arg_i32(args, 1, 0).max(0) as usize;
-            let y = arg_i32(args, 2, 0).max(0) as usize;
-            let w = arg_i32(args, 3, 32).max(1) as usize;
-            let h = arg_i32(args, 4, 32).max(1) as usize;
-            if let Some(sixth) = args.get(5)
-                && let RValue::Array(ref ary_cell) = sixth.value
-            {
-                let ary = ary_cell.borrow();
-                let mut pixels = Vec::with_capacity(ary.len());
-                for val in ary.iter() {
-                    match &val.value {
-                        RValue::Integer(c) if (0..=15).contains(c) => pixels.push(Some(*c as u8)),
-                        _ => pixels.push(None),
-                    }
-                }
-                let mut banks_mut = banks_for_update_rect.borrow_mut();
-                let bank = banks_mut.entry(bank_id).or_insert_with(|| BankData::new(bank_id));
-                bank.update_rect(x, y, w, h, &pixels);
-                return Ok(Rc::new(RObject::boolean(true)));
-            }
-            Ok(Rc::new(RObject::boolean(false)))
-        }),
-    );
-
-    // get_bank_rect(bank_id, x, y, w, h): 矩形領域のピクセル配列を取得 ([Option<u8>])
-    let banks_for_get_rect = banks.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "get_bank_rect",
-        Box::new(move |_vm, args| {
-            let bank_id = arg_i32(args, 0, 0);
-            let x = arg_i32(args, 1, 0).max(0) as usize;
-            let y = arg_i32(args, 2, 0).max(0) as usize;
-            let w = arg_i32(args, 3, 32).max(1) as usize;
-            let h = arg_i32(args, 4, 32).max(1) as usize;
-            let banks_ref = banks_for_get_rect.borrow();
-            let rect_pixels = if let Some(bank) = banks_ref.get(&bank_id) {
-                bank.get_rect(x, y, w, h)
-            } else {
-                vec![None; w * h]
-            };
-            let ary: Vec<Rc<RObject>> = rect_pixels
-                .into_iter()
-                .map(|opt| match opt {
-                    Some(c) => Rc::new(RObject::integer(c as i64)),
-                    None => Rc::new(RObject::nil()),
-                })
-                .collect();
-            Ok(Rc::new(RObject::array(ary)))
-        }),
-    );
-
-    // get_bank_pixel(bank_id, x, y): 1ピクセルのカラー番号 (0..15 または nil) を取得
-    let banks_for_get_pixel = banks.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "get_bank_pixel",
-        Box::new(move |_vm, args| {
-            let bank_id = arg_i32(args, 0, 0);
-            let x = arg_i32(args, 1, 0);
-            let y = arg_i32(args, 2, 0);
-            if x >= 0 && x < BANK_WIDTH as i32 && y >= 0 && y < BANK_HEIGHT as i32 {
-                let banks_ref = banks_for_get_pixel.borrow();
-                if let Some(bank) = banks_ref.get(&bank_id) {
-                    if let Some(col) = bank.get_pixel(x as usize, y as usize) {
-                        return Ok(Rc::new(RObject::integer(col as i64)));
-                    }
-                }
-            }
-            Ok(Rc::new(RObject::nil()))
-        }),
-    );
-
-    // get_bank_pixels(bank_id): 256x256 の全ピクセル配列 (65536要素) を取得
-    let banks_for_get_pixels = banks.clone();
-    mrb_define_cmethod(
-        vm,
-        obj_class.clone(),
-        "get_bank_pixels",
-        Box::new(move |_vm, args| {
-            let bank_id = arg_i32(args, 0, 0);
-            let banks_ref = banks_for_get_pixels.borrow();
-            let pixels = if let Some(bank) = banks_ref.get(&bank_id) {
-                bank.get_pixels()
-            } else {
-                vec![None; BANK_PIXELS]
-            };
-            let ary: Vec<Rc<RObject>> = pixels
-                .into_iter()
-                .map(|opt| match opt {
-                    Some(c) => Rc::new(RObject::integer(c as i64)),
-                    None => Rc::new(RObject::nil()),
-                })
-                .collect();
-            Ok(Rc::new(RObject::array(ary)))
         }),
     );
 
@@ -14327,6 +13178,7 @@ pub struct GameRuntime {
     initial_tail_maps: HashMap<String, Tilemap>,
     headless: bool,
     no_draw: bool,
+    internal_editor_mode: bool,
     base_dir: Option<std::path::PathBuf>,
     ephemeral_save_unless_env: bool,
 }
@@ -14405,6 +13257,26 @@ impl GameRuntime {
         )
     }
 
+    pub fn new_internal_editor(
+        tail_data: &str,
+        mrb_bytes: &[u8],
+        headless: bool,
+        script_args: &[String],
+    ) -> Result<Self, ScriptError> {
+        let named_args = extract_named_args_from_positional(script_args);
+        Self::new_with_full_options(
+            tail_data,
+            mrb_bytes,
+            headless,
+            script_args,
+            &named_args,
+            None,
+            false,
+            false,
+            true,
+        )
+    }
+
     pub fn new_with_named_args_and_no_draw(
         tail_data: &str,
         mrb_bytes: &[u8],
@@ -14414,6 +13286,30 @@ impl GameRuntime {
         base_dir: Option<&std::path::Path>,
         ephemeral_save_unless_env: bool,
         no_draw: bool,
+    ) -> Result<Self, ScriptError> {
+        Self::new_with_full_options(
+            tail_data,
+            mrb_bytes,
+            headless,
+            script_args,
+            named_args,
+            base_dir,
+            ephemeral_save_unless_env,
+            no_draw,
+            false,
+        )
+    }
+
+    fn new_with_full_options(
+        tail_data: &str,
+        mrb_bytes: &[u8],
+        headless: bool,
+        script_args: &[String],
+        named_args: &std::collections::BTreeMap<String, String>,
+        base_dir: Option<&std::path::Path>,
+        ephemeral_save_unless_env: bool,
+        no_draw: bool,
+        internal_editor_mode: bool,
     ) -> Result<Self, ScriptError> {
         let (mut sprites_map, mut banks_map, palettes_map, sprite_names_map) =
             parse_tail_resources_full(tail_data, base_dir);
@@ -14433,7 +13329,7 @@ impl GameRuntime {
             .map_err(|e| format!("Failed to open VM: {:?}", e))?;
         register_mrubyedge_compat(&mut vm)?;
 
-        register_args_and_env_api(&mut vm, script_args, named_args);
+        register_args_api(&mut vm, script_args, named_args);
 
         if !headless {
             for sprite in sprites_map.values_mut() {
@@ -14509,6 +13405,7 @@ impl GameRuntime {
             trace_state.clone(),
             stats_collector.clone(),
             headless,
+            internal_editor_mode,
         );
         register_sound_api(&mut vm, sound_bank.clone());
         register_save_api(&mut vm, save_store.clone());
@@ -14586,6 +13483,7 @@ impl GameRuntime {
             initial_tail_maps,
             headless,
             no_draw,
+            internal_editor_mode,
             base_dir: base_dir.map(|p| p.to_path_buf()),
             ephemeral_save_unless_env,
         })
@@ -14605,7 +13503,7 @@ impl GameRuntime {
 
     /// ランタイムを初期状態から再生成してリスタートする（トップレベルを再実行し、グローバル変数も初期化）
     pub fn restart(&mut self, tail_data: &str, mrb_bytes: &[u8]) -> Result<(), ScriptError> {
-        let new_rt = Self::new_with_named_args_and_no_draw(
+        let new_rt = Self::new_with_full_options(
             tail_data,
             mrb_bytes,
             self.headless,
@@ -14614,6 +13512,7 @@ impl GameRuntime {
             self.base_dir.as_deref(),
             self.ephemeral_save_unless_env,
             self.no_draw,
+            self.internal_editor_mode,
         )?;
         if *self.config.borrow() != AppConfig::default() {
             let cfg = self.config.borrow().clone();
@@ -14658,7 +13557,7 @@ impl GameRuntime {
             .map_err(|e| format!("Failed to open VM on reload: {:?}", e))?;
         register_mrubyedge_compat(&mut new_vm)?;
 
-        register_args_and_env_api(&mut new_vm, &self.script_args, &self.named_args);
+        register_args_api(&mut new_vm, &self.script_args, &self.named_args);
 
         // リロード前に再生中だった BGM を記録（トップレベルの `music(...)` 呼び出しで再スタートさせないため）
         let (prev_music_key, prev_music_spec, prev_pending_len) = {
@@ -14709,6 +13608,7 @@ impl GameRuntime {
             self.trace_state.clone(),
             self.stats_collector.clone(),
             self.headless,
+            self.internal_editor_mode,
         );
         register_sound_api(&mut new_vm, self.sound_bank.clone());
         register_save_api(&mut new_vm, self.save_store.clone());
@@ -14866,6 +13766,7 @@ impl GameRuntime {
             self.trace_state.clone(),
             self.stats_collector.clone(),
             self.headless,
+            self.internal_editor_mode,
         );
         register_save_api(&mut new_vm, self.save_store.clone());
 
@@ -16874,12 +15775,23 @@ async fn run_embedded_game_with_args(
     tail_data: String,
     mrb_bytes: Vec<u8>,
     script_args: Vec<String>,
+    internal_editor_mode: bool,
 ) {
-    let mut runtime = match GameRuntime::new_with_args(&tail_data, &mrb_bytes, false, &script_args) {
-        Ok(rt) => rt,
-        Err(e) => {
-            eprintln!("{}", e.full_message);
-            return;
+    let mut runtime = if internal_editor_mode {
+        match GameRuntime::new_internal_editor(&tail_data, &mrb_bytes, false, &script_args) {
+            Ok(rt) => rt,
+            Err(e) => {
+                eprintln!("{}", e.full_message);
+                return;
+            }
+        }
+    } else {
+        match GameRuntime::new_with_args(&tail_data, &mrb_bytes, false, &script_args) {
+            Ok(rt) => rt,
+            Err(e) => {
+                eprintln!("{}", e.full_message);
+                return;
+            }
         }
     };
 
@@ -16904,7 +15816,12 @@ async fn run_embedded_game_with_args(
         }
 
         if is_restart_key_pressed() || runtime.is_restart_requested() {
-            match GameRuntime::new_with_args(&tail_data, &mrb_bytes, false, &script_args) {
+            let restart_res = if internal_editor_mode {
+                GameRuntime::new_internal_editor(&tail_data, &mrb_bytes, false, &script_args)
+            } else {
+                GameRuntime::new_with_args(&tail_data, &mrb_bytes, false, &script_args)
+            };
+            match restart_res {
                 Ok(mut new_rt) => {
                     new_rt.preload_audio().await;
                     reload_banner_text = "RESTARTED".to_string();
@@ -17763,18 +16680,9 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        cli::CliAction::Edit { kind, target_path } => {
-            if kind == cli::EditorKind::All {
-                let _ = cli::spawn_editor_processes(cli::EditorKind::Tilemap, &target_path);
-            }
-            let (editor_src, editor_filename) = match kind {
-                cli::EditorKind::Sprite | cli::EditorKind::All => {
-                    (cli::EMBEDDED_SPRITE_EDITOR, "sprite_editor.rb")
-                }
-                cli::EditorKind::Tilemap => {
-                    (cli::EMBEDDED_TILEMAP_EDITOR, "tilemap_editor.rb")
-                }
-            };
+        cli::CliAction::Edit { target_path } => {
+            let editor_src = cli::EMBEDDED_SPRITE_EDITOR;
+            let editor_filename = "sprite_editor.rb";
             let (tail_data, mrb_bytes) =
                 match cli::compile_ruby_script_str_with_filename(editor_src, Some(editor_filename)) {
                     Ok(res) => res,
@@ -17792,7 +16700,7 @@ fn main() {
                     parsed_cfg.window_width(),
                     parsed_cfg.window_height(),
                 ),
-                run_embedded_game_with_args(tail_data, mrb_bytes, args),
+                run_embedded_game_with_args(tail_data, mrb_bytes, args, true),
             );
         }
         cli::CliAction::Check {
@@ -18166,59 +17074,6 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        cli::CliAction::RunWithEdit {
-            script_path,
-            script_args,
-            named_args,
-            editor_kind,
-        } => {
-            let _editor_children = cli::spawn_editor_processes(editor_kind, &script_path);
-            let compile_res = cli::compile_ruby_script_file(&script_path);
-            let initial_error = match &compile_res {
-                Ok(_) => None,
-                Err(err) => {
-                    eprintln!("[uk run] Initial compilation error in `{}`:\n{}", script_path.display(), err);
-                    Some(ScriptError {
-                        title: "Syntax / Compilation Error".to_string(),
-                        backtrace: Vec::new(),
-                        full_message: err.clone(),
-                    })
-                }
-            };
-            let (initial_source, tail_data, mrb_bytes) = compile_res.unwrap_or_else(|_| (String::new(), String::new(), Vec::new()));
-            let parsed_cfg = parse_config_from_source(&initial_source);
-            let title = if parsed_cfg.title != "Usakame Retro Engine" {
-                parsed_cfg.title.clone()
-            } else {
-                format!("Usakame - {}", script_path.display())
-            };
-            macroquad::Window::from_config(
-                window_conf_with_title_and_size(&title, parsed_cfg.window_width(), parsed_cfg.window_height()),
-                run_native_with_hot_reload(
-                    script_path,
-                    script_args,
-                    named_args,
-                    initial_source,
-                    tail_data,
-                    mrb_bytes,
-                    initial_error,
-                    None,
-                    false,
-                    false,
-                    10,
-                    1,
-                    15,
-                    false,
-                    None,
-                    None,
-                    None,
-                    None,
-                    Vec::new(),
-                    Vec::new(),
-                    2,
-                ),
-            );
-        }
         cli::CliAction::Run {
             script_path,
             script_args,
@@ -18291,7 +17146,7 @@ fn main() {
         } => {
             macroquad::Window::from_config(
                 window_conf_with_title(&title),
-                run_embedded_game_with_args(tail_data, mrb_bytes, Vec::new()),
+                run_embedded_game_with_args(tail_data, mrb_bytes, Vec::new(), false),
             );
         }
     }

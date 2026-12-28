@@ -20,7 +20,8 @@ Usakame は **mrubyedge v2.2.0（`ruby-compat` 有効）** を採用していま
 | `hash.select` / `reject`（Hash 返却版） | Enumerable 経由のため配列返却になる | 手動ループ（`res = {}; hash.each { \|k, v\| res[k] = v if ... }`）または `keep_if` |
 | `sleep(sec)` | 未実装 | ゲームループ内のフレームカウンタやタイマー変数で管理 |
 | `Time.now` | 未実装 | フレーム数（毎フレーム `update` 呼び出しでカウント）で経過時間を計測 |
-| `eval`, `require`, `load` | 未実装 | 単一ファイル構成、または Usakame の `read_file` ＋自前パース |
+| `eval`, `require`, `load` | 未実装 | 単一ファイル構成で記述する |
+| `ENV` | セキュリティおよび WASM 互換性のため未提供 | 実行時引数は `arg(:key, default)` / `ARGS` を使用する |
 | `:"prefix_#{var}"`（動的シンボル補間） | mrubyedge の `OP_INTERN` 命令未実装（実行時パニック） | `"prefix_#{var}".to_sym` またはシンボルリテラルのハッシュテーブル管理 |
 | `[[a, b]].each do \|x, y\|` | ブロック引数の配列展開非対応 | `each do \|pair\| x = pair[0]; y = pair[1]` のように1引数で受けて添字アクセス |
 | 複数行の `attr_reader :a,\n :b` | 実行時に `Class#attr_reader must be called with symbols` で失敗する場合がある | 1行ごとに `attr_reader :a, :b` のように分割して記述する |

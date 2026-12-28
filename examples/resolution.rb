@@ -60,7 +60,7 @@ def update
   # メッセージ送り (Space / Z / Click)
   if btnp(1) || btnp(2) || btnp(:mouse_l)
     $msg_page = ($msg_page + 1) % MESSAGES.size
-    sfx(0) if respond_to?(:sfx)
+    sfx(:select) if respond_to?(:sfx)
   end
 end
 

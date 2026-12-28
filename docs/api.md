@@ -218,7 +218,6 @@ end
 | **`restart`** / **`reset`** | `()` | `nil` | ゲームを先頭からリスタートし、シーン状態、グローバル変数やタイルマップ、再生音を初期状態に初期化します（起動時引数は維持されます）。 |
 | **`arg`** | `(key, default = nil)` | `default` の型に応じた値 | CLI の `-a key=val` / `--arg key=val`（`=val` 省略時は `"1"`）または `<script.rb>` 直後の `key=val` 引数を取得します。`key` は `:stage` / `"stage"` のどちらでも指定でき、未指定時は `default` をそのまま返します。 |
 | **`ARGS`** | 定数 | `Hash` (`Symbol => String`) | パース済み実行時引数の Hash 定数です（例: `{ stage: "4", god: "1" }`）。 |
-| **`ENV`** | 定数 | `Hash` (`String => String`) | OS 環境変数を格納した Hash 定数です（WebAssembly / `wasm32` 環境では空 Hash `{}`）。 |
 | **`ARGV`** / **`$ARGV`** | 定数 / グローバル変数 | `Array<String>` | `<script.rb>` より後ろに渡された位置引数の文字列配列です。 |
 | **`srand`** | `(seed = nil)` | `nil` | 乱数シードを設定します（`Random.srand` も利用可、`nil` で現在時刻から初期化）。 |
 | **`trace`** | `(hash)` | `nil` | `--trace` 指定時のみ、そのフレームの任意状態（`Hash`）を記録します（通常実行時はゼロ負荷 no-op）。 |
@@ -649,7 +648,7 @@ WWWWWW
 * **アセット確認・ホットリロード付きライブプレビュー CLI（`uk preview [spr|sfx|map] [script.rb]` / `uk spr` / `uk sfx` / `uk map`）**:
   * **モード切り替え規則**:
     * **非対話モード（ウィンドウを開かず即終了）**: `-s` / `-o` / `--output`（パス指定あり・省略とも）、`--wav`（パス指定あり・省略とも）、`--check-only`（`--check`）、または `uk sfx` の `--no-play`（`--headless` / `--silent`）を指定した場合（`uk preview foo.rb -s` のように `<kind>` を省略した場合は `spr` 扱いになります）。
-    * **ライブプレビューウィンドウモード（ホットリロード有効 GUI）**: 上記フラグをいずれも指定しない場合（例: `uk preview`、`uk preview foo.rb`、`uk preview spr :hero`、`uk spr`、`uk preview sfx`、`uk map :stage1`）。`<kind>` 省略時は `SPR` モード始まりで起動し、1 つのウィンドウ左上の **`[ SPR ]` `[ SFX ]` `[ MAP ]` タブ**のクリック、または **`Ctrl+Tab` / `Ctrl+Shift+Tab`** で各リソースモードを切り替えられます。対象 `.rb` および `.spr` / `.map` / `.sfx` の保存を監視してリアルタイム反映し、編集途中の構文エラーやシンボル欠損時もウィンドウを落とさず直前の正常表示を維持したまま画面上部にエラー／警告バナーを表示します。ウィンドウ内で `F12` または `S` キーを押すと現在のプレビューを自動連番 PNG 保存（`sfx` モードでは `W` キーで選択中サウンドの自動連番 WAV 保存も対応）します。
+    * **ライブプレビューウィンドウモード（ホットリロード有効 GUI）**: 上記フラグをいずれも指定しない場合（例: `uk preview`、`uk preview foo.rb`、`uk preview spr :hero`、`uk spr`、`uk preview sfx`、`uk map :stage1`）。`<kind>` 省略時は `SPR` モード始まりで起動し、1 つのウィンドウ左上の **`[ SPR ]` `[ SFX ]` `[ MAP ]` タブ**のクリック、または **`Ctrl+Tab` / `Ctrl+Shift+Tab`** で各リソースモードを切り替えられます。ヘッダー右上の **`[ > RUN ]` ボタン**をクリックすると、対象スクリプト（`.spr` / `.map` / `.sfx` を開いている場合は同名の `.rb`）を別ウィンドウ（`uk run`）で即座に起動できます。対象 `.rb` および `.spr` / `.map` / `.sfx` の保存を監視してリアルタイム反映し、編集途中の構文エラーやシンボル欠損時もウィンドウを落とさず直前の正常表示を維持したまま画面上部にエラー／警告バナーを表示します。ウィンドウ内で `F12` または `S` キーを押すと現在のプレビューを自動連番 PNG 保存（`sfx` モードでは `W` キーで選択中サウンドの自動連番 WAV 保存も対応）します。
   * **ファイル名省略時の自動連番出力**: `-s` や `--wav` の直後の出力パスを省略（またはディレクトリを指定）すると、既存ファイルを上書きせず空き連番へ保存します（`-s game.rb` や `--wav :bgm` のように直後にソースファイルやシンボルが続く場合も誤上書き防止ガードによりパス省略と判定されます）。
   * `uk spr [game.rb] [target] [-s [out.png]] [--scale N] [--check-only] [-q|--quiet]`:
     * `-s` 指定時: 全スプライト（または `target` 単体）を市松背景・ラベル付き PNG として出力します（省略時は `screenshots/<stem>_sprites_001.png`、ターゲット指定時は `screenshots/<stem>_<target>_001.png`）。`--check-only` は検証のみ実行（定義 0 件時は SKIP 終了）。
@@ -663,48 +662,11 @@ WWWWWW
 
 ---
 
-## 5. リソース永続化・エディタ支援 API
-
-Usakame では、`game.rb` 等の単一スクリプト内に Ruby コード、スプライト（`@SPRITE`）、タイルマップ（`@MAP` / `@OBJECTS`）を安全に共存・同時編集できるよう、非破壊的なセクション置換 API を提供しています。
-
-### 5.1 スプライト／バンク保存
-* **`save_resource_bank(path, bank_id = 0, format = nil)`**:
-  * 指定ファイル（`game.rb` または `.spr`）へ、指定バンクのデータを非破壊パッチ保存します。
-  * `Ruby` コードやセクション外のコメント、他のディレクティブは完全に保持されます。
-  * `format`:
-    * `"text"` / `:text`: `@SPRITE` 形式のテキストブロック（16進数行）で保存します。
-    * `"b64"` / `:b64` / `true`: `@BANK <id>` (Base64 PNG) 形式で保存します。
-    * `nil` / `false`（デフォルト）:
-      * `bank_id == 0`: 既存ファイルに `@BANK 0` がありかつ `@SPRITE` が無い場合は Base64 を維持し、それ以外（未pack状態や新規）は AIフレンドリーな `@SPRITE` テキスト形式を維持します。
-      * `bank_id > 0`: `@BANK <id>` Base64 形式で保存します。
-* **`export_bank_sprites_text(path_or_bank_id = 0, bank_id = 0)`**:
-  * バンク内の非空スプライトを `@SPRITE` テキスト形式（16進数ブロック）でフォーマットした文字列を返します。
-  * ファイルパスを指定した場合は、既存のインラインコメントや絵文字ラベルを可能な限り引き継ぎます。
-
-### 5.2 タイルマップ／オブジェクト保存・読み込み
-* **`save_resource_map(path, map_text)`**:
-  * 指定ファイル（`game.rb` または `.map`）の `@MAP` および `@OBJECTS` セクションのみを安全に差し替えて保存します。
-  * `Ruby` コードや `@SPRITE` 定義、コメントは一切破壊されません。
-* **`load_resource_map(path, width = nil, height = nil)`**:
-  * 指定スクリプトまたは外部マップファイルからタイルIDの配列（1次元、要素数 `width * height`）を返します。未設定セルは `nil` になります。
-  * `width` および `height` を省略した場合は、`@MAP` に記述されている実サイズ（幅と高さ）を自動検出します。
-* **`load_resource_map_dimensions(path)`**:
-  * 指定ファイルの `@MAP` セクションから実際の幅と高さを `[width, height]` 配列で返します（`@MAP` が無い場合は `nil`）。
-* **`load_resource_objects(path, filter_type = nil)`**:
-  * 指定ファイルの `@OBJECTS` セクションからオブジェクトの配列（各オブジェクトは Hash）を返します。
-
-### 5.3 ファイル監視
-* **`file_mtime(path)`**:
-  * 指定ファイルの最終更新時刻（UNIXミリ秒、整数）を取得します（存在しない場合は `0`）。
-  * 外部（VSCode 等）でのスクリプト編集やスプライト更新を検知してホットリロードする際に利用します。
-
----
-
-## 6. Web エクスポート CLI（`uk export web`）
+## 5. Web エクスポート CLI（`uk export web`）
 
 1 本または複数本のゲームスクリプトを、GitHub Pages 等へそのまま配置できる静的 HTML / WASM サイトとして書き出します。複数スクリプト（またはディレクトリ／ワイルドカード）を指定すると、共有 `uk.wasm` を用いたマルチゲームポータル（`index.html` + `play.html` + `games.json`）が自動生成されます。
 
-### 6.1 基本コマンドとオプション
+### 5.1 基本コマンドとオプション
 
 ```sh
 # 単一ゲームを静的サイトとして出力
@@ -725,7 +687,7 @@ uk export web dist/ games/ --title "My Arcade" --thumb auto --release \
 | `--portal-script <path>` | 指定した JS ファイルを `output_dir/` へコピーし、マルチゲームポータル `index.html` の `</body>` 直前に `<script src="..."></script>` を挿入します（複数指定可）。同名ファイルが衝突した場合は `name_2.js` のように安全なユニーク名で出力されます。 |
 | `--portal-css <path>` | 指定した CSS ファイルを `output_dir/` へコピーし、マルチゲームポータル `index.html` の `</head>` 直前に `<link rel="stylesheet" href="...">` を挿入します（複数指定可）。同名ファイルが衝突した場合は安全なユニーク名で出力されます。 |
 
-### 6.2 マルチゲームポータルのメタデータ出力（`data-save-key` / `data-slug` / `games.json`）
+### 5.2 マルチゲームポータルのメタデータ出力（`data-save-key` / `data-slug` / `games.json`）
 
 マルチゲームエクスポート時には、ポータル上のカスタム JS/CSS から各ゲームの情報やブラウザの `localStorage` セーブデータへ汎用的にアクセスできるよう、以下の属性とメタデータファイルが出力されます。
 
@@ -753,7 +715,7 @@ uk export web dist/ games/ --title "My Arcade" --thumb auto --release \
 
 ---
 
-## 7. 今後追加が検討される主なAPI候補
+## 6. 今後追加が検討される主なAPI候補
 
 2Dゲームエンジンの仕様に基づき、今後以下のAPI群の実装が候補となります。
 

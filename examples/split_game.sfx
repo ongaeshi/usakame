@@ -9,16 +9,15 @@
 @SFX 0
 wave square
 speed 3
-b4:v12 e5:v15:fade
+b4 e5:fade
 
 # 1: 足音 (超短パルスノイズ)
 @SFX 1
 wave noise
 speed 2
-c2:v8:fade
+c2:fade
 
 # 0: アイランドBGM (ch0: メロディ, ch1: ベース)
 @MUSIC 0
-speed 16
-ch0: c4 e4 g4 e4 f4 a4 >c4< a4 g4 b4 >d4< b4 >c4 e4 g4 c4
-ch1: c2 g2 c2 g2 f2 c3 f2 c3 g2 d3 g2 d3 c2 g2 c2 g2
+ch0 wave=square vol=4 T120 L8 O4 c e g e f a > c < a g b > d < b > c e g c
+ch1 wave=tri    vol=5 T120 L8 O2 c g c g f > c < f > c < g > d < g > d < c g c g

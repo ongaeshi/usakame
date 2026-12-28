@@ -941,82 +941,30 @@ fn test_argv_and_file_io_in_ruby() {
     std::fs::create_dir_all(&temp_dir).unwrap();
 
     let test_file = temp_dir.join("hello.txt");
+    std::fs::write(&test_file, "Hello Usakame!").unwrap();
     let test_file_str = test_file.to_str().unwrap().replace('\\', "/");
 
     let script = format!(r#"
 $arg0 = ARGV[0]
 $arg1 = $ARGV[1]
-$write_ok = save_file("{}", "Hello Usakame!")
 $read_back = read_file("{}")
+$mtime = file_mtime("{}")
 "#, test_file_str, test_file_str);
 
     let (_, mrb) = cli::compile_ruby_script_str(&script).unwrap();
     let args = vec!["arg_one".to_string(), "arg_two".to_string()];
-    let runtime = GameRuntime::new_with_args("", &mrb, true, &args).unwrap();
+    let runtime = GameRuntime::new_internal_editor("", &mrb, true, &args).unwrap();
 
     let arg0: String = runtime.vm.globals.get("$arg0").unwrap().as_ref().try_into().unwrap();
     let arg1: String = runtime.vm.globals.get("$arg1").unwrap().as_ref().try_into().unwrap();
     assert_eq!(arg0, "arg_one");
     assert_eq!(arg1, "arg_two");
 
-    let write_ok: bool = runtime.vm.globals.get("$write_ok").unwrap().as_ref().try_into().unwrap();
-    assert!(write_ok);
-
     let read_back: String = runtime.vm.globals.get("$read_back").unwrap().as_ref().try_into().unwrap();
     assert_eq!(read_back, "Hello Usakame!");
 
-    // file_mtime と load_resource_map のテスト
-    let map_file = temp_dir.join("test.map");
-    let map_file_str = map_file.to_str().unwrap().replace('\\', "/");
-    let map_content = "@MAP 0 0\n12\n34\n";
-    std::fs::write(&map_file, map_content).unwrap();
-
-    let map_script = format!(r#"
-$mtime = file_mtime("{}")
-$map_tiles = load_resource_map("{}", 2, 2)
-$map_dims = load_resource_map_dimensions("{}")
-$map_auto_tiles = load_resource_map("{}")
-"#, map_file_str, map_file_str, map_file_str, map_file_str);
-    let (_, mrb_map) = cli::compile_ruby_script_str(&map_script).unwrap();
-    let runtime_map = GameRuntime::new("", &mrb_map, true).unwrap();
-
-    let mtime: i64 = runtime_map.vm.globals.get("$mtime").unwrap().as_ref().try_into().unwrap();
+    let mtime: i64 = runtime.vm.globals.get("$mtime").unwrap().as_ref().try_into().unwrap();
     assert!(mtime > 0);
-
-    let map_tiles_obj = runtime_map.vm.globals.get("$map_tiles").unwrap();
-    if let RValue::Array(arr) = &map_tiles_obj.value {
-        let borrowed = arr.borrow();
-        assert_eq!(borrowed.len(), 4);
-        let t0: i64 = borrowed[0].as_ref().try_into().unwrap();
-        let t1: i64 = borrowed[1].as_ref().try_into().unwrap();
-        let t2: i64 = borrowed[2].as_ref().try_into().unwrap();
-        let t3: i64 = borrowed[3].as_ref().try_into().unwrap();
-        assert_eq!(t0, 1);
-        assert_eq!(t1, 2);
-        assert_eq!(t2, 3);
-        assert_eq!(t3, 4);
-    } else {
-        panic!("$map_tiles should be an Array");
-    }
-
-    let map_dims_obj = runtime_map.vm.globals.get("$map_dims").unwrap();
-    if let RValue::Array(arr) = &map_dims_obj.value {
-        let borrowed = arr.borrow();
-        assert_eq!(borrowed.len(), 2);
-        let w: i64 = borrowed[0].as_ref().try_into().unwrap();
-        let h: i64 = borrowed[1].as_ref().try_into().unwrap();
-        assert_eq!(w, 2);
-        assert_eq!(h, 2);
-    } else {
-        panic!("$map_dims should be an Array");
-    }
-
-    let auto_tiles_obj = runtime_map.vm.globals.get("$map_auto_tiles").unwrap();
-    if let RValue::Array(arr) = &auto_tiles_obj.value {
-        assert_eq!(arr.borrow().len(), 4);
-    } else {
-        panic!("$map_auto_tiles should be an Array");
-    }
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
@@ -1986,11 +1934,11 @@ fn test_mouse_example_script() {
 #[test]
 fn test_sprite_editor_example_script() {
     let (_, tail_data, mrb_bytes) =
-        cli::compile_ruby_script_file(std::path::Path::new("examples/sprite_editor.rb"))
-            .expect("examples/sprite_editor.rb should compile");
+        cli::compile_ruby_script_file(std::path::Path::new("src/builtin/sprite_editor.rb"))
+            .expect("src/builtin/sprite_editor.rb should compile");
 
     let mut runtime =
-        GameRuntime::new_with_args(&tail_data, &mrb_bytes, true, &["game.rb".to_string()])
+        GameRuntime::new_internal_editor(&tail_data, &mrb_bytes, true, &["game.rb".to_string()])
             .expect("Sprite editor should initialize with args");
 
     assert_eq!(runtime.config.borrow().resolved_text_size(), 8);
@@ -2269,66 +2217,7 @@ fn test_tilemap_example_script() {
     }
 }
 
-#[test]
-fn test_tilemap_editor_example_script() {
-    let (_, tail_data, mrb_bytes) =
-        cli::compile_ruby_script_file(std::path::Path::new("examples/tilemap_editor.rb"))
-            .expect("examples/tilemap_editor.rb should compile");
 
-    let mut runtime =
-        GameRuntime::new(&tail_data, &mrb_bytes, true).expect("Tilemap editor should initialize");
-
-    assert_eq!(runtime.config.borrow().resolved_text_size(), 8);
-
-    let mut update_time = std::time::Duration::ZERO;
-    let mut draw_time = std::time::Duration::ZERO;
-    for _ in 0..60 {
-        let t0 = std::time::Instant::now();
-        runtime.call_update_result().expect("Tilemap editor call_update should succeed");
-        update_time += t0.elapsed();
-
-        let t1 = std::time::Instant::now();
-        runtime.call_draw_result().expect("Tilemap editor call_draw should succeed");
-        draw_time += t1.elapsed();
-    }
-    println!("Update total: {:?} ({:.2} ms/frame)", update_time, update_time.as_secs_f64() * 1000.0 / 60.0);
-    println!("Draw total: {:?} ({:.2} ms/frame)", draw_time, draw_time.as_secs_f64() * 1000.0 / 60.0);
-    if !cfg!(debug_assertions) {
-        assert!(draw_time.as_secs_f64() * 1000.0 / 60.0 < 20.0, "Draw time should easily maintain 60 FPS (got {:.2} ms/frame)", draw_time.as_secs_f64() * 1000.0 / 60.0);
-    }
-
-    // タイルマップエディタが出力する形式の @MAP および @SPRITE をパースできることを検証
-    let sample_map_output = r#"
-@MAP 0 0
-11111111111111111111111111111111
-1..............................1
-1...4444.......................1
-1..............................1
-"#;
-    let parsed_map = parse_tail_map(sample_map_output);
-    assert_eq!(parsed_map.get(0, 0), 1);
-    assert_eq!(parsed_map.get(1, 1), -1);
-    assert_eq!(parsed_map.get(4, 2), 4);
-}
-
-#[test]
-fn test_tilemap_editor_variable_size_and_resize() {
-    let (_, tail_data, mrb_bytes) =
-        cli::compile_ruby_script_file(std::path::Path::new("examples/tilemap_editor.rb"))
-            .expect("examples/tilemap_editor.rb should compile");
-
-    let mut runtime =
-        GameRuntime::new(&tail_data, &mrb_bytes, true).expect("Tilemap editor should initialize");
-
-    // 初期サイズは 32x32
-    let w0: i64 = runtime.vm.globals.get("$map_w").unwrap().as_ref().try_into().unwrap();
-    let h0: i64 = runtime.vm.globals.get("$map_h").unwrap().as_ref().try_into().unwrap();
-    assert_eq!(w0, 32);
-    assert_eq!(h0, 32);
-
-    runtime.call_update_result().expect("Tilemap editor update should succeed");
-    runtime.call_draw_result().expect("Tilemap editor draw should succeed");
-}
 
 #[test]
 fn test_parse_tail_objects_and_ruby_api() {
@@ -2443,287 +2332,8 @@ __END__
     } else {
         panic!("$obj_count must be 6");
     }
-
-    // load_resource_objects test
-    let test_map_path = "target/test_objects.map";
-    std::fs::write(test_map_path, sample).unwrap();
-
-    let load_script = format!(r#"
-$loaded_all = load_resource_objects("{}")
-$loaded_apples = load_resource_objects("{}", :apple)
-$loaded_type_ok = false
-$loaded_all.each do |o|
-  if o[:type] == :player
-    $loaded_type_ok = o[:type].is_a?(Symbol) && o[:type].to_sym == :player && o[:type].to_s == "player"
-  end
-end
-"#, test_map_path, test_map_path);
-
-    let (_, load_mrb) = cli::compile_ruby_script_str(&load_script).unwrap();
-    let mut load_rt = GameRuntime::new("", &load_mrb, true).unwrap();
-    let _ = load_rt.call_update_result();
-
-    let loaded_all = load_rt.vm.globals.get("$loaded_all").unwrap();
-    if let RValue::Array(ref arr) = loaded_all.value {
-        assert_eq!(arr.borrow().len(), 6);
-    } else {
-        panic!("$loaded_all must be array of 6");
-    }
-
-    let loaded_apples = load_rt.vm.globals.get("$loaded_apples").unwrap();
-    if let RValue::Array(ref arr) = loaded_apples.value {
-        assert_eq!(arr.borrow().len(), 1);
-    } else {
-        panic!("$loaded_apples must be array of 1");
-    }
-
-    let loaded_type_ok = load_rt.vm.globals.get("$loaded_type_ok").unwrap();
-    assert!(matches!(loaded_type_ok.value, RValue::Bool(true)), "$loaded_type_ok must be true");
-
-    let _ = std::fs::remove_file(test_map_path);
 }
 
-#[test]
-fn test_tilemap_editor_object_layer_workflow() {
-    let (_, tail_data, mrb_bytes) =
-        cli::compile_ruby_script_file(std::path::Path::new("examples/tilemap_editor.rb"))
-            .expect("tilemap_editor.rb should compile");
-
-    let mut runtime =
-        GameRuntime::new_with_args(&tail_data, &mrb_bytes, true, &[])
-            .expect("Tilemap editor should initialize");
-
-    // 1フレーム実行
-    runtime.call_update_result().unwrap();
-    runtime.call_draw_result().unwrap();
-
-    // generate_map_text を呼び出して初期状態のマップテキストを確認
-    let res = mrb_funcall(&mut runtime.vm, None, "generate_map_text", &[]).unwrap();
-    let text: String = res.as_ref().try_into().unwrap();
-    assert!(text.contains("@MAP 0 0"));
-
-    // $objects にオブジェクトを追加して generate_map_text をテスト
-    let obj1 = MapObject {
-        obj_type: "player".to_string(),
-        x: 48,
-        y: 64,
-        props: [
-            ("spr".to_string(), MapPropValue::String("🐰".to_string())),
-            ("hp".to_string(), MapPropValue::Integer(100)),
-        ]
-        .into_iter()
-        .collect(),
-    };
-    let obj2 = MapObject {
-        obj_type: "apple".to_string(),
-        x: 112,
-        y: 80,
-        props: [
-            ("spr".to_string(), MapPropValue::String("🍎".to_string())),
-            ("score".to_string(), MapPropValue::Integer(50)),
-        ]
-        .into_iter()
-        .collect(),
-    };
-    let obj3 = MapObject {
-        obj_type: "door".to_string(),
-        x: 160,
-        y: 32,
-        props: [
-            ("spr".to_string(), MapPropValue::Integer(13)),
-            ("target".to_string(), MapPropValue::String("room2".to_string())),
-        ]
-        .into_iter()
-        .collect(),
-    };
-
-    let objs_ruby = Rc::new(RObject::array(vec![
-        obj1.to_ruby_hash(),
-        obj2.to_ruby_hash(),
-        obj3.to_ruby_hash(),
-    ]));
-    runtime.vm.globals.insert("$objects".to_string(), objs_ruby);
-
-    let res_with_objs = mrb_funcall(&mut runtime.vm, None, "generate_map_text", &[]).unwrap();
-    let out_str: String = res_with_objs.as_ref().try_into().unwrap();
-
-    assert!(out_str.contains("@MAP 0 0"), "Should contain @MAP");
-    assert!(out_str.contains("@OBJECTS"), "Should contain @OBJECTS section");
-    assert!(out_str.contains("player 48 64"), "Should contain player pos");
-    assert!(out_str.contains(r#"spr="🐰""#), "Should contain player spr");
-    assert!(out_str.contains("hp=100"), "Should contain player hp");
-    assert!(out_str.contains("apple 112 80"), "Should contain apple pos");
-    assert!(out_str.contains(r#"spr="🍎""#), "Should contain apple spr");
-    assert!(out_str.contains("score=50"), "Should contain apple score");
-    assert!(out_str.contains("door 160 32"), "Should contain door pos");
-    assert!(out_str.contains("spr=13"), "Should contain door spr");
-    assert!(out_str.contains(r#"target="room2""#), "Should contain door target");
-
-    // オブジェクトモードに切り替えてキャンバス上で描画 (NoMethodError: floor for Float が出ないことの確認)
-    runtime.vm.globals.insert("$current_mode".to_string(), Rc::new(RObject::symbol("objects".into())));
-    let obj_cls = runtime.vm.object_class.clone();
-    mrb_define_cmethod(
-        &mut runtime.vm,
-        obj_cls.clone(),
-        "mouse_x",
-        Box::new(|_, _| Ok(Rc::new(RObject::integer(50)))),
-    );
-    mrb_define_cmethod(
-        &mut runtime.vm,
-        obj_cls.clone(),
-        "mouse_y",
-        Box::new(|_, _| Ok(Rc::new(RObject::integer(50)))),
-    );
-    runtime.call_draw_result().expect("Draw in objects mode should succeed without floor error");
-
-    // ヘッダーバー TERRAIN (x: 100, y: 10) クリック判定
-    mrb_define_cmethod(
-        &mut runtime.vm,
-        obj_cls.clone(),
-        "mouse_x",
-        Box::new(|_, _| Ok(Rc::new(RObject::integer(100)))),
-    );
-    mrb_define_cmethod(
-        &mut runtime.vm,
-        obj_cls.clone(),
-        "mouse_y",
-        Box::new(|_, _| Ok(Rc::new(RObject::integer(10)))),
-    );
-    mrb_define_cmethod(
-        &mut runtime.vm,
-        obj_cls.clone(),
-        "btnp",
-        Box::new(|_, args| {
-            if let Some(arg) = args.first() {
-                if let RValue::Symbol(s) = &arg.value {
-                    return Ok(Rc::new(RObject::boolean(s == &"mouse_l".into())));
-                }
-            }
-            Ok(Rc::new(RObject::boolean(false)))
-        }),
-    );
-    runtime.call_update_result().unwrap();
-    let mode = runtime.vm.globals.get("$current_mode").unwrap();
-    assert_eq!(mode.as_ref(), &RObject::symbol("terrain".into()), "Clicking x:100 y:10 should switch to TERRAIN");
-    runtime.call_draw_result().expect("Draw in terrain mode with objects should succeed");
-
-    // ヘッダーバー OBJECTS (x: 150, y: 10) クリック判定
-    mrb_define_cmethod(
-        &mut runtime.vm,
-        obj_cls.clone(),
-        "mouse_x",
-        Box::new(|_, _| Ok(Rc::new(RObject::integer(150)))),
-    );
-    runtime.call_update_result().unwrap();
-    let mode = runtime.vm.globals.get("$current_mode").unwrap();
-    assert_eq!(mode.as_ref(), &RObject::symbol("objects".into()), "Clicking x:150 y:10 should switch to OBJECTS");
-
-    // キャンバス上の空白をクリックして新規オブジェクトを配置 (x: 53 -> world_x: 45, y: 67 -> world_y: 45)
-    // 16pxセル (32..47) の右下半分をクリックしても (32, 32) に配置され、次フレームで押しっぱなしでも (48, 48) にずれないことの確認
-    let init_objs_len = match &runtime.vm.globals.get("$objects").unwrap().value {
-        RValue::Array(a) => a.borrow().len(),
-        _ => 0,
-    };
-    mrb_define_cmethod(
-        &mut runtime.vm,
-        obj_cls.clone(),
-        "mouse_x",
-        Box::new(|_, _| Ok(Rc::new(RObject::integer(53)))),
-    );
-    mrb_define_cmethod(
-        &mut runtime.vm,
-        obj_cls.clone(),
-        "mouse_y",
-        Box::new(|_, _| Ok(Rc::new(RObject::integer(67)))),
-    );
-    mrb_define_cmethod(
-        &mut runtime.vm,
-        obj_cls.clone(),
-        "btn",
-        Box::new(|_, args| {
-            if let Some(arg) = args.first() {
-                if let RValue::Symbol(s) = &arg.value {
-                    return Ok(Rc::new(RObject::boolean(s == &"mouse_l".into())));
-                }
-            }
-            Ok(Rc::new(RObject::boolean(false)))
-        }),
-    );
-    runtime.call_update_result().expect("Placing object in objects mode should succeed");
-
-    // 2フレーム目: btnp は false、btn(:mouse_l) は true (マウス押しっぱなし)
-    mrb_define_cmethod(
-        &mut runtime.vm,
-        obj_cls.clone(),
-        "btnp",
-        Box::new(|_, _| Ok(Rc::new(RObject::boolean(false)))),
-    );
-    runtime.call_update_result().expect("Holding mouse on frame 2 should not shift object");
-    runtime.call_draw_result().expect("Drawing after placing object should succeed");
-
-    // $notify_timer = 0 にして選択中オブジェクトのインスペクタ詳細バー描画も検証
-    runtime.vm.globals.insert("$notify_timer".to_string(), Rc::new(RObject::integer(0)));
-    runtime.call_draw_result().expect("Drawing object inspector bar should succeed");
-
-    let new_objs_len = match &runtime.vm.globals.get("$objects").unwrap().value {
-        RValue::Array(a) => a.borrow().len(),
-        _ => 0,
-    };
-    assert_eq!(new_objs_len, init_objs_len + 1, "Placing object should add one object to $objects");
-
-    let res_snap = mrb_funcall(&mut runtime.vm, None, "generate_map_text", &[]).unwrap();
-    let snap_str: String = res_snap.as_ref().try_into().unwrap();
-    assert!(
-        snap_str.contains("chip_10 32 32 spr=10"),
-        "Object placed at world (45, 45) with 16px snap must stay at (32, 32) with independent $selected_obj_chip (10), got:\n{}",
-        snap_str
-    );
-    let terr_tile = runtime.vm.globals.get("$selected_tile").unwrap();
-    assert_eq!(
-        terr_tile.as_ref(),
-        &RObject::integer(0),
-        "$selected_tile for terrain mode must remain 0 independently of $selected_obj_chip"
-    );
-
-    // 右クリックでオブジェクトを削除 (x: 45 -> world_x: 37, y: 59 -> world_y: 37, inside 32..47)
-    mrb_define_cmethod(
-        &mut runtime.vm,
-        obj_cls.clone(),
-        "mouse_x",
-        Box::new(|_, _| Ok(Rc::new(RObject::integer(45)))),
-    );
-    mrb_define_cmethod(
-        &mut runtime.vm,
-        obj_cls.clone(),
-        "mouse_y",
-        Box::new(|_, _| Ok(Rc::new(RObject::integer(59)))),
-    );
-    mrb_define_cmethod(
-        &mut runtime.vm,
-        obj_cls.clone(),
-        "btn",
-        Box::new(|_, _| Ok(Rc::new(RObject::boolean(false)))),
-    );
-    mrb_define_cmethod(
-        &mut runtime.vm,
-        obj_cls.clone(),
-        "btnp",
-        Box::new(|_, args| {
-            if let Some(arg) = args.first() {
-                if let RValue::Symbol(s) = &arg.value {
-                    return Ok(Rc::new(RObject::boolean(s == &"mouse_r".into())));
-                }
-            }
-            Ok(Rc::new(RObject::boolean(false)))
-        }),
-    );
-    runtime.call_update_result().expect("Deleting object with right-click should succeed");
-    let after_del_len = match &runtime.vm.globals.get("$objects").unwrap().value {
-        RValue::Array(a) => a.borrow().len(),
-        _ => 0,
-    };
-    assert_eq!(after_del_len, init_objs_len, "Right-click delete should remove the object");
-}
 
 #[test]
 fn test_usakame_survivors_full_simulation() {
@@ -2857,102 +2467,6 @@ fn test_resolution_example_script() {
     }
 }
 
-#[test]
-fn test_editor_and_game_mutual_sync_workflow() {
-    let temp_dir = std::env::temp_dir().join("uk_test_sync_workflow");
-    let _ = std::fs::remove_dir_all(&temp_dir);
-    std::fs::create_dir_all(&temp_dir).unwrap();
-
-    let game_rb = temp_dir.join("game.rb");
-    let game_spr = temp_dir.join("game.spr");
-    let game_map = temp_dir.join("game.map");
-
-    // 1. game.rb の初期状態 (コードのみ、リソースなし)
-    let game_src = r#"
-$tile_0_0 = 0
-def update
-  $tile_0_0 = mget(0, 0)
-end
-def draw
-  map()
-  spr(1, 0, 0)
-end
-"#;
-    std::fs::write(&game_rb, game_src).unwrap();
-
-    // 2. スプライトエディタスクリプトの実行を模擬:
-    //    game.rb を対象にしてスプライト1を作成し、game.spr に保存
-    let spr_editor_script = format!(r#"
-$target = "{}"
-$save = $target[0, $target.size - 3] + ".spr"
-$custom_spr_text = "@SPRITE 1\n8888888888888888\n" + ("8888888888888888\n" * 15)
-save_file($save, $custom_spr_text)
-"#, game_rb.to_str().unwrap().replace('\\', "/"));
-
-    let (_, mrb_spr_editor) = cli::compile_ruby_script_str(&spr_editor_script).unwrap();
-    let _ = GameRuntime::new("", &mrb_spr_editor, true).unwrap();
-
-    assert!(game_spr.exists(), "game.spr should be generated by sprite editor");
-
-    // 3. タイルマップエディタスクリプトの実行を模擬:
-    //    game.rb を対象にしてマップ (0, 0)=1 を作成し、game.map に保存
-    //    同時に game.spr からスプライト1が正しく読み込めることを確認
-    let map_editor_script = format!(r#"
-$target = "{}"
-$save = $target[0, $target.size - 3] + ".map"
-$spr_path = $target[0, $target.size - 3] + ".spr"
-
-# スプライトの相互同期チェック
-$slots = load_resource_sprites($spr_path, 2)
-$spr1_loaded = (!$slots[1].nil?)
-
-# マップデータの保存
-$map_text = "@MAP 0 0\n1\n"
-save_file($save, $map_text)
-"#, game_rb.to_str().unwrap().replace('\\', "/"));
-
-    let (_, mrb_map_editor) = cli::compile_ruby_script_str(&map_editor_script).unwrap();
-    let rt_map_editor = GameRuntime::new("", &mrb_map_editor, true).unwrap();
-
-    let spr1_loaded: bool = rt_map_editor.vm.globals.get("$spr1_loaded").unwrap().as_ref().try_into().unwrap();
-    assert!(spr1_loaded, "Tilemap editor should load sprite 1 from game.spr");
-    assert!(game_map.exists(), "game.map should be generated by tilemap editor");
-
-    // 4. ゲーム側 (game.rb) をコンパイル & 実行:
-    //    game.spr と game.map が自動マージされてゲームに反映されること
-    let (_, merged_tail, game_mrb) = cli::compile_ruby_script_file(&game_rb).unwrap();
-    assert!(merged_tail.contains("@SPRITE 1"));
-    assert!(merged_tail.contains("@MAP 0 0"));
-
-    let mut game_rt = GameRuntime::new(&merged_tail, &game_mrb, true).unwrap();
-    game_rt.call_update();
-    game_rt.call_draw();
-
-    let tile_0_0: i32 = game_rt.vm.globals.get("$tile_0_0").unwrap().as_ref().try_into().unwrap();
-    assert_eq!(tile_0_0, 1, "Game should read tile (0, 0) as 1 from external game.map");
-    assert!(game_rt.sprites.borrow().contains_key(&1), "Game should load sprite 1 from external game.spr");
-
-    // 5. ホットリロードの相互検証:
-    //    スプライトエディタで game.spr を更新した場合、スナップショットが変化してゲームがホットリロードされること
-    let snap_before = bundle::get_script_and_resources_snapshot(&game_rb);
-
-    // スプライトを色 11 (緑) で上書き
-    let updated_spr_text = format!("@SPRITE 1\nBBBBBBBBBBBBBBBB\n{}", "BBBBBBBBBBBBBBBB\n".repeat(15));
-    std::fs::write(&game_spr, updated_spr_text).unwrap();
-
-    let snap_after = bundle::get_script_and_resources_snapshot(&game_rb);
-    assert_ne!(snap_before, snap_after, "Snapshot must detect changes in game.spr");
-
-    // ゲーム側にホットリロードを適用
-    let (_, reloaded_tail, reloaded_mrb) = cli::compile_ruby_script_file(&game_rb).unwrap();
-    game_rt.hot_reload(&reloaded_tail, &reloaded_mrb).unwrap();
-
-    // タイルマップエディタ側でも file_mtime が更新されること
-    let mtime_after = std::fs::metadata(&game_spr).unwrap().modified().unwrap();
-    assert!(mtime_after > std::time::UNIX_EPOCH);
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
-}
 
 
 #[test]
@@ -3132,81 +2646,7 @@ __END__
     assert_eq!(*runtime.active_map_bank.borrow(), 0);
 }
 
-#[test]
-fn test_bank_load_and_b64_helpers_in_ruby() {
-    let src = r#"
-$pixels = Array.new(256 * 256, 7)
-$b64 = bank_to_b64_png($pixels)
-__END__
-@SPRITE 0
-8888
-"#;
-    let (tail_data, mrb_bytes) = cli::compile_ruby_script_str(src).unwrap();
-    let runtime = GameRuntime::new(&tail_data, &mrb_bytes, true).unwrap();
 
-    let vm = &runtime.vm;
-    let b64_val = vm.globals.get("$b64").expect("$b64 should be set");
-    if let RValue::String(ref s, _) = b64_val.value {
-        let str_val = String::from_utf8_lossy(&s.borrow()).to_string();
-        assert!(!str_val.is_empty());
-        // デコードして 256x256 BankData に復元できるか検証
-        let bank = BankData::from_base64_png(0, &str_val).expect("Should decode generated b64");
-        assert_eq!(bank.width, 256);
-        assert_eq!(bank.height, 256);
-        assert_eq!(&bank.rgba[0..4], &PALETTE_RGBA[7]);
-    } else {
-        panic!("Expected $b64 to be a String");
-    }
-}
-
-#[test]
-fn test_bank_get_set_pixel_and_rect_apis_in_ruby() {
-    let src = r#"
-# 1. 1ピクセル設定
-set_bank_pixel(0, 10, 20, 8)
-$p1 = get_bank_pixel(0, 10, 20)
-$p2 = get_bank_pixel(0, 11, 20)
-
-# 2. 矩形領域更新 & 取得
-rect_in = [1, 2, 3, 4]
-update_bank_rect(0, 5, 5, 2, 2, rect_in)
-$rect_out = get_bank_rect(0, 5, 5, 2, 2)
-
-# 3. 全体取得
-$all_pixels = get_bank_pixels(0)
-__END__
-"#;
-    let (tail_data, mrb_bytes) = cli::compile_ruby_script_str(src).unwrap();
-    let runtime = GameRuntime::new(&tail_data, &mrb_bytes, true).unwrap();
-    let vm = &runtime.vm;
-
-    // p1 == 8, p2 == nil
-    let p1 = vm.globals.get("$p1").unwrap();
-    assert!(matches!(p1.value, RValue::Integer(8)));
-    let p2 = vm.globals.get("$p2").unwrap();
-    assert!(matches!(p2.value, RValue::Nil));
-
-    // rect_out == [1, 2, 3, 4]
-    let r_val = vm.globals.get("$rect_out").unwrap();
-    if let RValue::Array(ref ary) = r_val.value {
-        let ary_b = ary.borrow();
-        assert_eq!(ary_b.len(), 4);
-        assert!(matches!(ary_b[0].value, RValue::Integer(1)));
-        assert!(matches!(ary_b[1].value, RValue::Integer(2)));
-        assert!(matches!(ary_b[2].value, RValue::Integer(3)));
-        assert!(matches!(ary_b[3].value, RValue::Integer(4)));
-    } else {
-        panic!("Expected $rect_out to be Array");
-    }
-
-    // all_pixels.len == 65536
-    let all_val = vm.globals.get("$all_pixels").unwrap();
-    if let RValue::Array(ref ary) = all_val.value {
-        assert_eq!(ary.borrow().len(), 256 * 256);
-    } else {
-        panic!("Expected $all_pixels to be Array");
-    }
-}
 
 
 #[test]
@@ -3480,11 +2920,11 @@ fn test_png_backed_resource_read_only_in_sprite_editor() {
 
     // スプライトエディタで tiny_dungeon.rb を開いて正常に読み込み専用として起動・描画できること
     let (_, tail_data, mrb_bytes) =
-        cli::compile_ruby_script_file(std::path::Path::new("examples/sprite_editor.rb"))
-            .expect("examples/sprite_editor.rb should compile");
+        cli::compile_ruby_script_file(std::path::Path::new("src/builtin/sprite_editor.rb"))
+            .expect("src/builtin/sprite_editor.rb should compile");
 
     let mut runtime =
-        GameRuntime::new_with_args(&tail_data, &mrb_bytes, true, &["examples/tiny_dungeon.rb".to_string()])
+        GameRuntime::new_internal_editor(&tail_data, &mrb_bytes, true, &["examples/tiny_dungeon.rb".to_string()])
             .expect("Sprite editor should initialize with tiny_dungeon.rb");
 
     for _ in 0..10 {
@@ -3507,77 +2947,9 @@ fn test_png_backed_resource_read_only_in_sprite_editor() {
     assert_eq!(&bank0.rgba[0..4], orig_px, "Original full-color pixels should be preserved without palette reduction");
 }
 
-#[test]
-fn test_tilemap_editor_preserves_full_color_texture() {
-    let (_, tail_data, mrb_bytes) =
-        cli::compile_ruby_script_file(std::path::Path::new("examples/tilemap_editor.rb"))
-            .expect("tilemap_editor.rb should compile");
-
-    let mut runtime =
-        GameRuntime::new_with_args(&tail_data, &mrb_bytes, true, &["examples/tiny_dungeon.map".to_string()])
-            .expect("Tilemap editor should initialize with tiny_dungeon.map");
-
-    for _ in 0..5 {
-        runtime.call_update_result().expect("call_update should succeed");
-        runtime.call_draw_result().expect("call_draw should succeed");
-    }
-
-    // 8px ズーム時および :objects モード時にも正常にフルカラー描画され、減色スプライト配列が使われないこと
-    runtime.vm.globals.insert("$cell_size".to_string(), Rc::new(RObject::integer(8)));
-    runtime.call_draw_result().expect("call_draw at 8px should succeed");
-    runtime.vm.globals.insert("$cell_size".to_string(), Rc::new(RObject::integer(16)));
-    runtime.vm.globals.insert("$current_mode".to_string(), Rc::new(RObject::symbol("objects".into())));
-    runtime.call_draw_result().expect("call_draw in objects mode should succeed");
-
-    assert!(
-        runtime.vm.globals.get("$has_custom_sprites").is_none(),
-        "Tilemap editor should not use palette-reduced $custom_sprites"
-    );
-
-    let original_png_bytes = std::fs::read("examples/tiny_dungeon.png").expect("Read tiny_dungeon.png");
-    let original_img = Image::from_file_with_format(&original_png_bytes, Some(ImageFormat::Png)).unwrap();
-    let banks = runtime.banks.borrow();
-    let bank0 = banks.get(&0).expect("Bank 0 should be loaded");
-    let orig_px = &original_img.bytes[0..4];
-    assert_eq!(&bank0.rgba[0..4], orig_px, "Tilemap editor should load bank without palette reduction");
-}
 
 
 
-#[test]
-fn test_256_palette_emojis_available() {
-    let (_, tail_data, mrb_bytes) =
-        cli::compile_ruby_script_file(std::path::Path::new("examples/tilemap_editor.rb"))
-            .expect("tilemap_editor.rb should compile");
-
-    let runtime =
-        GameRuntime::new_with_args(&tail_data, &mrb_bytes, true, &[])
-            .expect("Tilemap editor should initialize");
-
-    // デフォルトタブが :chip であること
-    let tab = runtime.vm.globals.get("$obj_palette_tab").expect("$obj_palette_tab must exist");
-    assert_eq!(tab.as_ref(), &RObject::symbol("chip".into()));
-
-    // EMOJI_PALETTE 定数が存在し、要素数が256個であること
-    let emoji_palette = runtime.vm.consts.get("EMOJI_PALETTE").expect("EMOJI_PALETTE must exist");
-    if let RValue::Array(ref arr) = emoji_palette.value {
-        let emojis = arr.borrow();
-        assert_eq!(emojis.len(), 256, "EMOJI_PALETTE must have exactly 256 emojis");
-
-        for (i, emoji_obj) in emojis.iter().enumerate() {
-            let s: String = emoji_obj.as_ref().try_into().expect("emoji must be a string");
-            let cp = crate::emoji::resolve_emoji_codepoint(&s);
-            assert!(
-                cp.is_some(),
-                "Emoji at index {} '{}' could not be resolved in EMOJI_ATLAS / EMOJI_CODEPOINTS",
-                i,
-                s
-            );
-        }
-    } else {
-        panic!("EMOJI_PALETTE must be an Array");
-    }
-}
 
 #[test]
 fn test_sheet_dimensions_auto_detect_and_bank_size() {
@@ -3597,109 +2969,7 @@ fn test_sheet_dimensions_auto_detect_and_bank_size() {
     assert_eq!(bank0.sheet_height, 176, "Auto-detected sheet height should be 176");
 }
 
-#[test]
-fn test_tilemap_editor_hires_and_unshrunk_palette() {
-    let (_, tail_data, mrb_bytes) =
-        cli::compile_ruby_script_file(std::path::Path::new("examples/tilemap_editor.rb"))
-            .expect("tilemap_editor.rb should compile");
 
-    let mut runtime =
-        GameRuntime::new_with_args(&tail_data, &mrb_bytes, true, &["examples/tiny_dungeon.map".to_string()])
-            .expect("Tilemap editor should initialize with tiny_dungeon.map");
-
-    // 画面解像度が 640x360 であること
-    assert_eq!(runtime.config.borrow().screen_width, 640);
-    assert_eq!(runtime.config.borrow().screen_height, 360);
-
-    // バンク寸法が 192x176 (12列 x 11行) であること
-    let sheet_w: i64 = runtime.vm.globals.get("$sheet_w").unwrap().as_ref().try_into().unwrap();
-    let sheet_h: i64 = runtime.vm.globals.get("$sheet_h").unwrap().as_ref().try_into().unwrap();
-    let sheet_cols: i64 = runtime.vm.globals.get("$sheet_cols").unwrap().as_ref().try_into().unwrap();
-    let sheet_rows: i64 = runtime.vm.globals.get("$sheet_rows").unwrap().as_ref().try_into().unwrap();
-    let num_tiles: i64 = runtime.vm.globals.get("$num_tiles").unwrap().as_ref().try_into().unwrap();
-
-    assert_eq!(sheet_w, 192);
-    assert_eq!(sheet_h, 176);
-    assert_eq!(sheet_cols, 12);
-    assert_eq!(sheet_rows, 11);
-    assert_eq!(num_tiles, 132);
-
-    // パレットスクロール初期値が 0 であること
-    let pal_scroll: i64 = runtime.vm.globals.get("$pal_scroll_y").unwrap().as_ref().try_into().unwrap();
-    assert_eq!(pal_scroll, 0);
-
-    // update と draw が問題なく複数フレーム動作すること
-    for _ in 0..5 {
-        runtime.call_update_result().expect("call_update should succeed");
-        runtime.call_draw_result().expect("call_draw should succeed");
-    }
-}
-
-#[test]
-fn test_tile_zero_can_be_placed_and_rendered() {
-    let script = r#"
-mset(0, 0, 0)   # タイルID 0 を配置
-mset(1, 0, nil) # 空マス (nilで消去)
-$t0 = mget(0, 0)
-$t1_is_nil = mget(1, 0).nil?
-
-def update
-end
-
-def draw
-  cls(0)
-  map(0, 0, 0, 0, 2, 1)
-end
-__END__
-@SPRITE 0
-8888888888888888
-"#;
-    let (tail, mrb) = cli::compile_ruby_script_str(script).unwrap();
-    let mut runtime = GameRuntime::new(&tail, &mrb, true).unwrap();
-
-    let t0: i32 = runtime.vm.globals.get("$t0").unwrap().as_ref().try_into().unwrap();
-    let t1_is_nil: bool = runtime.vm.globals.get("$t1_is_nil").unwrap().as_ref().try_into().unwrap();
-    assert_eq!(t0, 0, "Tile ID 0 should be stored and returned as 0");
-    assert!(t1_is_nil, "Empty cell should return nil");
-
-    // draw で map() が tile_id == 0 を描画してもエラーなく完了すること
-    runtime.call_draw_result().expect("map() should draw tile ID 0 without error");
-
-    // タイルマップエディタで ID=0 を選択して配置・エクスポートできることを検証
-    let (_, editor_tail, editor_mrb) =
-        cli::compile_ruby_script_file(std::path::Path::new("examples/tilemap_editor.rb"))
-            .expect("tilemap_editor.rb should compile");
-    let mut editor_rt =
-        GameRuntime::new_with_args(&editor_tail, &editor_mrb, true, &[])
-            .expect("Editor should init");
-
-    // $selected_tile が 0 であること
-    let sel: i32 = editor_rt.vm.globals.get("$selected_tile").unwrap().as_ref().try_into().unwrap();
-    assert_eq!(sel, 0, "Default selected tile in editor should be 0");
-
-    // set_tile(0, 0, 0) を呼んでタイル0を配置
-    mrb_funcall(
-        &mut editor_rt.vm,
-        None,
-        "set_tile",
-        &[
-            Rc::new(RObject::integer(0)),
-            Rc::new(RObject::integer(0)),
-            Rc::new(RObject::integer(0)),
-        ],
-    )
-    .expect("set_tile(0, 0, 0) should succeed");
-
-    // generate_map_text で 0 行目の先頭が "0" になっていること
-    let res = mrb_funcall(&mut editor_rt.vm, None, "generate_map_text", &[]).unwrap();
-    let map_text: String = res.as_ref().try_into().unwrap();
-    let second_line = map_text.lines().nth(1).expect("Line 2 should exist");
-    assert!(
-        second_line.starts_with('0'),
-        "Generated @MAP row should start with '0', got: {}",
-        second_line
-    );
-}
 
 #[test]
 fn test_screenshot_png_encoding_and_flip() {
@@ -4059,12 +3329,12 @@ fn test_platformer_example_script() {
 #[test]
 fn test_sprite_editor_palette_switching() {
     let (_, tail_data, mrb_bytes) =
-        cli::compile_ruby_script_file(std::path::Path::new("examples/sprite_editor.rb"))
-            .expect("examples/sprite_editor.rb should compile");
+        cli::compile_ruby_script_file(std::path::Path::new("src/builtin/sprite_editor.rb"))
+            .expect("src/builtin/sprite_editor.rb should compile");
 
     // examples/platformer.rb には @PALETTE 1, 2, 3, 4 が定義されている
     let mut runtime =
-        GameRuntime::new_with_args(&tail_data, &mrb_bytes, true, &["examples/platformer.rb".to_string()])
+        GameRuntime::new_internal_editor(&tail_data, &mrb_bytes, true, &["examples/platformer.rb".to_string()])
             .expect("Sprite editor should initialize with platformer.rb");
 
     for _ in 0..10 {
@@ -4078,29 +3348,16 @@ fn test_sprite_editor_palette_switching() {
     assert!(runtime.palettes.borrow().contains_key(&2));
     assert!(runtime.palettes.borrow().contains_key(&3));
     assert!(runtime.palettes.borrow().contains_key(&4));
-
-    // load_resource_sprite_palettes と自動切り替え動作の検証スクリプト
-    let test_script = r#"
-pals = load_resource_sprite_palettes("examples/platformer.rb")
-# Sprite 8 (32x32) は pal:4
-# 占有タイル 8, 9, 24, 25 が全て pal:4 にマッピングされていること
-raise "Sprite 8 palette mapping failed" unless pals[8] == 4
-raise "Sprite 9 palette mapping failed" unless pals[9] == 4
-raise "Sprite 24 palette mapping failed" unless pals[24] == 4
-raise "Sprite 25 palette mapping failed" unless pals[25] == 4
-"#;
-    let (t, m) = cli::compile_ruby_script_str_with_filename(test_script, Some("test_pals.rb")).unwrap();
-    let _rt = GameRuntime::new(&t, &m, true).expect("Sprite palette mapping test should pass");
 }
 
 #[test]
 fn test_sprite_editor_run_button_launches_app() {
     let (_, tail_data, mrb_bytes) =
-        cli::compile_ruby_script_file(std::path::Path::new("examples/sprite_editor.rb"))
-            .expect("examples/sprite_editor.rb should compile");
+        cli::compile_ruby_script_file(std::path::Path::new("src/builtin/sprite_editor.rb"))
+            .expect("src/builtin/sprite_editor.rb should compile");
 
     // 1. .rb ターゲット時
-    let mut rt_rb = GameRuntime::new_with_args(
+    let mut rt_rb = GameRuntime::new_internal_editor(
         &tail_data,
         &mrb_bytes,
         true,
@@ -4122,7 +3379,7 @@ fn test_sprite_editor_run_button_launches_app() {
     assert_eq!(launched_rb.as_ref(), &RObject::boolean(true));
 
     // 2. .spr ターゲット時は対応する .rb を解決すること
-    let mut rt_spr = GameRuntime::new_with_args(
+    let mut rt_spr = GameRuntime::new_internal_editor(
         &tail_data,
         &mrb_bytes,
         true,
@@ -4353,63 +3610,31 @@ fn test_cli_parse_new_edit_examples_and_run_with_edit() {
         }
     );
 
-    // 5. uk edit [spr|map|all] [target.rb]
+    // 5. uk edit [spr] [target.rb] (tilemap/all removed in v1.0)
     let act_edit_default = cli::parse_cli_args(["uk", "edit"].map(String::from)).unwrap();
     assert_eq!(
         act_edit_default,
         cli::CliAction::Edit {
-            kind: cli::EditorKind::Sprite,
             target_path: std::path::PathBuf::from("game.rb"),
         }
     );
-    let act_edit_map = cli::parse_cli_args(["uk", "edit", "map", "stage1.rb"].map(String::from)).unwrap();
+    let act_edit_spr = cli::parse_cli_args(["uk", "edit", "spr", "stage1.rb"].map(String::from)).unwrap();
     assert_eq!(
-        act_edit_map,
+        act_edit_spr,
         cli::CliAction::Edit {
-            kind: cli::EditorKind::Tilemap,
             target_path: std::path::PathBuf::from("stage1.rb"),
         }
     );
-    let act_edit_all = cli::parse_cli_args(["uk", "edit", "--all", "stage1.rb"].map(String::from)).unwrap();
-    assert_eq!(
-        act_edit_all,
-        cli::CliAction::Edit {
-            kind: cli::EditorKind::All,
-            target_path: std::path::PathBuf::from("stage1.rb"),
-        }
-    );
+    let err_edit_map = cli::parse_cli_args(["uk", "edit", "map", "stage1.rb"].map(String::from)).unwrap_err();
+    assert!(err_edit_map.contains("uk preview map"), "Unexpected error: {}", err_edit_map);
+    let err_edit_all = cli::parse_cli_args(["uk", "edit", "--all", "stage1.rb"].map(String::from)).unwrap_err();
+    assert!(err_edit_all.contains("uk preview map"), "Unexpected error: {}", err_edit_all);
 
-    // 6. uk run-with-edit & uk run_with_edit & uk run --edit
-    let act_rwe_kebab = cli::parse_cli_args(["uk", "run-with-edit", "my_app.rb"].map(String::from)).unwrap();
-    assert_eq!(
-        act_rwe_kebab,
-        cli::CliAction::RunWithEdit {
-            script_path: std::path::PathBuf::from("my_app.rb"),
-            script_args: Vec::new(),
-            named_args: std::collections::BTreeMap::new(),
-            editor_kind: cli::EditorKind::All,
-        }
-    );
-    let act_rwe = cli::parse_cli_args(["uk", "run_with_edit", "my_app.rb"].map(String::from)).unwrap();
-    assert_eq!(
-        act_rwe,
-        cli::CliAction::RunWithEdit {
-            script_path: std::path::PathBuf::from("my_app.rb"),
-            script_args: Vec::new(),
-            named_args: std::collections::BTreeMap::new(),
-            editor_kind: cli::EditorKind::All,
-        }
-    );
-    let act_run_edit = cli::parse_cli_args(["uk", "run", "my_app.rb", "--edit=spr"].map(String::from)).unwrap();
-    assert_eq!(
-        act_run_edit,
-        cli::CliAction::RunWithEdit {
-            script_path: std::path::PathBuf::from("my_app.rb"),
-            script_args: Vec::new(),
-            named_args: std::collections::BTreeMap::new(),
-            editor_kind: cli::EditorKind::Sprite,
-        }
-    );
+    // 6. uk run-with-edit & uk run --edit are removed in v1.0
+    assert!(cli::parse_cli_args(["uk", "run-with-edit", "my_app.rb"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "run_with_edit", "my_app.rb"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "run", "my_app.rb", "--edit"].map(String::from)).is_err());
+    assert!(cli::parse_cli_args(["uk", "run", "my_app.rb", "-e"].map(String::from)).is_err());
 
     // 7. uk update-docs & uk update_docs
     let act_ud_default = cli::parse_cli_args(["uk", "update-docs"].map(String::from)).unwrap();
@@ -4551,17 +3776,12 @@ fn test_cmd_new_and_examples_archive_workflow() {
         rt_split.call_draw_result().unwrap();
     }
 
-    // 4. Verify `spawn_editor` and `spawn_app` Ruby APIs work in headless mode
+    // 4. Verify `spawn_app` Ruby API works in internal editor headless mode
     let spawn_script = r#"
-    $spawn_ok = spawn_editor("map", "game.rb")
     $spawn_app_ok = spawn_app("game.rb")
     "#;
     let (t_sp, m_sp) = cli::compile_ruby_script_str_with_filename(spawn_script, Some("test_spawn.rb")).unwrap();
-    let rt_sp = GameRuntime::new(&t_sp, &m_sp, true).unwrap();
-    assert_eq!(
-        rt_sp.vm.globals.get("$spawn_ok").map(|o| o.as_ref().clone()),
-        Some(RObject::boolean(true))
-    );
+    let rt_sp = GameRuntime::new_internal_editor(&t_sp, &m_sp, true, &[]).unwrap();
     assert_eq!(
         rt_sp.vm.globals.get("$spawn_app_ok").map(|o| o.as_ref().clone()),
         Some(RObject::boolean(true))
@@ -5064,146 +4284,8 @@ end
 }
 
 
-#[test]
-fn test_save_resource_bank_and_map_non_destructive_in_ruby() {
-    let temp_dir = std::env::temp_dir().join(format!("usakame_test_save_res_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&temp_dir);
-
-    let script_path = temp_dir.join("test_save.rb");
-    let initial_content = r#"# Initial code comment
-$player_x = 10
-
-def update
-  # Set a pixel in bank 0
-  set_bank_pixel(0, 0, 0, 7)
-  # Save bank to self as text
-  save_resource_bank("SCRIPT_PATH_PLACEHOLDER", 0)
-  # Save map to self
-  save_resource_map("SCRIPT_PATH_PLACEHOLDER", "@MAP 0 0\n1 2\n3 4\n")
-end
-
-def draw
-end
-
-__END__
-# Sprite comments preserved
-@SPRITE 0
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-"#;
-    let path_str = script_path.to_str().unwrap().replace('\\', "/");
-    let script_code = initial_content.replace("SCRIPT_PATH_PLACEHOLDER", &path_str);
-    std::fs::write(&script_path, &script_code).unwrap();
-
-    let res = verify_ruby_script_file_headless(&script_path, 2, false);
-    assert!(res.is_ok(), "Verification failed: {:?}", res);
-
-    let after_content = std::fs::read_to_string(&script_path).unwrap();
-    // Verify code comment is preserved
-    assert!(after_content.contains("# Initial code comment"));
-    assert!(after_content.contains("$player_x = 10"));
-    // Verify sprite comment is preserved
-    assert!(after_content.contains("# Sprite comments preserved"));
-    // Verify sprite 0 is updated as text (pixel (0,0) is '7')
-    assert!(after_content.contains("7000000000000000"));
-    // Verify map is patched
-    assert!(after_content.contains("@MAP 0 0"));
-    assert!(after_content.contains("1 2"));
-    // Verify it is NOT base64
-    assert!(!after_content.contains("@BANK 0"));
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
-}
 
 
-#[test]
-fn test_palette_color_picker_apis_and_save_palettes_in_ruby() {
-    let temp_dir =
-        std::env::temp_dir().join(format!("usakame_test_save_pal_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&temp_dir);
-
-    let script_path = temp_dir.join("test_pal_save.rb");
-    let initial_content = r#"
-$saved = false
-def update
-  if !$saved
-    $saved = true
-    copy_palette(0, 1)
-    set_palette_color(1, 8, 228, 59, 68)
-    info = get_palette_color(1, 8)
-    raise "RGB mismatch" unless info[0] == 228 && info[1] == 59 && info[2] == 68 && info[3] == true
-    hsv = rgb_to_hsv(255, 0, 0)
-    rgb = hsv_to_rgb(hsv[0], hsv[1], hsv[2])
-    raise "HSV roundtrip mismatch" unless rgb[0] == 255 && rgb[1] == 0 && rgb[2] == 0
-    set_bank_pixel(0, 0, 0, 8)
-    save_resource_bank("SCRIPT_PATH_PLACEHOLDER", 0, nil, { 0 => 1 })
-  end
-end
-
-def draw
-  rectfill_rgb(10, 10, 8, 8, 228, 59, 68)
-  draw_hsv_picker(20, 20, 40, 40, 64, 20, 8, 40, 180)
-end
-
-__END__
-@SPRITE 0
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-0000000000000000
-"#;
-    let path_str = script_path.to_str().unwrap().replace('\\', "/");
-    let script_code = initial_content.replace("SCRIPT_PATH_PLACEHOLDER", &path_str);
-    std::fs::write(&script_path, &script_code).unwrap();
-
-    let res = verify_ruby_script_file_headless(&script_path, 2, false);
-    assert!(res.is_ok(), "Verification failed: {:?}", res);
-
-    let after_content = std::fs::read_to_string(&script_path).unwrap();
-    assert!(
-        after_content.contains("@PALETTE 1"),
-        "Missing @PALETTE 1 in:\n{}",
-        after_content
-    );
-    assert!(
-        after_content.contains("8: #E43B44"),
-        "Missing pinpoint diff 8: #E43B44 in:\n{}",
-        after_content
-    );
-    assert!(
-        after_content.contains("@SPRITE 0 pal:1"),
-        "Missing pal:1 on @SPRITE 0 in:\n{}",
-        after_content
-    );
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
-}
 
 
 #[test]
@@ -6039,7 +5121,7 @@ fn test_clipboard_set_and_get() {
         raise "clipboard_get text mismatch: #{t2}" unless t2 == "tweaker test"
     "#;
     let (tail, mrb) = cli::compile_ruby_script_str(script).unwrap();
-    let mut rt = GameRuntime::new_with_args(&tail, &mrb, true, &[]).unwrap();
+    let mut rt = GameRuntime::new_internal_editor(&tail, &mrb, true, &[]).unwrap();
     rt.call_update();
 }
 
@@ -6078,13 +5160,13 @@ fn test_llm_sprite_edit_validation_and_retry() {
 #[test]
 fn test_sprite_editor_ai_modal_and_non_destructive_apply() {
     let (_, tail_data, mrb_bytes) =
-        cli::compile_ruby_script_file(std::path::Path::new("examples/sprite_editor.rb"))
-            .expect("examples/sprite_editor.rb should compile");
+        cli::compile_ruby_script_file(std::path::Path::new("src/builtin/sprite_editor.rb"))
+            .expect("src/builtin/sprite_editor.rb should compile");
 
     let target_file = "examples/platformer.rb";
     let orig_file_contents = std::fs::read_to_string(target_file).unwrap();
 
-    let mut rt = GameRuntime::new_with_args(
+    let mut rt = GameRuntime::new_internal_editor(
         &tail_data,
         &mrb_bytes,
         true,
@@ -7561,7 +6643,6 @@ fn test_cli_preview_spr_and_sfx_parsing() {
     assert_eq!(
         cli::parse_cli_args(["uk", "edit", "spr", "game.rb"].map(String::from)).unwrap(),
         cli::CliAction::Edit {
-            kind: cli::EditorKind::Sprite,
             target_path: std::path::PathBuf::from("game.rb"),
         }
     );
@@ -9236,9 +8317,6 @@ $args_has_stage = ARGS.has_key?(:stage)
 $argv0 = ARGV[0]
 $gargv0 = $ARGV[0]
 
-$env_is_hash = ENV.is_a?(Hash)
-$env_pkg = ENV["CARGO_PKG_NAME"]
-
 $err_no_args = false
 begin
   arg()
@@ -9341,15 +8419,13 @@ end
     assert_eq!(as_str("$nil_def_present", &rt), "alice");
     assert!(matches!(rt.vm.globals.get("$nil_def_missing").unwrap().value, RValue::Nil));
 
-    // ARGS, ARGV, ENV
+    // ARGS, ARGV
     assert_eq!(robject_to_bool(rt.vm.globals.get("$args_is_hash").unwrap()), Some(true));
     assert_eq!(as_str("$args_stage", &rt), "4");
     assert_eq!(as_str("$args_god", &rt), "1");
     assert_eq!(robject_to_bool(rt.vm.globals.get("$args_has_stage").unwrap()), Some(true));
     assert_eq!(as_str("$argv0", &rt), "stage=4");
     assert_eq!(as_str("$gargv0", &rt), "stage=4");
-    assert_eq!(robject_to_bool(rt.vm.globals.get("$env_is_hash").unwrap()), Some(true));
-    assert_eq!(as_str("$env_pkg", &rt), "usakame");
 
     // ArgumentError validations
     assert_eq!(robject_to_bool(rt.vm.globals.get("$err_no_args").unwrap()), Some(true));
@@ -9360,14 +8436,13 @@ end
     assert_eq!(rt.vm.globals.get("$upd_stage").unwrap().as_ref(), &RObject::integer(4));
     assert_eq!(robject_to_bool(rt.vm.globals.get("$upd_god").unwrap()), Some(true));
 
-    // Hot-reload preserves arg(), ARGS, ARGV, ENV
+    // Hot-reload preserves arg(), ARGS, ARGV
     let reloaded_script = r#"
 def update
   $reloaded_stage = arg(:stage, 1)
   $reloaded_scene = arg(:scene, :title)
   $reloaded_args_god = ARGS[:god]
   $reloaded_argv0 = ARGV[0]
-  $reloaded_env_pkg = ENV["CARGO_PKG_NAME"]
 end
 def draw
   cls(0)
@@ -9380,9 +8455,8 @@ end
     assert_eq!(rt.vm.globals.get("$reloaded_scene").unwrap().as_ref(), &RObject::symbol("boss".into()));
     assert_eq!(as_str("$reloaded_args_god", &rt), "1");
     assert_eq!(as_str("$reloaded_argv0", &rt), "stage=4");
-    assert_eq!(as_str("$reloaded_env_pkg", &rt), "usakame");
 
-    // Restart preserves arg(), ARGS, ARGV, ENV even at top-level
+    // Restart preserves arg(), ARGS, ARGV even at top-level
     let restarted_script = r#"
 $boot_stage = arg(:stage, 1)
 $boot_god = arg(:god, false)
@@ -13004,4 +12078,174 @@ fn test_check_quiet_option_and_multi_seed_progress_format() {
         format_multi_seed_progress(4, 20, 1.25),
         "[uk check --seeds] 4/20 seeds done (1.2s)"
     );
+}
+
+#[test]
+fn test_v1_security_env_and_privileged_apis_hidden_in_normal_vm() {
+    // 1. ENV constant must raise NameError in normal VM
+    let env_script = "x = ENV";
+    let (tail, mrb) = cli::compile_ruby_script_str(env_script).unwrap();
+    let err = GameRuntime::new(&tail, &mrb, true)
+        .err()
+        .expect("Referencing ENV in normal VM must fail with NameError");
+    assert!(
+        err.full_message.contains("NameError") || err.title.contains("NameError"),
+        "Expected NameError for ENV, got: {}",
+        err.full_message
+    );
+
+    // 2. Deleted & internal-editor-only APIs must all raise NoMethodError in normal VM
+    let blocked_calls = [
+        r#"read_file("game.rb")"#,
+        r#"save_file("tmp.txt", "x")"#,
+        r#"save_sprite_pixels_in_place("game.rb", {})"#,
+        r#"save_resource_bank("game.rb", 0)"#,
+        r#"save_resource_map("game.rb", "")"#,
+        r#"export_bank_sprites_text(0)"#,
+        r#"load_resource_sprites("game.rb")"#,
+        r#"load_resource_bank("game.rb")"#,
+        r#"load_resource_palettes("game.rb")"#,
+        r#"load_resource_sprite_palettes("game.rb")"#,
+        r#"load_resource_map("game.rb")"#,
+        r#"load_resource_map_dimensions("game.rb")"#,
+        r#"load_resource_objects("game.rb")"#,
+        r#"bank_to_b64_png([])"#,
+        r#"load_bank(0, "game.rb")"#,
+        r#"bank_size(0)"#,
+        r#"get_bank_rect(0, 0, 0, 1, 1)"#,
+        r#"update_bank_rect(0, 0, 0, 1, 1, [nil])"#,
+        r#"update_bank(0, [])"#,
+        r#"set_bank_pixel(0, 0, 0, 1)"#,
+        r#"get_bank_pixel(0, 0, 0)"#,
+        r#"get_bank_pixels(0)"#,
+        r#"file_mtime("game.rb")"#,
+        r#"is_resource_read_only("game.rb")"#,
+        r#"resource_read_only?("game.rb")"#,
+        r#"get_palette_color(0, 0)"#,
+        r#"set_palette_color(1, 0, 255, 0, 0)"#,
+        r#"copy_palette(0, 1)"#,
+        r#"hsv_to_rgb(0, 100, 100)"#,
+        r#"rgb_to_hsv(255, 0, 0)"#,
+        r#"rectfill_rgb(0, 0, 10, 10, 255, 0, 0)"#,
+        r#"draw_hsv_picker(0, 0, 10, 10, 12, 0, 4, 10, 0)"#,
+        r#"key_chars()"#,
+        r#"get_clipboard()"#,
+        r#"clipboard_get()"#,
+        r#"set_clipboard("x")"#,
+        r#"clipboard_set("x")"#,
+        r#"spawn_editor("spr", "game.rb")"#,
+        r#"spawn_app("game.rb")"#,
+        r#"llm_edit_sprite_start(8, 8, ":a", "", "", "hi")"#,
+        r#"llm_edit_sprite_poll(1)"#,
+        r#"llm_edit_sprite_cancel(1)"#,
+    ];
+
+    for call in blocked_calls {
+        let (t, m) = cli::compile_ruby_script_str(call).unwrap();
+        let err = GameRuntime::new(&t, &m, true)
+            .err()
+            .unwrap_or_else(|| panic!("Call `{}` must fail in normal VM", call));
+        assert!(
+            err.full_message.contains("NoMethodError") || err.title.contains("NoMethodError"),
+            "Expected NoMethodError for `{}`, got: {}",
+            call,
+            err.full_message
+        );
+    }
+}
+
+#[test]
+fn test_v1_builtin_sprite_editor_headless_and_in_place_save() {
+    let temp_dir = std::env::temp_dir().join("uk_test_v1_builtin_sprite_editor");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let target_rb = temp_dir.join("sample.rb");
+    let original = r#"# User game comment
+def update
+end
+
+def draw
+  cls(0)
+  spr(:hero, 10, 10)
+end
+
+__END__
+# Keep this sprite comment
+@SPRITE :hero 4x4 # inline comment
+....
+.77.
+.77.
+....
+
+# Keep this map comment
+@MAP 0 0
+0 0
+"#;
+    std::fs::write(&target_rb, original).unwrap();
+    let target_str = target_rb.to_string_lossy().replace('\\', "/");
+
+    // 1. Built-in sprite editor compiles and runs headlessly in internal_editor_mode
+    let (tail, mrb) = cli::compile_ruby_script_str_with_filename(
+        cli::EMBEDDED_SPRITE_EDITOR,
+        Some("sprite_editor.rb"),
+    )
+    .expect("EMBEDDED_SPRITE_EDITOR should compile");
+    let mut editor_rt =
+        GameRuntime::new_internal_editor(&tail, &mrb, true, &[target_str.clone()])
+            .expect("Built-in sprite editor should initialize in internal_editor_mode");
+    for _ in 0..5 {
+        editor_rt.call_update_result().expect("editor update should succeed");
+        editor_rt.call_draw_result().expect("editor draw should succeed");
+    }
+
+    // 2. save_sprite_pixels_in_place works non-destructively in internal_editor_mode
+    let save_script = format!(
+        r#"
+$save_ok = save_sprite_pixels_in_place("{}", {{ 0 => [["8888", "8..8", "8..8", "8888"]] }})
+"#,
+        target_str
+    );
+    let (t_save, m_save) = cli::compile_ruby_script_str(&save_script).unwrap();
+    let save_rt = GameRuntime::new_internal_editor(&t_save, &m_save, true, &[]).unwrap();
+    assert_eq!(
+        save_rt.vm.globals.get("$save_ok").map(|v| v.as_ref().clone()),
+        Some(RObject::boolean(true))
+    );
+
+    let after = std::fs::read_to_string(&target_rb).unwrap();
+    assert!(after.contains("# User game comment"));
+    assert!(after.contains("# Keep this sprite comment"));
+    assert!(after.contains("@SPRITE :hero 4x4 # inline comment"));
+    assert!(after.contains("8888\n8..8\n8..8\n8888"));
+    assert!(after.contains("# Keep this map comment\n@MAP 0 0\n0 0"));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_preview_resolve_runnable_rb_path() {
+    let temp_dir = std::env::temp_dir().join("uk_test_preview_run_path");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let game_rb = temp_dir.join("demo.rb");
+    let game_spr = temp_dir.join("demo.spr");
+    let orphan_spr = temp_dir.join("orphan.spr");
+    std::fs::write(&game_rb, "def update; end").unwrap();
+    std::fs::write(&game_spr, "@SPRITE 0\n").unwrap();
+    std::fs::write(&orphan_spr, "@SPRITE 0\n").unwrap();
+
+    assert_eq!(
+        preview::resolve_runnable_rb_path(Some(&game_rb)),
+        Some(game_rb.clone())
+    );
+    assert_eq!(
+        preview::resolve_runnable_rb_path(Some(&game_spr)),
+        Some(game_rb.clone())
+    );
+    assert_eq!(preview::resolve_runnable_rb_path(Some(&orphan_spr)), None);
+    assert_eq!(preview::resolve_runnable_rb_path(None), None);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }

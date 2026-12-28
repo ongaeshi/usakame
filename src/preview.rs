@@ -3059,7 +3059,8 @@ mod live_ui {
             error_banner: Option<&str>,
             is_hard_error: bool,
             footer_help: &str,
-        ) -> (f32, f32, Option<PreviewMode>) {
+            run_enabled: bool,
+        ) -> (f32, f32, Option<PreviewMode>, bool) {
             let sw = screen_width();
             let sh = screen_height();
             let header_h = 30.0f32;
@@ -3072,6 +3073,7 @@ mod live_ui {
             let (mx, my) = mouse_position();
             let clicked = is_mouse_button_pressed(MouseButton::Left);
             let mut clicked_mode: Option<PreviewMode> = None;
+            let mut run_clicked = false;
 
             let mut tx = 8.0f32;
             for tab in tabs {
@@ -3118,10 +3120,38 @@ mod live_ui {
                 tx += tab_w + 4.0;
             }
 
+            let mut right_edge = sw - 10.0;
+            if run_enabled {
+                let run_lbl = "> RUN";
+                let run_w = self.text_w(run_lbl, 8) + 14.0;
+                let run_x = (right_edge - run_w).max(tx + 8.0);
+                let run_hovered =
+                    mx >= run_x && mx <= run_x + run_w && my >= 6.0 && my <= 24.0;
+                if run_hovered && clicked {
+                    run_clicked = true;
+                }
+                let bg = if run_hovered {
+                    COL_GREEN
+                } else {
+                    Color::new(0.11, 0.24, 0.17, 1.0)
+                };
+                let fg = if run_hovered {
+                    Color::new(0.05, 0.07, 0.10, 1.0)
+                } else {
+                    COL_GREEN
+                };
+                draw_rectangle(run_x, 6.0, run_w, 18.0, bg);
+                draw_rectangle_lines(run_x, 6.0, run_w, 18.0, 1.0, COL_GREEN);
+                self.text(run_lbl, run_x + 7.0, 11.0, 8, fg);
+                right_edge = run_x - 10.0;
+            }
+
             let live_tag = "LIVE HOT-RELOAD";
             let lw = self.text_w(live_tag, 8);
-            let live_x = (sw - lw - 12.0).max(tx + 8.0);
-            self.text(live_tag, live_x, 11.0, 8, COL_GREEN);
+            let live_x = (right_edge - lw).max(tx + 8.0);
+            if live_x + lw <= right_edge + 1.0 {
+                self.text(live_tag, live_x, 11.0, 8, COL_GREEN);
+            }
 
             let title_x = tx + 6.0;
             let avail_title_w = (live_x - title_x - 10.0).max(0.0);
@@ -3179,7 +3209,7 @@ mod live_ui {
                 }
             }
 
-            (content_top, footer_y, clicked_mode)
+            (content_top, footer_y, clicked_mode, run_clicked)
         }
     }
 
@@ -5758,19 +5788,44 @@ mod live_ui {
                 ),
             };
 
-            let (content_top, content_bottom, clicked_mode) = ui.tick_and_draw_chrome(
+            let runnable_rb = super::resolve_runnable_rb_path(script_path.as_deref());
+
+            let (content_top, content_bottom, clicked_mode, run_clicked) = ui.tick_and_draw_chrome(
                 active_mode,
                 &tabs,
                 &title_info,
                 error_banner,
                 is_hard_error,
                 footer_help,
+                runnable_rb.is_some(),
             );
 
             match active_mode {
                 PreviewMode::Spr => spr_state.draw(content_top, content_bottom, now, &ui),
                 PreviewMode::Sfx => sfx_state.draw(content_top, content_bottom, now, &ui).await,
                 PreviewMode::Map => map_state.draw(content_top, content_bottom, dt, &ui),
+            }
+
+            if run_clicked
+                && let Some(ref target_rb) = runnable_rb
+            {
+                let target_str = target_rb.to_string_lossy().to_string();
+                let label = target_rb
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| target_str.clone());
+                match std::env::current_exe().and_then(|exe| {
+                    std::process::Command::new(exe)
+                        .args(["run", &target_str])
+                        .spawn()
+                }) {
+                    Ok(_) => {
+                        ui.show_toast(format!("LAUNCHED: {}", label), COL_GREEN, 120);
+                    }
+                    Err(err) => {
+                        ui.show_toast(format!("RUN ERROR: {}", err), COL_ERR_BORDER, 180);
+                    }
+                }
             }
 
             if let Some(new_mode) = clicked_mode
@@ -5785,6 +5840,26 @@ mod live_ui {
 
             next_frame().await;
         }
+    }
+}
+
+pub(crate) fn resolve_runnable_rb_path(script_path: Option<&Path>) -> Option<PathBuf> {
+    let p = script_path?;
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    if ext.as_deref() == Some("rb") {
+        if p.is_file() {
+            return Some(p.to_path_buf());
+        }
+        return None;
+    }
+    let candidate = p.with_extension("rb");
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
     }
 }
 

@@ -12,8 +12,7 @@ use crate::bundle::{pack_bundle, read_bundle_from_current_exe, strip_bundle_from
 const WEB_INDEX_HTML: &str = include_str!("../web/index.html");
 const WEB_MQ_JS_BUNDLE: &str = include_str!("../web/mq_js_bundle.js");
 
-pub const EMBEDDED_SPRITE_EDITOR: &str = include_str!("../examples/sprite_editor.rb");
-pub const EMBEDDED_TILEMAP_EDITOR: &str = include_str!("../examples/tilemap_editor.rb");
+pub const EMBEDDED_SPRITE_EDITOR: &str = include_str!("builtin/sprite_editor.rb");
 pub const EMBEDDED_API_MD: &str = include_str!("../docs/api.md");
 pub const EMBEDDED_MRUBYEDGE_API_MD: &str = include_str!("../docs/mrubyedge_api.md");
 /// `.agents/skills/PROJECT_SKILLS` に記載されたスキルのみを同梱したアーカイブ
@@ -26,13 +25,6 @@ pub const EMBEDDED_EXAMPLES_ARCHIVE: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/examples_archive.bin"));
 pub const EMBEDDED_PROJECT_EXAMPLES_MANIFEST: &str =
     include_str!("../examples/PROJECT_EXAMPLES");
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EditorKind {
-    Sprite,
-    Tilemap,
-    All,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewProjectOptions {
@@ -86,11 +78,8 @@ pub enum CliAction {
     Examples { dest_dir: PathBuf },
     /// `uk update-docs [dir]` (AGENTS.md および docs/ の最新化)
     UpdateDocs { dir: PathBuf },
-    /// `uk edit [spr|map|all] [script.rb]` (内蔵スプライト/タイルマップエディタ起動)
-    Edit {
-        kind: EditorKind,
-        target_path: PathBuf,
-    },
+    /// `uk edit [spr] [script.rb]` (内蔵スプライトエディタ起動)
+    Edit { target_path: PathBuf },
     /// `uk run <script.rb> [args...]` (ホットリロード付きネイティブ実行)
     Run {
         script_path: PathBuf,
@@ -110,13 +99,6 @@ pub enum CliAction {
         trace_vars: Vec<String>,
         capture_on: Vec<String>,
         capture_pad: u32,
-    },
-    /// `uk run-with-edit [script.rb]` / `uk run --edit [script.rb]` (ゲームとエディタを同時起動)
-    RunWithEdit {
-        script_path: PathBuf,
-        script_args: Vec<String>,
-        named_args: BTreeMap<String, String>,
-        editor_kind: EditorKind,
     },
     /// 単一バイナリ（末尾にバンドル埋め込み済み）の直接起動、または埋め込みデモ起動
     RunEmbedded {
@@ -273,7 +255,6 @@ USAGE:
     uk generate <prompt> [-o <file>]    Generate or overwrite script from prompt via LLM API
     uk run [script.rb] [options] [k=v]  Run script natively with live hot-reload (default: game.rb)
         -a, --arg <key[=val]>           Pass runtime argument for arg() / ARGS (val defaults to \"1\")
-        -e, --edit[=spr|map|all]        Launch editor(s) alongside the running game
         -s, --screenshot [out.png|.gif] Auto-save screenshot (PNG) or GIF and exit (auto-numbered if omitted)
         --gif [out.gif]                 Auto-save GIF animation and exit (default: 180 frames = 3s)
         --strip [out.png]               Auto-save labeled filmstrip contact-sheet PNG and exit
@@ -288,8 +269,7 @@ USAGE:
         --trace-vars <v1,v2,...>        Auto-sample global or scene @ivar variables each frame into trace JSON
         --capture-on <ev1,ev2,...>      Auto-save PNG (or --strip) when trace_event(:name) fires (default: 600F max)
         --capture-pad <N>               Pre/post frames around each --capture-on --strip event (default: 2)
-    uk run-with-edit [script.rb]        Run game and editors simultaneously with live sync
-    uk edit [spr|map|all] [script.rb]   Launch built-in Sprite / Tilemap Editor (default: spr)
+    uk edit [script.rb]                 Launch built-in Sprite Editor (default: game.rb; `uk edit spr` also accepted)
     uk preview [kind] [script] [opts]   Live hot-reload asset viewer or headless dump (spr [default], sfx, map)
     uk spr [script.rb] [target] [opts]  Live sprite/anim viewer, or PNG dump with -s (alias: preview spr)
         -s, -o, --output [out.png]      Save labeled PNG and exit (default: screenshots/<stem>_sprites_001.png)
@@ -452,12 +432,11 @@ where
             Ok(CliAction::UpdateDocs { dir })
         }
         "save-init" | "save_init" => parse_save_init_args(&rest[1..]),
-        "edit" => parse_edit_args(&rest[1..], EditorKind::Sprite),
+        "edit" => parse_edit_args(&rest[1..]),
         "preview" => parse_preview_args(&rest[1..]),
         "spr" => parse_preview_spr_args(&rest[1..]),
         "sfx" => parse_preview_sfx_args(&rest[1..]),
         "map" => parse_preview_map_args(&rest[1..]),
-        "run-with-edit" | "run_with_edit" => parse_run_with_edit_args(&rest[1..]),
         "run" => parse_run_args(&rest[1..]),
         "check" => parse_check_args(&rest[1..]),
         "build" => {
@@ -928,45 +907,42 @@ fn parse_generate_args(args: &[String]) -> Result<CliAction, String> {
     })
 }
 
-fn parse_editor_kind_token(s: &str) -> Option<EditorKind> {
-    match s.to_ascii_lowercase().as_str() {
-        "spr" | "sprite" | "sprites" => Some(EditorKind::Sprite),
-        "map" | "tilemap" => Some(EditorKind::Tilemap),
-        "all" | "both" => Some(EditorKind::All),
-        _ => None,
-    }
-}
-
-fn parse_edit_args(args: &[String], default_kind: EditorKind) -> Result<CliAction, String> {
-    let mut kind = default_kind;
+fn parse_edit_args(args: &[String]) -> Result<CliAction, String> {
     let mut kind_specified = false;
     let mut target_path: Option<PathBuf> = None;
 
     for arg in args {
         match arg.as_str() {
-            "--all" | "-a" => {
-                kind = EditorKind::All;
-                kind_specified = true;
-            }
             "--spr" | "--sprite" => {
-                kind = EditorKind::Sprite;
                 kind_specified = true;
             }
-            "--map" | "--tilemap" => {
-                kind = EditorKind::Tilemap;
-                kind_specified = true;
+            "--map" | "--tilemap" | "--all" | "-a" => {
+                return Err(
+                    "Built-in Tilemap Editor was removed in v1.0. Use `uk preview map <script.rb>` (or `uk map <script.rb>`) for live tilemap preview, and `uk edit <script.rb>` for the Sprite Editor."
+                        .to_string(),
+                );
             }
             s if s.starts_with('-') => {
                 return Err(format!("Unknown option for `uk edit`: {}", s));
             }
             s => {
-                if !kind_specified
-                    && target_path.is_none()
-                    && let Some(parsed_kind) = parse_editor_kind_token(s)
-                {
-                    kind = parsed_kind;
-                    kind_specified = true;
-                } else if target_path.is_none() {
+                let lower = s.to_ascii_lowercase();
+                if !kind_specified && target_path.is_none() {
+                    match lower.as_str() {
+                        "spr" | "sprite" | "sprites" => {
+                            kind_specified = true;
+                            continue;
+                        }
+                        "map" | "tilemap" | "all" | "both" => {
+                            return Err(
+                                "Built-in Tilemap Editor was removed in v1.0. Use `uk preview map <script.rb>` (or `uk map <script.rb>`) for live tilemap preview, and `uk edit <script.rb>` for the Sprite Editor."
+                                    .to_string(),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                if target_path.is_none() {
                     target_path = Some(PathBuf::from(s));
                 } else {
                     return Err(format!("Unexpected extra argument for `uk edit`: {}", s));
@@ -976,94 +952,7 @@ fn parse_edit_args(args: &[String], default_kind: EditorKind) -> Result<CliActio
     }
 
     Ok(CliAction::Edit {
-        kind,
         target_path: target_path.unwrap_or_else(|| PathBuf::from("game.rb")),
-    })
-}
-
-fn parse_run_with_edit_args(args: &[String]) -> Result<CliAction, String> {
-    let mut script_path: Option<PathBuf> = None;
-    let mut script_args = Vec::new();
-    let mut named_args = BTreeMap::new();
-    let mut editor_kind = EditorKind::All;
-    let mut kind_specified = false;
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--spr" | "--sprite" => {
-                editor_kind = EditorKind::Sprite;
-                kind_specified = true;
-            }
-            "--map" | "--tilemap" => {
-                editor_kind = EditorKind::Tilemap;
-                kind_specified = true;
-            }
-            "--all" | "-a" => {
-                editor_kind = EditorKind::All;
-                kind_specified = true;
-            }
-            "--arg" => {
-                i += 1;
-                let spec = args
-                    .get(i)
-                    .ok_or_else(|| "Missing argument for --arg".to_string())?;
-                let (k, v) = crate::parse_cli_kv_flag(spec)?;
-                named_args.insert(k, v);
-            }
-            arg if arg.starts_with("--arg=") => {
-                let spec = &arg["--arg=".len()..];
-                let (k, v) = crate::parse_cli_kv_flag(spec)?;
-                named_args.insert(k, v);
-            }
-            "--" => {
-                i += 1;
-                while i < args.len() {
-                    if let Some((k, v)) = crate::try_parse_positional_kv(&args[i]) {
-                        named_args.insert(k, v);
-                    }
-                    script_args.push(args[i].clone());
-                    i += 1;
-                }
-                break;
-            }
-            arg if arg.starts_with('-') => {
-                return Err(format!("Unknown option for `uk run-with-edit`: {}", arg));
-            }
-            arg => {
-                if !kind_specified
-                    && script_path.is_none()
-                    && let Some(parsed_kind) = parse_editor_kind_token(arg)
-                {
-                    editor_kind = parsed_kind;
-                    kind_specified = true;
-                } else if script_path.is_none() {
-                    if !has_source_or_resource_extension(arg)
-                        && !Path::new(arg).exists()
-                        && let Some((k, v)) = crate::try_parse_positional_kv(arg)
-                    {
-                        script_path = Some(PathBuf::from("game.rb"));
-                        script_args.push(arg.to_string());
-                        named_args.insert(k, v);
-                    } else {
-                        script_path = Some(PathBuf::from(arg));
-                    }
-                } else {
-                    script_args.push(arg.to_string());
-                    if let Some((k, v)) = crate::try_parse_positional_kv(arg) {
-                        named_args.insert(k, v);
-                    }
-                }
-            }
-        }
-        i += 1;
-    }
-
-    Ok(CliAction::RunWithEdit {
-        script_path: script_path.unwrap_or_else(|| PathBuf::from("game.rb")),
-        script_args,
-        named_args,
-        editor_kind,
     })
 }
 
@@ -1304,7 +1193,6 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
     let mut start_frame: u32 = 1;
     let mut strip_step: u32 = 15;
     let mut gacha: bool = false;
-    let mut with_edit: Option<EditorKind> = None;
     let mut record_output: Option<OutputTarget> = None;
     let mut replay_opts = ReplayTraceCliOpts::default();
     let mut capture_on: Vec<String> = Vec::new();
@@ -1329,16 +1217,6 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
                 let (_, spec) = arg.split_once('=').unwrap();
                 let (k, v) = crate::parse_cli_kv_flag(spec)?;
                 named_args.insert(k, v);
-            }
-            "--edit" | "-e" => {
-                with_edit = Some(EditorKind::All);
-            }
-            arg if arg.starts_with("--edit=") => {
-                let val = &arg["--edit=".len()..];
-                let kind = parse_editor_kind_token(val).ok_or_else(|| {
-                    format!("Invalid editor kind `{}` (expected spr, map, or all)", val)
-                })?;
-                with_edit = Some(kind);
             }
             "--screenshot" | "-s" => {
                 if let Some(next) = args.get(i + 1)
@@ -1533,14 +1411,6 @@ fn parse_run_args(args: &[String]) -> Result<CliAction, String> {
     }
 
     let script_path = script_path.unwrap_or_else(|| PathBuf::from("game.rb"));
-    if let Some(editor_kind) = with_edit {
-        return Ok(CliAction::RunWithEdit {
-            script_path,
-            script_args,
-            named_args,
-            editor_kind,
-        });
-    }
 
     let screenshot_frames = frames_opt.unwrap_or(if screenshot_gif {
         180
@@ -4017,9 +3887,8 @@ const TEMPLATE_STARTER_CODE_RB: &str = r#"# ====================================
 # 🐰 {{PROJECT_TITLE}}
 # ------------------------------------------------------------------------------
 # Run:            uk run game.rb
-# Run + Editors:  uk run-with-edit game.rb
-# Edit Sprites:   uk edit spr game.rb
-# Edit Tilemap:   uk edit map game.rb
+# Preview Assets: uk preview game.rb
+# Edit Sprites:   uk edit game.rb
 # Build EXE:      uk build game.rb
 # Web Browser:    uk browser game.rb
 # ==============================================================================
@@ -4264,14 +4133,10 @@ Usakame は **mrubyedge v2.2.0（`ruby-compat` 有効）** を採用している
   # 人間プレイの入力を --inputs 互換 JSON（シード付き・RLE圧縮）へ録画（終了時または F10 で保存）
   uk run game.rb --record play.json
   ```
-* **ゲームとエディタ（スプライト／タイルマップ）の同時起動**:
+* **内蔵スプライトエディタ / ライブアセットプレビュー**:
   ```bash
-  uk run-with-edit game.rb
-  ```
-* **スプライトエディタ／タイルマップエディタ単体起動**:
-  ```bash
-  uk edit spr game.rb
-  uk edit map game.rb
+  uk edit game.rb          # 内蔵スプライトエディタを起動
+  uk preview game.rb       # SPR / SFX / MAP 統合ライブプレビューウィンドウを起動
   ```
 * **🤖 AI エージェントによる自動動作確認 & スクリーンショット / アセット検証**:
   画面の描画結果を画像として自律確認したい場合は、以下を実行すると指定フレーム後に PNG を保存して自動終了します（`-s` のパスを省略すると `screenshots/screenshot_001.png` へ自動連番保存されます）：
@@ -4508,8 +4373,8 @@ where
         println!("  cd {}", dir.display());
     }
     println!("  uk run                 # Run the game with live hot-reload");
-    println!("  uk run-with-edit       # Run the game + Sprite & Tilemap Editors together");
-    println!("  uk edit                # Open Sprite Editor (or `uk edit map` for Tilemap)");
+    println!("  uk preview             # Open live asset preview (SPR / SFX / MAP)");
+    println!("  uk edit                # Open built-in Sprite Editor");
 
     Ok(created_files)
 }
@@ -4736,29 +4601,6 @@ pub fn cmd_generate(
         crate::llm::generate_verified_game_rb(p, title, api_key, model)
     })
 }
-
-/// エディタプロセスをバックグラウンド（子プロセス）で起動する
-pub fn spawn_editor_processes(kind: EditorKind, target_path: &Path) -> Vec<std::process::Child> {
-    let mut children = Vec::new();
-    let Ok(exe) = std::env::current_exe() else {
-        return children;
-    };
-    let target_str = target_path.to_string_lossy().to_string();
-
-    let kinds_to_spawn: &[&str] = match kind {
-        EditorKind::Sprite => &["spr"],
-        EditorKind::Tilemap => &["map"],
-        EditorKind::All => &["spr", "map"],
-    };
-
-    for k in kinds_to_spawn {
-        if let Ok(child) = Command::new(&exe).args(["edit", k, &target_str]).spawn() {
-            children.push(child);
-        }
-    }
-    children
-}
-
 
 fn parse_save_init_args(args: &[String]) -> Result<CliAction, String> {
     let mut script_path: Option<PathBuf> = None;

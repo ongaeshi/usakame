@@ -66,11 +66,9 @@ cd myapp
 # 2. ゲームを実行（ホットリロード対応）
 uk run
 
-# 3. ゲームと内蔵エディタ（スプライト＆タイルマップ）を同時起動してリアルタイム編集
-uk run-with-edit
-# または単体でエディタを起動:
-uk edit spr game.rb
-uk edit map game.rb
+# 3. ライブアセットプレビュー（SPR / SFX / MAP）や内蔵スプライトエディタを起動
+uk preview game.rb
+uk edit game.rb
 
 # 4. オプション付きプロジェクト作成
 uk new myapp --split          # game.rb と game.spr / game.map / game.sfx を分離して作成
@@ -192,7 +190,6 @@ ch2 wave=noise  vol=2 T140 L8 O2 c r >>> c r <<<
 - `map(cel_x, cel_y, sx, sy, cel_w, cel_h)` : タイルマップ一括描画
 - `mget(cel_x, cel_y)` / `mset(cel_x, cel_y, tile_id)` : タイルマップ取得・書換
 - `objects(filter_type = nil)` : マップ上に配置されたオブジェクト一覧を取得（`objects(:apple)` で特定種別のみ抽出も可能）
-- `load_resource_objects(path, filter_type = nil)` : 外部ファイルやスクリプトからオブジェクト定義（`@OBJECTS`）を読込
 - `print_text(str, x, y, col = 7)` : 日本語（美咲ゴシック）＋英数フォント＋インライン絵文字テキスト描画
 - `camera(x = 0, y = 0)` : 仮想スクリーンのカメラ原点設定
 - `clip(x, y, w, h)` : クリッピング領域設定（引数なしでリセット）
@@ -295,9 +292,9 @@ Usakame は **「1ファイルで配布・共有できる手軽さ」** と **�
 # スクリプトをネイティブ実行（外部リソース含むマルチファイル・ホットリロード付き）
 uk run game.rb
 
-# ターゲットを指定してエディタを起動
-uk run examples/sprite_editor.rb -- game.rb
-uk run examples/tilemap_editor.rb -- game.rb
+# ライブアセットプレビュー（SPR / SFX / MAP）および内蔵スプライトエディタを起動
+uk preview game.rb
+uk edit game.rb
 
 # 外部リソースをシングルスクリプトにパック（1ファイル配布用）
 uk pack game.rb -o standalone_game.rb
