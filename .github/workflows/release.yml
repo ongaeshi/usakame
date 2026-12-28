@@ -97,7 +97,7 @@ jobs:
           } finally {
             Pop-Location
           }
-          foreach ($f in @("uk.wasm", "index.html", "mq_js_bundle.js", "__uk_bundle.bin")) {
+          foreach ($f in @("uk.wasm", "index.html", "mq_js_bundle.js", "__uk_bundle.bin", "THIRD_PARTY_NOTICES.txt")) {
             $p = Join-Path "$tmp/dist" $f
             if (-not (Test-Path $p)) { throw "Missing exported file: $p" }
           }
@@ -118,7 +118,7 @@ jobs:
           chmod +x "$tmp_dir/uk"
           cp "examples/demo.rb" "$tmp_dir/demo.rb"
           (cd "$tmp_dir" && ./uk export web "$tmp_dir/dist" "$tmp_dir/demo.rb" --thumb none --release)
-          for f in uk.wasm index.html mq_js_bundle.js __uk_bundle.bin; do
+          for f in uk.wasm index.html mq_js_bundle.js __uk_bundle.bin THIRD_PARTY_NOTICES.txt; do
             test -s "$tmp_dir/dist/$f" || { echo "Missing or empty: $f" >&2; exit 1; }
           done
           magic=$(od -An -tx1 -N4 "$tmp_dir/dist/uk.wasm" | tr -d ' \n')
@@ -133,14 +133,17 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist
-          Compress-Archive -Path "target/${{ matrix.target }}/release/uk.exe" -DestinationPath "dist/${{ matrix.asset_name }}.zip"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/uk.exe", "LICENSE", "THIRD_PARTY_LICENSES.md" -DestinationPath "dist/${{ matrix.asset_name }}.zip"
 
       - name: Package binary (Unix)
         if: runner.os != 'Windows'
         run: |
-          mkdir -p dist
-          chmod +x "target/${{ matrix.target }}/release/uk"
-          tar -czf "dist/${{ matrix.asset_name }}.tar.gz" -C "target/${{ matrix.target }}/release" uk
+          mkdir -p dist/stage
+          cp "target/${{ matrix.target }}/release/uk" dist/stage/uk
+          chmod +x dist/stage/uk
+          cp LICENSE THIRD_PARTY_LICENSES.md dist/stage/
+          tar -czf "dist/${{ matrix.asset_name }}.tar.gz" -C dist/stage uk LICENSE THIRD_PARTY_LICENSES.md
+          rm -rf dist/stage
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

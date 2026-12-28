@@ -30,6 +30,91 @@ const EMBEDDED_WASM_ZLIB: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/embedded_wasm.bin"));
 const WASM_MAGIC: [u8; 4] = [0x00, 0x61, 0x73, 0x6D];
 
+/// 配布物（`uk export web` / `uk build`）へ同梱するランタイム帰属表記ファイル名
+pub const RUNTIME_NOTICES_FILENAME: &str = "THIRD_PARTY_NOTICES.txt";
+
+/// Usakame ランタイム（ネイティブ単一バイナリ / uk.wasm）同梱配布時の必須ライセンス・帰属表記
+pub const EMBEDDED_RUNTIME_NOTICES: &str = "\
+===============================================================================
+THIRD-PARTY LICENSES AND ATTRIBUTIONS (Usakame Runtime)
+===============================================================================
+
+This software includes the Usakame (uk) game engine runtime and its bundled
+fonts, emoji atlas, and open-source libraries. Keep this file alongside the
+distributed game binary or web export to satisfy MIT and CC-BY 4.0 attribution
+requirements (for both commercial and non-commercial distribution).
+
+-------------------------------------------------------------------------------
+1. Usakame Game Engine (uk)
+-------------------------------------------------------------------------------
+Copyright (c) 2026 ongaeshi
+https://github.com/ongaeshi/usakame
+License: MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the \"Software\"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-------------------------------------------------------------------------------
+2. Twemoji (Built-in 16x16 Emoji Sprite Atlas)
+-------------------------------------------------------------------------------
+Copyright 2020 Twitter, Inc and other contributors
+Source: https://github.com/twitter/twemoji (via https://github.com/mozilla/twemoji-colr)
+License: Creative Commons Attribution 4.0 International (CC-BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+
+Modifications:
+Original vector color emoji glyphs (COLR/CPAL) were rasterized into a 16x16
+pixel-art sprite atlas and quantized to 15-bit RGB555 colors with 1-bit
+transparency for use in the Usakame game engine.
+
+-------------------------------------------------------------------------------
+3. Misaki Font (美咲ゴシック第2 / Built-in 8x8 Japanese Bitmap Font)
+-------------------------------------------------------------------------------
+Copyright (C) 2002-2021 Num Kadoma (門真 なむ / Little Limit)
+https://littlelimit.net/misaki.htm
+License: M+ FONTS License (Free Software)
+
+These fonts are free softwares.
+Unlimited permission is granted to use, copy, and distribute them, with or
+without modification, either commercially or noncommercially.
+THESE FONTS ARE PROVIDED \"AS IS\" WITHOUT WARRANTY.
+
+-------------------------------------------------------------------------------
+4. Shinonome Font (東雲フォント / Built-in 16x16 & 8x16 Japanese Font)
+-------------------------------------------------------------------------------
+Author: Yasuyuki Furukawa (古川泰人) / /efont/ -- Efont Open Laboratory (2001)
+License: Public Domain
+
+-------------------------------------------------------------------------------
+5. Embedded Open-Source Runtime Libraries
+-------------------------------------------------------------------------------
+- mrubyedge: MIT License (https://github.com/mrubyedge/mrubyedge)
+- mruby-compiler2-sys: Copyright (c) Uchio Kondo 2025 -, MIT License
+- mruby-compiler2: Copyright (c) HASUMI Hitoshi 2024, MIT License
+- prism: Ruby Core Team / Shopify and contributors, MIT License
+- macroquad / miniquad / mq_js_bundle.js: MIT OR Apache-2.0
+  (https://github.com/not-fl3/macroquad)
+- png, gif, image, flate2, gilrs: MIT OR Apache-2.0
+
+The MIT License text above applies to the MIT-licensed libraries listed here
+with their respective copyright holders.
+";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewProjectOptions {
     pub project_dir: PathBuf,
@@ -206,6 +291,8 @@ pub enum CliAction {
         check_only: bool,
         quiet: bool,
     },
+    /// `uk licenses [-o <path>]` (配布用サードパーティライセンス表記の出力)
+    Licenses { output_path: Option<PathBuf> },
     /// ヘルプ表示
     Help,
     /// バージョン表示
@@ -336,6 +423,7 @@ USAGE:
         --rotate, --reset-salt          Generate a new random save_salt even if already set
         --print                         Print config(save_id:, save_salt:) snippet without modifying files
     uk encode <file> [--id <id>]        Encode PNG image/sheet or WAV/OGG audio into Base64 for script
+    uk licenses [-o <path>]             Print or write runtime THIRD_PARTY_NOTICES.txt for distribution
     uk --help, -h                       Show this help message
     uk --version, -V                    Show version information"
     );
@@ -742,6 +830,33 @@ where
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("game.rb"));
             Ok(CliAction::Unpack { script_path })
+        }
+        "licenses" => {
+            let mut output_path: Option<PathBuf> = None;
+            let mut i = 1;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "-o" | "--output" => {
+                        i += 1;
+                        let out = rest
+                            .get(i)
+                            .ok_or_else(|| "Missing argument for -o / --output".to_string())?;
+                        output_path = Some(PathBuf::from(out));
+                    }
+                    arg if arg.starts_with('-') => {
+                        return Err(format!("Unknown option for `uk licenses`: {}", arg));
+                    }
+                    arg => {
+                        if output_path.is_none() {
+                            output_path = Some(PathBuf::from(arg));
+                        } else {
+                            return Err(format!("Unexpected extra argument: {}", arg));
+                        }
+                    }
+                }
+                i += 1;
+            }
+            Ok(CliAction::Licenses { output_path })
         }
         other => {
             // `uk game.rb` のように直接 .rb ファイルが渡された場合も `uk run` として扱う
@@ -2292,14 +2407,61 @@ pub fn cmd_build_with_base_exe(
     }
 
     let total_bytes = clean_exe_bytes.len() + bundle_payload.len();
+    let notices_dir = match out_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let notices_path = write_runtime_notices(notices_dir)?;
+
     println!(
         "Built standalone binary `{}` ({:.2} MB) from `{}`",
         out_path.display(),
         total_bytes as f64 / (1024.0 * 1024.0),
         script_path.display()
     );
+    println!(
+        "Wrote license notices to `{}` (include alongside the binary when redistributing).",
+        notices_path.display()
+    );
 
     Ok(out_path)
+}
+
+/// 指定ディレクトリへ `THIRD_PARTY_NOTICES.txt` を書き出す。
+pub fn write_runtime_notices(dir: &Path) -> Result<PathBuf, String> {
+    let path = dir.join(RUNTIME_NOTICES_FILENAME);
+    fs::write(&path, EMBEDDED_RUNTIME_NOTICES.as_bytes()).map_err(|e| {
+        format!(
+            "Failed to write `{}`: {}",
+            path.display(),
+            e
+        )
+    })?;
+    Ok(path)
+}
+
+/// `uk licenses [-o <path>]` の実装:
+/// ランタイム配布用の `THIRD_PARTY_NOTICES.txt` を標準出力へ表示、または指定パスへ書き出す。
+pub fn cmd_licenses(output_path: Option<&Path>) -> Result<(), String> {
+    match output_path {
+        Some(path) => {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create output directory: {}", e))?;
+            }
+            fs::write(path, EMBEDDED_RUNTIME_NOTICES.as_bytes()).map_err(|e| {
+                format!("Failed to write license notices to `{}`: {}", path.display(), e)
+            })?;
+            println!("Wrote license notices to `{}`", path.display());
+            Ok(())
+        }
+        None => {
+            print!("{}", EMBEDDED_RUNTIME_NOTICES);
+            Ok(())
+        }
+    }
 }
 
 fn default_output_binary_path(script_path: &Path) -> PathBuf {
@@ -3076,6 +3238,7 @@ pub(crate) fn cmd_export_web_with_wasm(
         .map_err(|e| format!("Failed to write `mq_js_bundle.js`: {}", e))?;
     fs::write(output_dir.join("uk.wasm"), wasm_bytes)
         .map_err(|e| format!("Failed to write `uk.wasm`: {}", e))?;
+    write_runtime_notices(output_dir)?;
 
     if scripts.len() == 1 {
         let script_path = &scripts[0];
@@ -3180,6 +3343,7 @@ pub(crate) fn cmd_export_web_with_wasm(
         "mq_js_bundle.js",
         "uk.wasm",
         "games.json",
+        RUNTIME_NOTICES_FILENAME,
     ]
     .into_iter()
     .map(String::from)

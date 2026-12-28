@@ -12479,3 +12479,152 @@ fn test_wasm_runtime_resolution_priority_order_and_dev_fallback() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_license_and_third_party_licenses_files() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let license_path = manifest_dir.join("LICENSE");
+    let third_party_path = manifest_dir.join("THIRD_PARTY_LICENSES.md");
+
+    assert!(license_path.is_file(), "LICENSE must exist at repo root");
+    assert!(
+        third_party_path.is_file(),
+        "THIRD_PARTY_LICENSES.md must exist at repo root"
+    );
+
+    let license_text = std::fs::read_to_string(&license_path).unwrap();
+    assert!(license_text.contains("MIT License"));
+    assert!(license_text.contains("Copyright (c) 2026 ongaeshi"));
+
+    let third_party_text = std::fs::read_to_string(&third_party_path).unwrap();
+    for keyword in [
+        "MIT",
+        "Twemoji",
+        "CC-BY 4.0",
+        "Misaki",
+        "Shinonome",
+        "macroquad",
+        "mrubyedge",
+    ] {
+        assert!(
+            third_party_text.contains(keyword),
+            "THIRD_PARTY_LICENSES.md must mention `{}`",
+            keyword
+        );
+    }
+}
+
+#[test]
+fn test_export_web_and_build_generate_third_party_notices() {
+    let temp_dir = std::env::temp_dir().join("uk_test_license_notices");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let script_a = temp_dir.join("game_a.rb");
+    let script_b = temp_dir.join("game_b.rb");
+    std::fs::write(
+        &script_a,
+        "config(title: \"Game A\")\ndef update; end\ndef draw; cls(1); end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &script_b,
+        "config(title: \"Game B\")\ndef update; end\ndef draw; cls(2); end\n",
+    )
+    .unwrap();
+
+    let dummy_wasm = b"\0asm\x01\0\0\0";
+
+    // 1. Single-game uk export web auto-generates THIRD_PARTY_NOTICES.txt
+    let single_out = temp_dir.join("web_single");
+    cli::cmd_export_web_with_wasm(
+        &single_out,
+        &[script_a.clone()],
+        cli::ThumbMode::None,
+        60,
+        None,
+        false,
+        &[],
+        &[],
+        dummy_wasm,
+    )
+    .expect("single web export should succeed");
+    let single_notices_path = single_out.join(cli::RUNTIME_NOTICES_FILENAME);
+    assert!(single_notices_path.is_file());
+    let single_notices = std::fs::read_to_string(&single_notices_path).unwrap();
+    for kw in [
+        "MIT",
+        "Twemoji",
+        "CC-BY 4.0",
+        "Misaki",
+        "Shinonome",
+        "macroquad",
+        "mrubyedge",
+    ] {
+        assert!(
+            single_notices.contains(kw),
+            "web export notices missing `{}`",
+            kw
+        );
+    }
+
+    // 2. Multi-game uk export web also auto-generates THIRD_PARTY_NOTICES.txt
+    let multi_out = temp_dir.join("web_multi");
+    cli::cmd_export_web_with_wasm(
+        &multi_out,
+        &[script_a.clone(), script_b.clone()],
+        cli::ThumbMode::None,
+        60,
+        Some("Test Portal"),
+        false,
+        &[],
+        &[],
+        dummy_wasm,
+    )
+    .expect("multi web export should succeed");
+    let multi_notices_path = multi_out.join(cli::RUNTIME_NOTICES_FILENAME);
+    assert!(multi_notices_path.is_file());
+    assert_eq!(
+        std::fs::read_to_string(&multi_notices_path).unwrap(),
+        cli::EMBEDDED_RUNTIME_NOTICES
+    );
+
+    // 3. uk build auto-generates THIRD_PARTY_NOTICES.txt next to standalone binary
+    let dummy_base_exe = temp_dir.join("dummy_uk_base.bin");
+    std::fs::write(&dummy_base_exe, b"DUMMY_EXE_HEADER_BYTES").unwrap();
+    let build_out_dir = temp_dir.join("build_dist");
+    let built_bin = build_out_dir.join("my_game.exe");
+    let res_path = cli::cmd_build_with_base_exe(&dummy_base_exe, &script_a, Some(&built_bin))
+        .expect("cmd_build_with_base_exe should succeed");
+    assert_eq!(res_path, built_bin);
+    assert!(built_bin.is_file());
+    let build_notices_path = build_out_dir.join(cli::RUNTIME_NOTICES_FILENAME);
+    assert!(build_notices_path.is_file());
+    let build_notices = std::fs::read_to_string(&build_notices_path).unwrap();
+    assert!(build_notices.contains("Twemoji"));
+    assert!(build_notices.contains("CC-BY 4.0"));
+    assert!(build_notices.contains("MIT License"));
+
+    // 4. uk licenses CLI parsing and file output
+    assert_eq!(
+        cli::parse_cli_args(["uk", "licenses"].map(String::from)).unwrap(),
+        cli::CliAction::Licenses { output_path: None }
+    );
+    let custom_notices = temp_dir.join("nested").join("NOTICES.txt");
+    assert_eq!(
+        cli::parse_cli_args(
+            ["uk", "licenses", "-o", custom_notices.to_str().unwrap()].map(String::from)
+        )
+        .unwrap(),
+        cli::CliAction::Licenses {
+            output_path: Some(custom_notices.clone())
+        }
+    );
+    cli::cmd_licenses(Some(&custom_notices)).expect("cmd_licenses should write file");
+    assert_eq!(
+        std::fs::read_to_string(&custom_notices).unwrap(),
+        cli::EMBEDDED_RUNTIME_NOTICES
+    );
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

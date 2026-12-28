@@ -2,6 +2,11 @@
 name = "usakame"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+description = "Single-script Ruby (mruby) retro game engine powered by Rust, macroquad, and mrubyedge"
+repository = "https://github.com/ongaeshi/usakame"
+homepage = "https://usakame.ongaeshi.me"
+readme = "README.md"
 default-run = "uk"
 
 [[bin]]

@@ -342,15 +342,24 @@ uk run examples/survivors.rb      # 全方位弾幕サバイバー
 
 ---
 
-## 📜 ライセンス
+## 📜 ライセンスと制作ゲームの配布・商用利用について
 
-- エンジン本体: MIT License
-- コンパイラ・サードパーティ・同梱アセット:
+- **エンジン本体**: **MIT License**（全文は [LICENSE](LICENSE) を参照）
+- **ユーザーが作成したゲーム（`.rb` スクリプトおよび独自アセット）**:
+  - あなたが記述した `.rb` スクリプトおよび独自に作成したアセット（`@SPRITE`, `@MAP`, `@SFX`, `@MUSIC`, `@BG` 等）の著作権は **100% ゲーム作者に帰属**します。
+  - **商用・非商用・有償販売（Steam / itch.io / BOOTH / GitHub Pages 等）・改変・再配布すべて自由**で、ロイヤリティや利用料は一切不要です。
+- **`uk export web` / `uk build` でランタイム込み配布する場合**:
+  - 出力される Web サイト（`uk.wasm`）やスタンドアロン単一バイナリには、MIT ライセンスの Usakame エンジン・依存ライブラリおよび Twemoji 絵文字アトラス（CC-BY 4.0）・内蔵フォントが含まれます。
+  - `uk export web` と `uk build` は、必須の著作権・帰属表記をまとめた **`THIRD_PARTY_NOTICES.txt`** を出力先へ自動生成します（`uk licenses -o THIRD_PARTY_NOTICES.txt` でいつでも再出力可能）。
+  - Web エクスポートではそのまま公開するだけで、デスクトップ単一バイナリ配布では自動生成された `THIRD_PARTY_NOTICES.txt` をバイナリに添えるだけで、商用・非商用を問わず適法に配布・販売できます。
+- **サードパーティ・同梱アセットの権利一覧**: 詳細は **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)** を参照してください。
+  - [mrubyedge](https://github.com/mrubyedge/mrubyedge) - MIT License
   - [mruby-compiler2](https://github.com/hasumikin/mruby-compiler2) (HASUMI Hitoshi 氏) - MIT License
   - [mruby-compiler2-sys](https://github.com/mruby/mruby-compiler2-sys) (Uchio Kondo 氏) - MIT License
   - [Prism](https://github.com/ruby/prism) (Ruby Core Team) - MIT License
+  - [macroquad](https://github.com/not-fl3/macroquad) / [miniquad](https://github.com/not-fl3/miniquad) - MIT OR Apache-2.0
   - [agentic-gamedev-skills](https://github.com/abagames/agentic-gamedev-skills) (abagames 氏) - MIT License（同梱スキル `usakame-gamedev` のベースとして改変・利用）
-- 内蔵フォント:
-  - 美咲ゴシック (8x8): フリーフォント（門真 なほ 氏制作）
-  - 東雲ゴシック (16x16 / 8x16): パブリックドメイン（古川 泰之 氏制作）
-- 内蔵絵文字: Twemoji (CC-BY 4.0)
+  - 内蔵フォント:
+    - 美咲ゴシック第2 (8x8): M+ FONTS License（門真 なむ 氏制作）
+    - 東雲ゴシック (16x16 / 8x16): Public Domain（古川 泰人 氏 / `/efont/`）
+  - 内蔵絵文字: Twemoji (Copyright 2020 Twitter, Inc and other contributors, CC-BY 4.0 — 16×16 RGB555 ピクセルアトラスへ改変収録)

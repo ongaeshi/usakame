@@ -17074,6 +17074,12 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        cli::CliAction::Licenses { output_path } => {
+            if let Err(err) = cli::cmd_licenses(output_path.as_deref()) {
+                eprintln!("Error: {}", err);
+                std::process::exit(1);
+            }
+        }
         cli::CliAction::Run {
             script_path,
             script_args,
