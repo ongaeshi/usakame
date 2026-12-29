@@ -1,3 +1,14 @@
 /target
 screenshots/
 docs/blog/.hatena.env
+
+# Website (VitePress build & generated files)
+website/node_modules/
+website/.vitepress/dist/
+website/.vitepress/cache/
+website/reference/api.md
+website/reference/mrubyedge-api.md
+website/reference/autonomous-gamedev.md
+website/reference/licenses.md
+website/public/demo/
+

@@ -1,0 +1,16 @@
+{
+  "name": "usakame-website",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Official documentation and landing page for Usakame (uk) game engine",
+  "scripts": {
+    "sync:docs": "node scripts/sync-docs.mjs",
+    "docs:dev": "npm run sync:docs && vitepress dev",
+    "docs:build": "npm run sync:docs && vitepress build",
+    "docs:preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.3"
+  }
+}

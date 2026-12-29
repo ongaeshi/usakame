@@ -1,0 +1,125 @@
+---
+title: インストール & クイックスタート
+description: Rust 環境なしで始められる Usakame (uk) の導入手順と、新規プロジェクト作成・ホットリロード体験までの最短ガイド。
+---
+
+# インストール & クイックスタート
+
+Usakame を動かすために、Rust や Ruby の開発環境を事前にインストールする必要はありません。GitHub Releases で配布している実行ファイル `uk`（Windows では `uk.exe`）を 1 つ配置すれば、ネイティブ実行・ライブプレビュー・WebAssembly 書き出し・単一実行ファイル生成まですべて単体で動作します。
+
+配布バイナリには release ビルド済みの `uk.wasm` が圧縮同梱されているため、`uk browser` や `uk export web` も追加ツールなしで実行できます。
+
+## 1. バイナリをダウンロードして配置する
+
+[GitHub Releases (latest)](https://github.com/ongaeshi/usakame/releases/latest) から利用中の OS に合うアーカイブを取得し、展開した `uk`（または `uk.exe`）を `PATH` の通ったディレクトリに置きます。
+
+### Windows (x64 / PowerShell)
+
+```powershell
+# インストール先フォルダを作成し、最新 ZIP を展開
+$dir = "$HOME\bin"
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+Invoke-WebRequest -Uri "https://github.com/ongaeshi/usakame/releases/latest/download/uk-windows-x86_64.zip" -OutFile "$dir\uk.zip"
+Expand-Archive -Path "$dir\uk.zip" -DestinationPath $dir -Force
+Remove-Item "$dir\uk.zip"
+
+# ユーザー環境変数 PATH に追加（すでに含まれていなければ）
+$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+if ($userPath -notlike "*$dir*") {
+  [Environment]::SetEnvironmentVariable("Path", "$userPath;$dir", "User")
+}
+```
+
+新しい PowerShell ウィンドウを開き、`uk --help` が表示されれば導入完了です。
+
+### macOS (Apple Silicon)
+
+```bash
+mkdir -p "$HOME/.local/bin"
+curl -fsSL https://github.com/ongaeshi/usakame/releases/latest/download/uk-macos-arm64.tar.gz \
+  | tar -xz -C "$HOME/.local/bin" uk
+chmod +x "$HOME/.local/bin/uk"
+```
+
+macOS の配布バイナリは未署名のため、初回実行時に Gatekeeper でブロックされる場合があります。その場合は隔離属性を外してから実行します。
+
+```bash
+xattr -d com.apple.quarantine "$HOME/.local/bin/uk"
+```
+
+`$HOME/.local/bin` が `PATH` に入っていない場合は `~/.zshrc` へ `export PATH="$HOME/.local/bin:$PATH"` を追記してください。
+
+### Linux (x64)
+
+```bash
+mkdir -p "$HOME/.local/bin"
+curl -fsSL https://github.com/ongaeshi/usakame/releases/latest/download/uk-linux-x86_64.tar.gz \
+  | tar -xz -C "$HOME/.local/bin" uk
+chmod +x "$HOME/.local/bin/uk"
+```
+
+### ソースコードからビルドする場合（任意）
+
+エンジン本体の開発やカスタムビルドを行う場合のみ、Rust 1.85 以降（2024 edition）が必要です。
+
+```bash
+git clone https://github.com/ongaeshi/usakame.git
+cd usakame
+cargo build --release
+# 生成された target/release/uk を PATH の通った場所へ配置
+```
+
+公式配布版と同じく `uk.wasm` を内蔵した単一バイナリをビルドする場合は、`wasm32-unknown-unknown` ターゲットを追加したうえで環境変数 `UK_EMBED_WASM_PATH` を渡します。
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo build --release --target wasm32-unknown-unknown --bin uk
+UK_EMBED_WASM_PATH=target/wasm32-unknown-unknown/release/uk.wasm cargo build --release
+```
+
+---
+
+## 2. 最初のプロジェクトを作って動かす
+
+導入が終わったら、`uk new` でテンプレートプロジェクトを作成し、`uk run` で起動します。
+
+```bash
+uk new hello_game
+cd hello_game
+uk run
+```
+
+ウィンドウが開き、テンプレートのゲームが 60 FPS で動作します。ここで `game.rb` を開いたまま、別ターミナルからアセットプレビューも試せます。
+
+```bash
+uk preview game.rb
+```
+
+`uk preview` は 1 つのウィンドウ内で `SPR`・`SFX`・`MAP` の各リソースをタブ切り替え（`Ctrl+Tab`）で確認できるライブプレビューです。ファイルを保存するとプレビューも即座に更新されます。
+
+---
+
+## 3. ホットリロードを体験する
+
+`uk run` のウィンドウを開いたまま、エディタで `game.rb` の色番号や移動速度、表示テキストを 1 行書き換えて保存してください。
+
+ウィンドウを閉じなくても、数ミリ秒で新しいコードが反映されます。その際、実行中のシーンオブジェクトや変数（キャラクターの位置やスコアなど）は破棄されず維持されるため、ステージ途中の挙動を調整しながらそのまま確認できます。
+
+最初から初期化してやり直したいときは、実行ウィンドウ上で `F5` または `Ctrl+R`（macOS では `Cmd+R`）を押します。
+
+### よく使うデバッグショートカット
+
+| キー | 動作 |
+| :--- | :--- |
+| `F3` | 右下の FPS 表示を切り替え |
+| `F5` / `Ctrl+R` (`Cmd+R`) | ゲームを先頭からリスタート |
+| `F12` | ピクセルパーフェクトな PNG スクリーンショットを `screenshots/` へ保存 |
+| `F8` / `F9` | `F8` で GIF 録画起点をリセット、`F9` で直近最大 10 秒をアニメーション GIF 保存 |
+
+---
+
+## 次のステップ
+
+- **自分の手でミニゲームを 1 本完成させたい**: [実践チュートリアル（全 5 ステップ）](/tutorial/) へ進むと、ゲームループ・ドット絵・タイルマップ・サウンド・Web 公開まで順に学べます。
+- **AI エージェントと組んで開発したい**: [AI エージェント開発ガイド](/guide/ai-agents) で `uk new` が生成するスキルと検証ループの使い方を確認できます。
+- **既存サンプルを動かしてみたい**: 任意のフォルダで `uk examples ./examples` を実行すると、内蔵のサンプルゲーム一式を展開できます。

@@ -1,5 +1,8 @@
 # 🐰 usakame (うさかめ) 🐢
 
+- 🌐 **公式サイト・チュートリアル・API ドキュメント**: **[https://usakame.ongaeshi.me/](https://usakame.ongaeshi.me/)**
+- 🎮 **ブラウザで遊べるゲームポータル（80本以上）**: **[https://usakame-games.ongaeshi.me/](https://usakame-games.ongaeshi.me/)**
+
 **usakame** は、Ruby（mruby）でゲームロジックを記述し、グラフィックやサウンドなどの全アセットを**リソース込みのシングルスクリプト（単一ファイル）**で完結して表現できるゲームエンジンです。
 
 Rust（`macroquad` + `mrubyedge`）で構築されており、ネイティブデスクトップ（Windows / macOS / Linux）での軽快なホットリロード開発から、WebAssembly（ブラウザ実行）、配布用スタンドアロン単一バイナリ生成までを1つの CLI ツール `uk` でサポートします。

@@ -1,0 +1,86 @@
+name: Deploy Website to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'website/**'
+      - 'docs/**'
+      - 'README.md'
+      - 'THIRD_PARTY_LICENSES.md'
+      - '.github/workflows/website.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build VitePress Site
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Download latest uk binary and export LP live WASM demo
+        run: |
+          mkdir -p /tmp/uk-bin
+          curl -fsSL https://github.com/ongaeshi/usakame/releases/download/latest/uk-linux-x86_64.tar.gz \
+            | tar -xz -C /tmp/uk-bin uk
+          chmod +x /tmp/uk-bin/uk
+          /tmp/uk-bin/uk check website/samples/lp_demo.rb --strict -g --frames 120
+          /tmp/uk-bin/uk export web website/public/demo website/samples/lp_demo.rb --thumb none --release
+          test -s website/public/demo/uk.wasm
+          test -s website/public/demo/index.html
+
+      - name: Install website dependencies
+        working-directory: website
+        run: npm ci
+
+      - name: Build VitePress site
+        working-directory: website
+        run: npm run docs:build
+
+      - name: Verify CNAME and build outputs
+        run: |
+          printf 'usakame.ongaeshi.me\n' > website/.vitepress/dist/CNAME
+          test -s website/.vitepress/dist/index.html
+          test -s website/.vitepress/dist/demo/uk.wasm
+          test -s website/.vitepress/dist/og-image.png
+          test -s website/.vitepress/dist/CNAME
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: website/.vitepress/dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
