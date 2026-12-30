@@ -752,8 +752,8 @@ onBeforeUnmount(() => {
           </div>
           <div class="uk-guide-row">
             <strong>AI 連携:</strong>
-            <a href="/prompt/">プロンプトメーカー</a> で作成したプロンプトを ChatGPT や Claude に投げ、生成された <code>game.rb</code> をコピーして上の
-            <strong>「📋 貼り付けて実行」</strong> を押すだけで今すぐ遊べます。<code>.rb</code> ファイルのドラッグ＆ドロップにも対応しています。
+            <a href="/prompt/">プロンプトメーカー</a> で作成したプロンプトを Gemini や ChatGPT に投げ、生成された <code>game.rb</code> をコピーして上の
+            <strong>「📋 貼り付けて実行」</strong> を押すだけで今すぐ遊べます（<a href="/guide/browser-gamedev">詳しい手順ガイド</a>）。
           </div>
         </div>
       </section>

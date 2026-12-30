@@ -57,6 +57,7 @@ export default defineConfig({
             {
               text: 'ガイド',
               items: [
+                { text: 'ブラウザだけでゲームを作る', link: '/guide/browser-gamedev' },
                 { text: 'インストール & クイックスタート', link: '/guide/getting-started' },
                 { text: 'AI エージェント開発ガイド', link: '/guide/ai-agents' },
               ],
