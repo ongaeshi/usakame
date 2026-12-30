@@ -5,11 +5,15 @@ import { compileRubyToBundle, warmupMrbcCompiler } from '../utils/mrbcCompiler'
 import {
   MAX_RECOMMENDED_URL_LENGTH,
   applyLinePatch,
-  compressTextToBase64Url,
-  createLinePatch,
+  buildExternalSrcShareUrl,
+  buildShareUrl,
+  buildSnsPostText,
+  buildXIntentUrl,
   decompressBase64UrlToText,
+  formatFileTimestamp,
   parseHashPayload,
   resolveExternalSource,
+  sanitizeFileStem,
   type CompactLinePatch,
   type ExternalSourceResolution,
 } from '../utils/shareUrl'
@@ -19,6 +23,20 @@ interface LogEntry {
   time: string
   level: 'info' | 'success' | 'warn' | 'error'
   text: string
+}
+
+interface ScoreCandidate {
+  id: string
+  label: string
+  text: string
+  source: 'storage' | 'console'
+}
+
+interface CapturedScreenshot {
+  blob: Blob
+  url: string
+  width: number
+  height: number
 }
 
 const selectedSampleId = ref<string>(TRY_SAMPLES[0].id)
@@ -49,10 +67,49 @@ const logs = ref<LogEntry[]>([])
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const editorHostRef = ref<HTMLDivElement | null>(null)
 
+// Screenshot & Video Recording state
+const MAX_RECORDING_SECONDS = 30
+const isCapturingScreenshot = ref<boolean>(false)
+const isRecording = ref<boolean>(false)
+const isRecordingPending = ref<boolean>(false)
+const recordingElapsedSec = ref<number>(0)
+
+// SNS Share Modal state
+const snsModalOpen = ref<boolean>(false)
+const snsTitle = ref<string>('')
+const snsComment = ref<string>('')
+const snsHashtags = ref<string>('#usakamerb')
+const snsGeneratedUrl = ref<string>('')
+const snsShareModeLabel = ref<string>('')
+const snsUrlTooLong = ref<boolean>(false)
+const snsAutoUrlLength = ref<number>(0)
+const snsUrlGenerating = ref<boolean>(false)
+const snsManualGistUrl = ref<string>('')
+const snsScoreCandidates = ref<ScoreCandidate[]>([])
+const snsScreenshot = ref<CapturedScreenshot | null>(null)
+const snsScreenshotLoading = ref<boolean>(false)
+const snsScreenshotError = ref<string>('')
+const snsBanner = ref<{ kind: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null)
+const pageOrigin = ref<string>('https://usakame.ongaeshi.me')
+const pageBaseOriginPath = ref<string>('https://usakame.ongaeshi.me/try/')
+
 let logSeq = 1
 let pendingBundle: { bytes: Uint8Array; mode: 'run' | 'hot-reload' } | null = null
 let bannerTimer: ReturnType<typeof setTimeout> | null = null
+let snsBannerTimer: ReturnType<typeof setTimeout> | null = null
 let lastRunSignature: string | null = null
+let screenshotReqSeq = 1
+let recordingTimer: ReturnType<typeof setInterval> | null = null
+let lastAutoSuggestedScore = ''
+
+const pendingScreenshots = new Map<
+  number,
+  {
+    resolve: (res: { blob: Blob; width: number; height: number }) => void
+    reject: (err: Error) => void
+    timer: ReturnType<typeof setTimeout>
+  }
+>()
 
 function extractRunSignature(src: string): string {
   const m = src.match(/^\s*run\s+([A-Za-z0-9_:]+)/m)
@@ -68,6 +125,54 @@ const isRemixMode = computed(() => externalSource.value !== null && externalBase
 const isRemixModified = computed(
   () => isRemixMode.value && externalBaseCode.value !== code.value,
 )
+
+const recordingTimeLabel = computed(() => {
+  const sec = Math.max(0, recordingElapsedSec.value)
+  const m = Math.floor(sec / 60)
+  const s = sec % 60
+  return `${m}:${String(s).padStart(2, '0')}`
+})
+
+const manualGistResolution = computed(() => {
+  if (!snsUrlTooLong.value || !snsManualGistUrl.value.trim()) {
+    return { ok: true as const, url: '' }
+  }
+  return buildExternalSrcShareUrl(
+    pageBaseOriginPath.value,
+    snsManualGistUrl.value,
+    pageOrigin.value,
+  )
+})
+
+const effectiveShareUrl = computed(() => {
+  if (snsUrlTooLong.value) {
+    return manualGistResolution.value.ok ? manualGistResolution.value.url : ''
+  }
+  return snsGeneratedUrl.value
+})
+
+const snsPostText = computed(() =>
+  buildSnsPostText({
+    title: snsTitle.value,
+    comment: snsComment.value,
+    shareUrl: effectiveShareUrl.value,
+    hashtags: snsHashtags.value,
+  }),
+)
+
+const xIntentUrl = computed(() => buildXIntentUrl(snsPostText.value))
+
+function showSnsBanner(
+  kind: 'info' | 'success' | 'warn' | 'error',
+  text: string,
+  ms = 6000,
+) {
+  snsBanner.value = { kind, text }
+  if (snsBannerTimer) clearTimeout(snsBannerTimer)
+  snsBannerTimer = setTimeout(() => {
+    snsBanner.value = null
+  }, ms)
+}
 
 function nowTime(): string {
   const d = new Date()
@@ -159,6 +264,7 @@ async function compileAndRun(options: { freshRestart?: boolean; silent?: boolean
     lastRunSignature = runSig
 
     if (needsFreshRestart) {
+      resetRecordingUiState()
       pendingBundle = { bytes: res.bundleBytes, mode: 'run' }
       playerReady.value = false
       playerRunning.value = true
@@ -181,6 +287,7 @@ function resetPlayer() {
 }
 
 function stopPlayer() {
+  resetRecordingUiState()
   playerRunning.value = false
   playerReady.value = false
   pendingBundle = null
@@ -189,6 +296,367 @@ function stopPlayer() {
 
 function sendPlayerCommand(type: 'uk-toggle-fullscreen' | 'uk-toggle-pad' | 'uk-focus') {
   iframeRef.value?.contentWindow?.postMessage({ type }, window.location.origin)
+}
+
+function triggerBlobDownload(blob: Blob, filename: string) {
+  if (typeof document === 'undefined') return
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+function makeMediaFilename(ext: string): string {
+  const stem = sanitizeFileStem(screenInfo.value.title || currentFileName.value.replace(/\.rb$/i, ''), 'usakame')
+  return `${stem}_${formatFileTimestamp()}.${ext}`
+}
+
+async function copyPngToClipboard(blob: Blob): Promise<boolean> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.clipboard?.write ||
+    typeof ClipboardItem === 'undefined'
+  ) {
+    return false
+  }
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+    return true
+  } catch {
+    return false
+  }
+}
+
+function requestScreenshotFromPlayer(): Promise<{ blob: Blob; width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined') {
+      reject(new Error('ブラウザ環境ではありません'))
+      return
+    }
+    const win = iframeRef.value?.contentWindow
+    if (!win || !playerRunning.value || !playerReady.value) {
+      reject(new Error('プレイヤーが起動していません'))
+      return
+    }
+    const requestId = screenshotReqSeq++
+    const timer = setTimeout(() => {
+      pendingScreenshots.delete(requestId)
+      reject(new Error('スクショ撮影がタイムアウトしました'))
+    }, 5000)
+    pendingScreenshots.set(requestId, { resolve, reject, timer })
+    win.postMessage({ type: 'uk-capture-screenshot', requestId }, window.location.origin)
+  })
+}
+
+function revokeSnsScreenshot() {
+  if (snsScreenshot.value) {
+    try {
+      URL.revokeObjectURL(snsScreenshot.value.url)
+    } catch {
+      // ignore
+    }
+    snsScreenshot.value = null
+  }
+}
+
+async function takeAndDownloadScreenshot() {
+  if (isCapturingScreenshot.value) return
+  isCapturingScreenshot.value = true
+  try {
+    const res = await requestScreenshotFromPlayer()
+    const filename = makeMediaFilename('png')
+    triggerBlobDownload(res.blob, filename)
+    const copied = await copyPngToClipboard(res.blob)
+    if (copied) {
+      pushLog('success', `スクショを保存 & クリップボードにコピーしました (${res.width}x${res.height})`)
+      showBanner('success', `📸 スクショを保存 ＆ クリップボードにコピーしました (${res.width}×${res.height})`)
+    } else {
+      pushLog('success', `スクショを PNG 保存しました: ${filename} (${res.width}x${res.height})`)
+      showBanner('success', `📸 スクショを PNG 保存しました (${res.width}×${res.height})`)
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    pushLog('error', `スクショ撮影エラー: ${msg}`)
+    showBanner('error', `スクショ撮影に失敗しました: ${msg}`, 5000)
+  } finally {
+    isCapturingScreenshot.value = false
+  }
+}
+
+function clearRecordingTimer() {
+  if (recordingTimer) {
+    clearInterval(recordingTimer)
+    recordingTimer = null
+  }
+}
+
+function resetRecordingUiState() {
+  clearRecordingTimer()
+  isRecording.value = false
+  isRecordingPending.value = false
+  recordingElapsedSec.value = 0
+}
+
+function toggleRecording() {
+  if (typeof window === 'undefined') return
+  const win = iframeRef.value?.contentWindow
+  if (!win || !playerRunning.value || !playerReady.value) {
+    showBanner('warn', 'プレイヤーが起動していません')
+    return
+  }
+  if (isRecording.value) {
+    win.postMessage({ type: 'uk-record-stop' }, window.location.origin)
+    return
+  }
+  if (isRecordingPending.value) return
+  isRecordingPending.value = true
+  win.postMessage({ type: 'uk-record-start' }, window.location.origin)
+}
+
+function detectScoreCandidates(): ScoreCandidate[] {
+  if (typeof window === 'undefined') return []
+  const candidates: ScoreCandidate[] = []
+  const seen = new Set<string>()
+
+  const pushUnique = (item: ScoreCandidate) => {
+    const key = `${item.source}:${item.text}`
+    if (seen.has(key)) return
+    seen.add(key)
+    candidates.push(item)
+  }
+
+  // 1. Scan localStorage `try_*` keys containing score/highscore/best_score
+  try {
+    const storageItems: { priority: number; item: ScoreCandidate }[] = []
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i)
+      if (!k || !k.startsWith('try_')) continue
+      const shortKey = k.slice(4)
+      if (!/(high[\s_-]*score|best[\s_-]*score|hi[\s_-]*score|score)/i.test(shortKey)) {
+        continue
+      }
+      const rawVal = window.localStorage.getItem(k)
+      if (rawVal === null || !rawVal.trim()) continue
+
+      let numStr: string | null = null
+      const trimmed = rawVal.trim()
+      if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+        numStr = trimmed
+      } else {
+        try {
+          const parsed = JSON.parse(trimmed)
+          if (typeof parsed === 'number' && Number.isFinite(parsed)) {
+            numStr = String(parsed)
+          } else if (parsed && typeof parsed === 'object') {
+            for (const [pk, pv] of Object.entries(parsed)) {
+              if (/(high|best|score)/i.test(pk) && (typeof pv === 'number' || (typeof pv === 'string' && /^\d+$/.test(pv)))) {
+                numStr = String(pv)
+                break
+              }
+            }
+          }
+        } catch {
+          const m = trimmed.match(/(\d[\d,]*)/)
+          if (m) numStr = m[1].replace(/,/g, '')
+        }
+      }
+
+      if (numStr && Number(numStr) > 0) {
+        const isHigh = /high|best|hi/i.test(shortKey)
+        const text = isHigh ? `ハイスコア: ${numStr}` : `スコア: ${numStr}`
+        storageItems.push({
+          priority: isHigh ? 0 : 1,
+          item: {
+            id: `storage:${shortKey}`,
+            label: `${text} (${shortKey})`,
+            text,
+            source: 'storage',
+          },
+        })
+      }
+    }
+    storageItems.sort((a, b) => a.priority - b.priority)
+    for (const s of storageItems) {
+      pushUnique(s.item)
+    }
+  } catch {
+    // ignore storage access errors
+  }
+
+  // 2. Scan recent console logs for score mentions
+  const scoreRegex = /(high\s*score|best\s*score|hi[\s-]*score|ハイスコア|ベストスコア|score|スコア)\s*[:=：]?\s*(\d[\d,]*)/i
+  for (let i = logs.value.length - 1; i >= 0 && candidates.length < 6; i--) {
+    const entry = logs.value[i]
+    const m = entry.text.match(scoreRegex)
+    if (!m) continue
+    const labelHead = /high|best|hi|ハイ|ベスト/i.test(m[1]) ? 'ハイスコア' : 'スコア'
+    const numStr = m[2].replace(/,/g, '')
+    if (!numStr || Number(numStr) <= 0) continue
+    const text = `${labelHead}: ${numStr}`
+    pushUnique({
+      id: `console:${i}:${numStr}`,
+      label: `${text} (コンソール)`,
+      text,
+      source: 'console',
+    })
+  }
+
+  return candidates.slice(0, 5)
+}
+
+async function captureSnsPreviewScreenshot() {
+  if (!playerRunning.value || !playerReady.value) {
+    snsScreenshotError.value = 'プレイヤーが停止中です。ゲームを実行するとスクショを撮影できます。'
+    return
+  }
+  snsScreenshotLoading.value = true
+  snsScreenshotError.value = ''
+  try {
+    const res = await requestScreenshotFromPlayer()
+    revokeSnsScreenshot()
+    const url = URL.createObjectURL(res.blob)
+    snsScreenshot.value = {
+      blob: res.blob,
+      url,
+      width: res.width,
+      height: res.height,
+    }
+  } catch (err) {
+    snsScreenshotError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    snsScreenshotLoading.value = false
+  }
+}
+
+async function generateSnsShareUrl() {
+  if (typeof window === 'undefined') return
+  pageOrigin.value = window.location.origin
+  pageBaseOriginPath.value = `${window.location.origin}${window.location.pathname}`
+  snsUrlGenerating.value = true
+  try {
+    const res = await buildShareUrl({
+      baseOriginPath: pageBaseOriginPath.value,
+      code: code.value,
+      externalSource: externalSource.value,
+      externalBaseCode: externalBaseCode.value,
+    })
+    snsAutoUrlLength.value = res.url.length
+    snsShareModeLabel.value = res.modeLabel
+    if (res.tooLong) {
+      snsUrlTooLong.value = true
+      snsGeneratedUrl.value = ''
+    } else {
+      snsUrlTooLong.value = false
+      snsGeneratedUrl.value = res.url
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    snsUrlTooLong.value = false
+    snsGeneratedUrl.value = ''
+    showSnsBanner('error', `共有 URL の生成に失敗しました: ${msg}`)
+  } finally {
+    snsUrlGenerating.value = false
+  }
+}
+
+async function openSnsModal() {
+  snsModalOpen.value = true
+  snsBanner.value = null
+  snsTitle.value = screenInfo.value.title || currentFileName.value.replace(/\.rb$/i, '') || 'Usakame Game'
+  if (!snsHashtags.value.trim()) {
+    snsHashtags.value = '#usakamerb'
+  }
+
+  const candidates = detectScoreCandidates()
+  snsScoreCandidates.value = candidates
+  if (candidates.length > 0 && (!snsComment.value.trim() || snsComment.value === lastAutoSuggestedScore)) {
+    snsComment.value = candidates[0].text
+    lastAutoSuggestedScore = candidates[0].text
+  }
+
+  await Promise.all([
+    generateSnsShareUrl(),
+    captureSnsPreviewScreenshot(),
+  ])
+}
+
+function closeSnsModal() {
+  snsModalOpen.value = false
+  snsBanner.value = null
+}
+
+function applyScoreCandidate(candidate: ScoreCandidate) {
+  snsComment.value = candidate.text
+  lastAutoSuggestedScore = candidate.text
+}
+
+function downloadSnsScreenshot() {
+  if (!snsScreenshot.value) return
+  const filename = makeMediaFilename('png')
+  triggerBlobDownload(snsScreenshot.value.blob, filename)
+  showSnsBanner('success', `💾 ${filename} を保存しました`)
+}
+
+async function copySnsScreenshotOnly() {
+  if (!snsScreenshot.value) return
+  const copied = await copyPngToClipboard(snsScreenshot.value.blob)
+  if (copied) {
+    showSnsBanner('success', '📋 スクショ画像をクリップボードにコピーしました（SNS の投稿欄で Ctrl+V / Cmd+V で貼り付けできます）')
+  } else {
+    const filename = makeMediaFilename('png')
+    triggerBlobDownload(snsScreenshot.value.blob, filename)
+    showSnsBanner('warn', `このブラウザでは画像の直接コピーに未対応のため、${filename} を保存しました`)
+  }
+}
+
+async function postToXWithScreenshot() {
+  if (typeof window === 'undefined') return
+  const intentUrl = xIntentUrl.value
+  let imageCopied = false
+  if (snsScreenshot.value) {
+    imageCopied = await copyPngToClipboard(snsScreenshot.value.blob)
+    if (!imageCopied) {
+      const filename = makeMediaFilename('png')
+      triggerBlobDownload(snsScreenshot.value.blob, filename)
+    }
+  }
+
+  window.open(intentUrl, '_blank', 'noopener,noreferrer')
+
+  if (snsScreenshot.value && imageCopied) {
+    const guide = '📋 スクショをコピーしました！X の投稿欄で Ctrl+V / Cmd+V するとスクショが添付されます'
+    showSnsBanner('success', guide, 10000)
+    showBanner('success', guide, 8000)
+  } else if (snsScreenshot.value) {
+    const guide = '💾 画像コピー未対応のため PNG を保存しました。X の投稿画面から画像を添付してください'
+    showSnsBanner('info', guide, 10000)
+    showBanner('info', guide, 8000)
+  } else {
+    showSnsBanner('info', 'X の投稿画面を新しいタブで開きました', 6000)
+  }
+}
+
+async function copySnsPostText() {
+  const ok = await copyText(snsPostText.value)
+  if (ok) {
+    showSnsBanner('success', '📋 投稿文をコピーしました（Bluesky / Mastodon / Discord 等に貼り付けできます）')
+  } else {
+    showSnsBanner('warn', '投稿文のコピーに失敗しました')
+  }
+}
+
+async function copySnsUrlOnly() {
+  if (!effectiveShareUrl.value) return
+  const ok = await copyText(effectiveShareUrl.value)
+  if (ok) {
+    showSnsBanner('success', `🔗 プレイ URL をコピーしました (${effectiveShareUrl.value.length} 文字)`)
+  } else {
+    showSnsBanner('warn', 'URL のコピーに失敗しました')
+  }
 }
 
 function onSelectSample(event: Event) {
@@ -228,34 +696,21 @@ async function shareCurrentCode() {
   if (typeof window === 'undefined') return
   try {
     const baseOriginPath = `${window.location.origin}${window.location.pathname}`
-    let shareUrl = ''
-    let modeLabel = ''
+    const { url: shareUrl, modeLabel, tooLong } = await buildShareUrl({
+      baseOriginPath,
+      code: code.value,
+      externalSource: externalSource.value,
+      externalBaseCode: externalBaseCode.value,
+    })
 
-    if (externalSource.value && externalBaseCode.value !== null) {
-      const qs = `?${externalSource.value.queryParam}=${encodeURIComponent(externalSource.value.rawValue)}`
-      if (externalBaseCode.value === code.value) {
-        shareUrl = `${baseOriginPath}${qs}`
-        modeLabel = '元ゲーム URL'
-      } else {
-        const patch = createLinePatch(externalBaseCode.value, code.value)
-        const encoded = await compressTextToBase64Url(JSON.stringify(patch))
-        shareUrl = `${baseOriginPath}${qs}#patch=${encoded}`
-        modeLabel = `差分 Remix URL（${patch.h.length} 箇所の差分）`
-      }
-    } else {
-      const encoded = await compressTextToBase64Url(code.value)
-      shareUrl = `${baseOriginPath}#code=${encoded}`
-      modeLabel = 'コード共有 URL'
-    }
-
-    if (shareUrl.length > MAX_RECOMMENDED_URL_LENGTH) {
+    if (tooLong) {
       pushLog(
         'warn',
-        `共有 URL が長すぎます (${shareUrl.length} 文字)。「game.rb 保存」でファイル共有することをおすすめします。`,
+        `共有 URL が長すぎます (${shareUrl.length} 文字)。「📣 SNS でシェア」から GitHub Gist 共有手順を確認するか、「💾 保存」でファイル共有してください。`,
       )
       showBanner(
         'warn',
-        `URL が長すぎます (${shareUrl.length} 文字)。右上の「game.rb 保存」でファイル共有してください。`,
+        `URL が長すぎます (${shareUrl.length} 文字)。「📣 SNS でシェア」から Gist 共有または「💾 保存」をご利用ください。`,
         6000,
       )
       return
@@ -386,6 +841,66 @@ function handleWindowMessage(ev: MessageEvent) {
       height: Number(data.height) || 192,
       title: String(data.title || 'Usakame'),
     }
+  } else if (data.type === 'uk-screenshot') {
+    const reqId = Number(data.requestId)
+    const entry = pendingScreenshots.get(reqId)
+    if (entry) {
+      clearTimeout(entry.timer)
+      pendingScreenshots.delete(reqId)
+      const blob = new Blob([data.buffer], { type: 'image/png' })
+      entry.resolve({
+        blob,
+        width: Number(data.width) || screenInfo.value.width,
+        height: Number(data.height) || screenInfo.value.height,
+      })
+    }
+  } else if (data.type === 'uk-screenshot-error') {
+    const reqId = Number(data.requestId)
+    const entry = pendingScreenshots.get(reqId)
+    if (entry) {
+      clearTimeout(entry.timer)
+      pendingScreenshots.delete(reqId)
+      entry.reject(new Error(String(data.error || 'スクショ撮影に失敗しました')))
+    }
+  } else if (data.type === 'uk-record-started') {
+    isRecordingPending.value = false
+    isRecording.value = true
+    recordingElapsedSec.value = 0
+    clearRecordingTimer()
+    const startedAt = Date.now()
+    recordingTimer = setInterval(() => {
+      const elapsed = Math.floor((Date.now() - startedAt) / 1000)
+      recordingElapsedSec.value = Math.min(MAX_RECORDING_SECONDS, elapsed)
+      if (elapsed >= MAX_RECORDING_SECONDS) {
+        clearRecordingTimer()
+        iframeRef.value?.contentWindow?.postMessage({ type: 'uk-record-stop' }, window.location.origin)
+      }
+    }, 250)
+    const audioLabel = data.hasAudio ? '音声付き' : '映像のみ'
+    pushLog('info', `録画を開始しました (${data.mimeType || 'video/webm'} / ${audioLabel} / 最大 ${MAX_RECORDING_SECONDS} 秒)`)
+  } else if (data.type === 'uk-record-complete') {
+    resetRecordingUiState()
+    const mimeType = String(data.mimeType || 'video/webm')
+    const ext = String(data.ext || (mimeType.toLowerCase().includes('mp4') ? 'mp4' : 'webm'))
+    const blob = new Blob([data.buffer], { type: mimeType })
+    const filename = makeMediaFilename(ext)
+    triggerBlobDownload(blob, filename)
+    const kb = (blob.size / 1024).toFixed(0)
+    const sec = ((Number(data.durationMs) || 0) / 1000).toFixed(1)
+    const autoNote = data.autoStopped ? `（最大 ${MAX_RECORDING_SECONDS} 秒で自動停止）` : ''
+    pushLog('success', `プレイ動画を保存しました: ${filename} (${sec}s / ${kb} KB)${autoNote}`)
+    showBanner('success', `🎬 プレイ動画を保存しました: ${filename} (${sec}秒 / ${kb} KB)${autoNote}`, 5000)
+  } else if (data.type === 'uk-record-error') {
+    resetRecordingUiState()
+    const msg = String(data.error || '録画に失敗しました')
+    pushLog('error', `録画エラー: ${msg}`)
+    showBanner('error', `録画エラー: ${msg}`, 5000)
+  }
+}
+
+function handleWindowKeydown(ev: KeyboardEvent) {
+  if (ev.key === 'Escape' && snsModalOpen.value) {
+    closeSnsModal()
   }
 }
 
@@ -530,7 +1045,10 @@ async function loadInitialSourceFromUrl() {
 }
 
 onMounted(async () => {
+  pageOrigin.value = window.location.origin
+  pageBaseOriginPath.value = `${window.location.origin}${window.location.pathname}`
   window.addEventListener('message', handleWindowMessage)
+  window.addEventListener('keydown', handleWindowKeydown)
   // Start loading mrbc.wasm immediately in parallel with CodeMirror & URL parsing
   const warmupPromise = warmupMrbcCompiler().catch(() => {})
   await initCodeMirror()
@@ -541,7 +1059,16 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('message', handleWindowMessage)
+  window.removeEventListener('keydown', handleWindowKeydown)
   if (bannerTimer) clearTimeout(bannerTimer)
+  if (snsBannerTimer) clearTimeout(snsBannerTimer)
+  resetRecordingUiState()
+  for (const entry of pendingScreenshots.values()) {
+    clearTimeout(entry.timer)
+    entry.reject(new Error('Component unmounted'))
+  }
+  pendingScreenshots.clear()
+  revokeSnsScreenshot()
   if (cmView) {
     cmView.destroy()
     cmView = null
@@ -587,6 +1114,14 @@ onBeforeUnmount(() => {
           @click="pasteAndRunFromClipboard"
         >
           📋 貼り付けて実行
+        </button>
+        <button
+          type="button"
+          class="uk-try-btn uk-try-btn-accent"
+          title="スクショ・スコア・ハッシュタグ付きで SNS へシェア"
+          @click="openSnsModal"
+        >
+          📣 SNS でシェア
         </button>
         <button
           type="button"
@@ -685,6 +1220,27 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="uk-try-btn uk-try-btn-sm"
+              title="現在の画面をドット絵高精細 PNG で保存 ＆ コピー"
+              :disabled="!playerRunning || !playerReady || isCapturingScreenshot"
+              @click="takeAndDownloadScreenshot"
+            >
+              {{ isCapturingScreenshot ? '⏳ 撮影中...' : '📸 スクショ' }}
+            </button>
+            <button
+              type="button"
+              class="uk-try-btn uk-try-btn-sm"
+              :class="{ 'uk-try-btn-recording': isRecording }"
+              :title="isRecording ? '録画を停止して動画ファイルを保存' : '音声付きプレイ動画を録画（最大30秒）'"
+              :disabled="!playerRunning || !playerReady || isRecordingPending"
+              @click="toggleRecording"
+            >
+              <template v-if="isRecording">⏹ 停止 ({{ recordingTimeLabel }})</template>
+              <template v-else-if="isRecordingPending">⏳ 準備中...</template>
+              <template v-else>🔴 録画</template>
+            </button>
+            <button
+              type="button"
+              class="uk-try-btn uk-try-btn-sm"
               title="仮想パッドの表示切替"
               :disabled="!playerRunning"
               @click="sendPlayerCommand('uk-toggle-pad')"
@@ -757,6 +1313,219 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
+    </div>
+
+    <!-- SNS Share Modal -->
+    <div
+      v-if="snsModalOpen"
+      class="uk-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="uk-sns-modal-title"
+      @click.self="closeSnsModal"
+    >
+      <div class="uk-modal-card">
+        <div class="uk-modal-header">
+          <h2 id="uk-sns-modal-title" class="uk-modal-title">📣 SNS でシェア</h2>
+          <button
+            type="button"
+            class="uk-modal-close"
+            aria-label="モーダルを閉じる"
+            @click="closeSnsModal"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div v-if="snsBanner" class="uk-modal-banner" :class="`is-${snsBanner.kind}`">
+          {{ snsBanner.text }}
+        </div>
+
+        <div class="uk-modal-body">
+          <!-- Screenshot preview column -->
+          <div class="uk-sns-media-col">
+            <div class="uk-sns-section-label">
+              <span>最新スクショプレビュー</span>
+              <span v-if="snsScreenshot" class="uk-pane-meta">
+                {{ snsScreenshot.width }}×{{ snsScreenshot.height }} PNG
+              </span>
+            </div>
+
+            <div class="uk-sns-shot-frame">
+              <div v-if="snsScreenshotLoading" class="uk-sns-shot-placeholder">
+                📸 スクショを撮影中...
+              </div>
+              <img
+                v-else-if="snsScreenshot"
+                :src="snsScreenshot.url"
+                :alt="`${snsTitle || 'Usakame'} のスクリーンショット`"
+                class="uk-sns-shot-img"
+              />
+              <div v-else class="uk-sns-shot-placeholder">
+                {{ snsScreenshotError || 'スクショはまだ撮影されていません' }}
+              </div>
+            </div>
+
+            <div class="uk-sns-shot-actions">
+              <button
+                type="button"
+                class="uk-try-btn uk-try-btn-sm"
+                :disabled="!playerRunning || !playerReady || snsScreenshotLoading"
+                @click="captureSnsPreviewScreenshot"
+              >
+                🔄 撮り直す
+              </button>
+              <button
+                type="button"
+                class="uk-try-btn uk-try-btn-sm"
+                :disabled="!snsScreenshot"
+                @click="downloadSnsScreenshot"
+              >
+                💾 PNG 保存
+              </button>
+              <button
+                type="button"
+                class="uk-try-btn uk-try-btn-sm"
+                :disabled="!snsScreenshot"
+                @click="copySnsScreenshotOnly"
+              >
+                📋 画像をコピー
+              </button>
+            </div>
+          </div>
+
+          <!-- Form & preview column -->
+          <div class="uk-sns-form-col">
+            <div class="uk-sns-field">
+              <label for="uk-sns-title-input" class="uk-sns-label">ゲームタイトル</label>
+              <input
+                id="uk-sns-title-input"
+                v-model="snsTitle"
+                type="text"
+                class="uk-sns-input"
+                placeholder="ゲームタイトルを入力"
+              />
+            </div>
+
+            <div class="uk-sns-field">
+              <label for="uk-sns-comment-input" class="uk-sns-label">スコア / ひとこと</label>
+              <input
+                id="uk-sns-comment-input"
+                v-model="snsComment"
+                type="text"
+                class="uk-sns-input"
+                placeholder="例: ハイスコア 1200 達成！ ぜひ遊んでみてね"
+              />
+              <div v-if="snsScoreCandidates.length > 0" class="uk-sns-candidates">
+                <span class="uk-sns-candidates-title">スコア候補:</span>
+                <button
+                  v-for="cand in snsScoreCandidates"
+                  :key="cand.id"
+                  type="button"
+                  class="uk-sns-chip"
+                  @click="applyScoreCandidate(cand)"
+                >
+                  ✨ {{ cand.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="uk-sns-field">
+              <label for="uk-sns-tags-input" class="uk-sns-label">ハッシュタグ</label>
+              <input
+                id="uk-sns-tags-input"
+                v-model="snsHashtags"
+                type="text"
+                class="uk-sns-input"
+                placeholder="#usakamerb"
+              />
+            </div>
+
+            <div class="uk-sns-field">
+              <div class="uk-sns-label-row">
+                <label class="uk-sns-label">共有 URL</label>
+                <span v-if="snsUrlGenerating" class="uk-pane-meta">生成中...</span>
+                <span v-else-if="!snsUrlTooLong && effectiveShareUrl" class="uk-pane-meta">
+                  {{ snsShareModeLabel }}（{{ effectiveShareUrl.length }} 文字）
+                </span>
+              </div>
+
+              <div v-if="snsUrlTooLong" class="uk-sns-gist-box">
+                <p class="uk-sns-gist-warn">
+                  ⚠️ コード共有 URL が推奨上限（{{ MAX_RECOMMENDED_URL_LENGTH.toLocaleString() }} 文字）を超えています（現在 {{ snsAutoUrlLength.toLocaleString() }} 文字）。
+                  長いゲームは
+                  <a
+                    href="/guide/browser-gamedev#_5-コードが長いときは-github-gist-に置いて共有する"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    GitHub Gist を使った共有手順
+                  </a>
+                  に沿って Raw URL を用意し、下に貼り付けると短い <code>?src=...</code> URL で共有できます。
+                </p>
+                <input
+                  v-model="snsManualGistUrl"
+                  type="url"
+                  class="uk-sns-input"
+                  placeholder="https://gist.githubusercontent.com/<user>/<id>/raw/game.rb"
+                  aria-label="GitHub Gist Raw URL を入力"
+                />
+                <div
+                  v-if="!manualGistResolution.ok"
+                  class="uk-sns-field-error"
+                >
+                  {{ manualGistResolution.error }}
+                </div>
+                <div
+                  v-else-if="manualGistResolution.url"
+                  class="uk-sns-url-readonly"
+                >
+                  {{ manualGistResolution.url }}
+                </div>
+              </div>
+
+              <div v-else class="uk-sns-url-readonly">
+                {{ snsUrlGenerating ? 'URL を生成しています...' : (effectiveShareUrl || '—') }}
+              </div>
+            </div>
+
+            <div class="uk-sns-field">
+              <div class="uk-sns-label-row">
+                <label class="uk-sns-label">投稿文プレビュー</label>
+                <span class="uk-pane-meta">{{ snsPostText.length }} 文字</span>
+              </div>
+              <pre class="uk-sns-preview-text">{{ snsPostText }}</pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="uk-modal-footer">
+          <a
+            :href="xIntentUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="uk-try-btn uk-try-btn-primary uk-sns-x-btn"
+            @click.prevent="postToXWithScreenshot"
+          >
+            📸 スクショをコピーして X で投稿
+          </a>
+          <button
+            type="button"
+            class="uk-try-btn"
+            @click="copySnsPostText"
+          >
+            📋 投稿文をコピー
+          </button>
+          <button
+            type="button"
+            class="uk-try-btn"
+            :disabled="!effectiveShareUrl"
+            @click="copySnsUrlOnly"
+          >
+            🔗 プレイ URL のみコピー
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -869,6 +1638,41 @@ onBeforeUnmount(() => {
   color: #0d1117;
 }
 
+.uk-try-btn-accent {
+  border-color: rgba(255, 163, 0, 0.55);
+  background: rgba(255, 163, 0, 0.14);
+  color: #ffd17a;
+}
+
+.uk-try-btn-accent:hover:not(:disabled) {
+  border-color: #ffa300;
+  background: rgba(255, 163, 0, 0.24);
+  color: #ffe3ad;
+}
+
+.uk-try-btn-recording {
+  border-color: #ff4d79;
+  background: rgba(255, 0, 77, 0.24);
+  color: #ff99b8;
+  animation: uk-rec-pulse 1.2s ease-in-out infinite;
+}
+
+.uk-try-btn-recording:hover:not(:disabled) {
+  border-color: #ff004d;
+  background: rgba(255, 0, 77, 0.34);
+  color: #fff1e8;
+}
+
+@keyframes uk-rec-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(255, 0, 77, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(255, 0, 77, 0);
+  }
+}
+
 .uk-try-btn-danger:hover:not(:disabled) {
   border-color: #ff4d79;
   color: #ff77a8;
@@ -932,9 +1736,10 @@ onBeforeUnmount(() => {
 
 .uk-pane-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   padding: 7px 12px;
   background: var(--vp-c-bg-soft);
   border-bottom: 1px solid var(--vp-c-border);
@@ -960,6 +1765,7 @@ onBeforeUnmount(() => {
 
 .uk-player-btn-group {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
@@ -1131,6 +1937,316 @@ onBeforeUnmount(() => {
 
   .uk-player-stage {
     height: 400px;
+  }
+}
+
+/* SNS Share Modal */
+.uk-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: rgba(5, 8, 14, 0.76);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.uk-modal-card {
+  width: 100%;
+  max-width: 860px;
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+  background: var(--vp-c-bg-alt);
+  color: var(--vp-c-text-1);
+  border: 1px solid var(--vp-c-border);
+  border-radius: 12px;
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65);
+  overflow: hidden;
+}
+
+.uk-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--vp-c-bg-soft);
+  border-bottom: 1px solid var(--vp-c-border);
+}
+
+.uk-modal-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 800;
+  color: var(--vp-c-text-1);
+  border: none;
+  padding: 0;
+}
+
+.uk-modal-close {
+  background: transparent;
+  border: 1px solid var(--vp-c-border);
+  color: var(--vp-c-text-2);
+  border-radius: 6px;
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+
+.uk-modal-close:hover {
+  border-color: var(--vp-c-brand-1);
+  color: var(--vp-c-text-1);
+}
+
+.uk-modal-banner {
+  padding: 9px 16px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  border-bottom: 1px solid var(--vp-c-border);
+}
+
+.uk-modal-banner.is-success {
+  background: rgba(0, 228, 54, 0.14);
+  color: #79f29a;
+}
+
+.uk-modal-banner.is-info {
+  background: rgba(41, 173, 255, 0.14);
+  color: #7fd4ff;
+}
+
+.uk-modal-banner.is-warn {
+  background: rgba(255, 163, 0, 0.16);
+  color: #ffcc66;
+}
+
+.uk-modal-banner.is-error {
+  background: rgba(255, 0, 77, 0.16);
+  color: #ff77a8;
+}
+
+.uk-modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  gap: 18px;
+}
+
+.uk-sns-media-col,
+.uk-sns-form-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.uk-sns-section-label,
+.uk-sns-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--vp-c-text-1);
+}
+
+.uk-sns-shot-frame {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: #080b10;
+  border: 1px solid var(--vp-c-border);
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 6px;
+}
+
+.uk-sns-shot-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  display: block;
+}
+
+.uk-sns-shot-placeholder {
+  font-size: 0.82rem;
+  color: var(--vp-c-text-2);
+  text-align: center;
+  padding: 12px;
+}
+
+.uk-sns-shot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.uk-sns-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.uk-sns-label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--vp-c-text-1);
+}
+
+.uk-sns-input {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--vp-c-border);
+  background: var(--vp-c-bg);
+  color: var(--vp-c-text-1);
+  font-size: 0.86rem;
+  outline: none;
+}
+
+.uk-sns-input:focus {
+  border-color: var(--vp-c-brand-1);
+}
+
+.uk-sns-candidates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.uk-sns-candidates-title {
+  font-size: 0.74rem;
+  color: var(--vp-c-text-2);
+}
+
+.uk-sns-chip {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(41, 173, 255, 0.4);
+  background: rgba(41, 173, 255, 0.12);
+  color: #7fd4ff;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.uk-sns-chip:hover {
+  border-color: #29adff;
+  background: rgba(41, 173, 255, 0.22);
+}
+
+.uk-sns-url-readonly {
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--vp-c-border);
+  background: #0b0f17;
+  color: var(--vp-c-text-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.74rem;
+  line-height: 1.4;
+  word-break: break-all;
+  max-height: 62px;
+  overflow-y: auto;
+}
+
+.uk-sns-gist-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 163, 0, 0.45);
+  background: rgba(255, 163, 0, 0.08);
+}
+
+.uk-sns-gist-warn {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: #ffd17a;
+}
+
+.uk-sns-gist-warn a {
+  color: #5cc3ff;
+  text-decoration: underline;
+}
+
+.uk-sns-field-error {
+  font-size: 0.76rem;
+  color: #ff77a8;
+}
+
+.uk-sns-preview-text {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--vp-c-border);
+  background: #0b0f17;
+  color: var(--vp-c-text-1);
+  font-family: inherit;
+  font-size: 0.82rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.uk-modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  background: var(--vp-c-bg-soft);
+  border-top: 1px solid var(--vp-c-border);
+}
+
+.uk-sns-x-btn {
+  text-decoration: none;
+}
+
+@media (max-width: 720px) {
+  .uk-modal-backdrop {
+    padding: 8px;
+    align-items: flex-end;
+  }
+
+  .uk-modal-card {
+    max-height: calc(100dvh - 16px);
+    border-radius: 12px 12px 8px 8px;
+  }
+
+  .uk-modal-body {
+    grid-template-columns: 1fr;
+    padding: 12px;
+    gap: 14px;
+  }
+
+  .uk-modal-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .uk-modal-footer .uk-try-btn {
+    justify-content: center;
   }
 }
 </style>

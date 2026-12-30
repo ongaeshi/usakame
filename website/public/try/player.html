@@ -304,16 +304,34 @@
     </div>
 
     <script>
-        // 1. Console & error forwarding to parent playground + AudioContext auto-resume
+        // 1. Console & error forwarding to parent playground, WebGL preserveDrawingBuffer,
+        //    and AudioContext auto-resume + MediaStream recording tap
         (function () {
-            function postToParent(payload) {
+            function postToParent(payload, transfer) {
                 try {
                     if (window.parent && window.parent !== window) {
-                        window.parent.postMessage(payload, window.location.origin);
+                        if (Array.isArray(transfer) && transfer.length > 0) {
+                            window.parent.postMessage(payload, window.location.origin, transfer);
+                        } else {
+                            window.parent.postMessage(payload, window.location.origin);
+                        }
                     }
                 } catch (_) {}
             }
             window.__ukPostToParent = postToParent;
+
+            // Inject preserveDrawingBuffer: true into WebGL context creation so
+            // canvas.toBlob() / drawImage(#glcanvas) captures the rendered frame instead of black.
+            const origGetContext = HTMLCanvasElement.prototype.getContext;
+            if (typeof origGetContext === "function") {
+                HTMLCanvasElement.prototype.getContext = function (type, attrs) {
+                    if (type === "webgl" || type === "webgl2" || type === "experimental-webgl") {
+                        const merged = Object.assign({}, attrs || {}, { preserveDrawingBuffer: true });
+                        return origGetContext.call(this, type, merged);
+                    }
+                    return origGetContext.call(this, type, attrs);
+                };
+            }
 
             function formatArgs(args) {
                 return Array.from(args)
@@ -355,12 +373,17 @@
                 });
             });
 
-            // AudioContext auto-resume on user gesture
+            // AudioContext auto-resume on user gesture + recording destination tap
             const audioContexts = [];
             const OrigAC = window.AudioContext || window.webkitAudioContext;
             if (OrigAC) {
                 const WrappedAC = function (...args) {
                     const ctx = new OrigAC(...args);
+                    try {
+                        if (typeof ctx.createMediaStreamDestination === "function") {
+                            ctx.__ukRecordDest = ctx.createMediaStreamDestination();
+                        }
+                    } catch (_) {}
                     audioContexts.push(ctx);
                     return ctx;
                 };
@@ -368,6 +391,49 @@
                 if (window.AudioContext) window.AudioContext = WrappedAC;
                 if (window.webkitAudioContext) window.webkitAudioContext = WrappedAC;
             }
+
+            // Tap AudioNode.prototype.connect so audio routed to ctx.destination is also
+            // mirrored to ctx.__ukRecordDest for MediaRecorder audio capture.
+            if (window.AudioNode && AudioNode.prototype && typeof AudioNode.prototype.connect === "function") {
+                const origConnect = AudioNode.prototype.connect;
+                AudioNode.prototype.connect = function (destination, ...rest) {
+                    const result = origConnect.call(this, destination, ...rest);
+                    try {
+                        const ctx = this.context;
+                        if (
+                            ctx &&
+                            ctx.__ukRecordDest &&
+                            destination === ctx.destination &&
+                            this !== ctx.__ukRecordDest
+                        ) {
+                            if (rest.length > 0 && typeof rest[0] === "number") {
+                                origConnect.call(this, ctx.__ukRecordDest, rest[0], 0);
+                            } else {
+                                origConnect.call(this, ctx.__ukRecordDest);
+                            }
+                        }
+                    } catch (_) {}
+                    return result;
+                };
+            }
+
+            window.__ukGetAudioRecordTracks = function () {
+                const tracks = [];
+                for (let i = 0; i < audioContexts.length; i++) {
+                    const ctx = audioContexts[i];
+                    if (!ctx || ctx.state === "closed" || !ctx.__ukRecordDest || !ctx.__ukRecordDest.stream) {
+                        continue;
+                    }
+                    const ctxTracks = ctx.__ukRecordDest.stream.getAudioTracks();
+                    for (let j = 0; j < ctxTracks.length; j++) {
+                        if (ctxTracks[j] && ctxTracks[j].readyState === "live") {
+                            tracks.push(ctxTracks[j]);
+                        }
+                    }
+                }
+                return tracks;
+            };
+
             const resumeAudio = function () {
                 for (let i = 0; i < audioContexts.length; i++) {
                     const ctx = audioContexts[i];
@@ -763,6 +829,263 @@
                 }
             }
 
+            // High-DPI pixel-art screenshot capture (integer scaling, nearest-neighbor)
+            function captureScreenshot(requestId) {
+                try {
+                    if (!canvasEl || canvasEl.width === 0 || canvasEl.height === 0) {
+                        throw new Error("キャンバスがまだ初期化されていません");
+                    }
+                    const baseW = Math.max(1, screenState.width || canvasEl.width);
+                    const baseH = Math.max(1, screenState.height || canvasEl.height);
+                    const baseMax = Math.max(baseW, baseH);
+                    let intScale = Math.max(1, Math.floor(1024 / baseMax));
+                    if (baseMax * intScale < 768 && baseMax * (intScale + 1) <= 1280) {
+                        intScale += 1;
+                    }
+                    const outW = baseW * intScale;
+                    const outH = baseH * intScale;
+
+                    const offscreen = document.createElement("canvas");
+                    offscreen.width = outW;
+                    offscreen.height = outH;
+                    const ctx = offscreen.getContext("2d");
+                    if (!ctx) {
+                        throw new Error("2D コンテキストの生成に失敗しました");
+                    }
+                    ctx.imageSmoothingEnabled = false;
+                    ctx.mozImageSmoothingEnabled = false;
+                    ctx.webkitImageSmoothingEnabled = false;
+                    ctx.msImageSmoothingEnabled = false;
+                    ctx.drawImage(canvasEl, 0, 0, canvasEl.width, canvasEl.height, 0, 0, outW, outH);
+
+                    offscreen.toBlob((blob) => {
+                        if (!blob) {
+                            window.__ukPostToParent({
+                                type: "uk-screenshot-error",
+                                requestId,
+                                error: "PNG の生成に失敗しました"
+                            });
+                            return;
+                        }
+                        blob.arrayBuffer().then((buffer) => {
+                            window.__ukPostToParent(
+                                {
+                                    type: "uk-screenshot",
+                                    requestId,
+                                    buffer,
+                                    width: outW,
+                                    height: outH
+                                },
+                                [buffer]
+                            );
+                        }).catch((err) => {
+                            window.__ukPostToParent({
+                                type: "uk-screenshot-error",
+                                requestId,
+                                error: err && err.message ? err.message : String(err)
+                            });
+                        });
+                    }, "image/png");
+                } catch (err) {
+                    window.__ukPostToParent({
+                        type: "uk-screenshot-error",
+                        requestId,
+                        error: err && err.message ? err.message : String(err)
+                    });
+                }
+            }
+
+            // Video + Audio recording (MediaRecorder + canvas.captureStream(60) + AudioContext tap)
+            const MAX_RECORD_MS = 30000;
+            const RECORD_MIME_CANDIDATES = [
+                "video/mp4",
+                "video/webm;codecs=vp9,opus",
+                "video/webm;codecs=vp8,opus",
+                "video/webm"
+            ];
+            let activeRecorder = null;
+            let activeVideoStream = null;
+            let recordChunks = [];
+            let recordStartedAt = 0;
+            let recordAutoStopTimer = null;
+            let recordAutoStopped = false;
+            let recordChosenMime = "";
+
+            function cleanupRecordResources() {
+                if (recordAutoStopTimer) {
+                    clearTimeout(recordAutoStopTimer);
+                    recordAutoStopTimer = null;
+                }
+                if (activeVideoStream) {
+                    try {
+                        activeVideoStream.getTracks().forEach((t) => t.stop());
+                    } catch (_) {}
+                    activeVideoStream = null;
+                }
+                activeRecorder = null;
+            }
+
+            function tryStartRecorder(stream) {
+                const supportedMimes = [];
+                if (typeof MediaRecorder.isTypeSupported === "function") {
+                    for (let i = 0; i < RECORD_MIME_CANDIDATES.length; i++) {
+                        const m = RECORD_MIME_CANDIDATES[i];
+                        try {
+                            if (MediaRecorder.isTypeSupported(m)) {
+                                supportedMimes.push(m);
+                            }
+                        } catch (_) {}
+                    }
+                }
+                // Try each supported MIME type, then default options as final fallback
+                const attempts = supportedMimes.concat([""]);
+                let lastErr = null;
+                for (let i = 0; i < attempts.length; i++) {
+                    const mime = attempts[i];
+                    try {
+                        const rec = mime
+                            ? new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4000000 })
+                            : new MediaRecorder(stream);
+                        const chunks = [];
+                        rec.ondataavailable = (ev) => {
+                            if (ev.data && ev.data.size > 0) {
+                                chunks.push(ev.data);
+                            }
+                        };
+                        rec.start(250);
+                        return { recorder: rec, chunks, mime: rec.mimeType || mime || "video/webm" };
+                    } catch (err) {
+                        lastErr = err;
+                    }
+                }
+                throw lastErr || new Error("MediaRecorder の開始に失敗しました");
+            }
+
+            function startRecording() {
+                if (activeRecorder && activeRecorder.state === "recording") {
+                    return;
+                }
+                try {
+                    if (typeof canvasEl.captureStream !== "function" || typeof window.MediaRecorder === "undefined") {
+                        throw new Error("このブラウザは動画録画 (MediaRecorder / captureStream) に対応していません");
+                    }
+                    if (window.__ukResumeAudio) {
+                        window.__ukResumeAudio();
+                    }
+
+                    const videoStream = canvasEl.captureStream(60);
+                    activeVideoStream = videoStream;
+                    const videoTracks = videoStream.getVideoTracks();
+                    const audioTracks = typeof window.__ukGetAudioRecordTracks === "function"
+                        ? window.__ukGetAudioRecordTracks()
+                        : [];
+
+                    let started = null;
+                    if (audioTracks.length > 0 && typeof window.MediaStream === "function") {
+                        try {
+                            const combined = new MediaStream(videoTracks.concat(audioTracks));
+                            started = tryStartRecorder(combined);
+                        } catch (_) {
+                            // Fallback to video-only if audio track muxing is unsupported
+                            started = tryStartRecorder(videoStream);
+                        }
+                    } else {
+                        started = tryStartRecorder(videoStream);
+                    }
+
+                    activeRecorder = started.recorder;
+                    recordChunks = started.chunks;
+                    recordChosenMime = started.mime;
+                    recordStartedAt = Date.now();
+                    recordAutoStopped = false;
+
+                    activeRecorder.onerror = (ev) => {
+                        const msg = ev && ev.error && ev.error.message
+                            ? ev.error.message
+                            : "録画中にエラーが発生しました";
+                        cleanupRecordResources();
+                        window.__ukPostToParent({ type: "uk-record-error", error: msg });
+                    };
+
+                    activeRecorder.onstop = () => {
+                        const durationMs = Math.max(0, Date.now() - recordStartedAt);
+                        const mimeType = (activeRecorder && activeRecorder.mimeType) || recordChosenMime || "video/webm";
+                        const ext = mimeType.toLowerCase().includes("mp4") ? "mp4" : "webm";
+                        const autoStopped = recordAutoStopped;
+                        const chunksCopy = recordChunks.slice();
+                        recordChunks = [];
+                        cleanupRecordResources();
+
+                        const blob = new Blob(chunksCopy, { type: mimeType });
+                        blob.arrayBuffer().then((buffer) => {
+                            window.__ukPostToParent(
+                                {
+                                    type: "uk-record-complete",
+                                    buffer,
+                                    mimeType,
+                                    ext,
+                                    durationMs,
+                                    autoStopped
+                                },
+                                [buffer]
+                            );
+                        }).catch((err) => {
+                            window.__ukPostToParent({
+                                type: "uk-record-error",
+                                error: err && err.message ? err.message : String(err)
+                            });
+                        });
+                    };
+
+                    recordAutoStopTimer = setTimeout(() => {
+                        if (activeRecorder && activeRecorder.state === "recording") {
+                            recordAutoStopped = true;
+                            try { activeRecorder.stop(); } catch (_) {}
+                        }
+                    }, MAX_RECORD_MS);
+
+                    window.__ukPostToParent({
+                        type: "uk-record-started",
+                        mimeType: recordChosenMime,
+                        hasAudio: audioTracks.length > 0
+                    });
+                } catch (err) {
+                    cleanupRecordResources();
+                    window.__ukPostToParent({
+                        type: "uk-record-error",
+                        error: err && err.message ? err.message : String(err)
+                    });
+                }
+            }
+
+            function stopRecording() {
+                if (!activeRecorder) return;
+                if (recordAutoStopTimer) {
+                    clearTimeout(recordAutoStopTimer);
+                    recordAutoStopTimer = null;
+                }
+                if (activeRecorder.state === "recording" || activeRecorder.state === "paused") {
+                    try {
+                        activeRecorder.stop();
+                    } catch (err) {
+                        cleanupRecordResources();
+                        window.__ukPostToParent({
+                            type: "uk-record-error",
+                            error: err && err.message ? err.message : String(err)
+                        });
+                    }
+                } else {
+                    cleanupRecordResources();
+                }
+            }
+
+            window.addEventListener("pagehide", () => {
+                if (activeRecorder && activeRecorder.state === "recording") {
+                    try { activeRecorder.stop(); } catch (_) {}
+                }
+                cleanupRecordResources();
+            });
+
             window.addEventListener("message", (ev) => {
                 if (ev.origin !== window.location.origin) return;
                 const data = ev.data;
@@ -776,6 +1099,12 @@
                     toggleFullscreen();
                 } else if (data.type === "uk-toggle-pad") {
                     setPadVisible(!vpad.visible);
+                } else if (data.type === "uk-capture-screenshot") {
+                    captureScreenshot(data.requestId ?? null);
+                } else if (data.type === "uk-record-start") {
+                    startRecording();
+                } else if (data.type === "uk-record-stop") {
+                    stopRecording();
                 }
             });
 

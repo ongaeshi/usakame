@@ -303,3 +303,161 @@ export function parseHashPayload(hash: string): { type: 'code' | 'patch'; data: 
   }
   return null
 }
+
+export interface GeneratedShareUrl {
+  url: string
+  modeLabel: string
+  tooLong: boolean
+}
+
+/**
+ * Build a Try Usakame share URL (`#code=...`, `?game=...`, `?src=...`, or `#patch=...`).
+ */
+export async function buildShareUrl(params: {
+  baseOriginPath: string
+  code: string
+  externalSource: ExternalSourceResolution | null
+  externalBaseCode: string | null
+}): Promise<GeneratedShareUrl> {
+  const { baseOriginPath, code, externalSource, externalBaseCode } = params
+  let url = ''
+  let modeLabel = ''
+
+  if (externalSource && externalBaseCode !== null) {
+    const qs = `?${externalSource.queryParam}=${encodeURIComponent(externalSource.rawValue)}`
+    if (externalBaseCode === code) {
+      url = `${baseOriginPath}${qs}`
+      modeLabel = '元ゲーム URL'
+    } else {
+      const patch = createLinePatch(externalBaseCode, code)
+      const encoded = await compressTextToBase64Url(JSON.stringify(patch))
+      url = `${baseOriginPath}${qs}#patch=${encoded}`
+      modeLabel = `差分 Remix URL（${patch.h.length} 箇所の差分）`
+    }
+  } else {
+    const encoded = await compressTextToBase64Url(code)
+    url = `${baseOriginPath}#code=${encoded}`
+    modeLabel = 'コード共有 URL'
+  }
+
+  return {
+    url,
+    modeLabel,
+    tooLong: url.length > MAX_RECOMMENDED_URL_LENGTH,
+  }
+}
+
+/**
+ * Validate and build a `?src=...` share URL from a user-entered Gist Raw URL (or full Try URL).
+ */
+export function buildExternalSrcShareUrl(
+  baseOriginPath: string,
+  rawInput: string,
+  currentOrigin: string,
+): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = rawInput.trim()
+  if (!trimmed) {
+    return { ok: true, url: '' }
+  }
+
+  // Allow pasting a full Try Usakame URL that already contains `?src=...` or `?game=...`
+  try {
+    const maybeFull = new URL(trimmed)
+    if (
+      (maybeFull.hostname === 'usakame.ongaeshi.me' || maybeFull.origin === currentOrigin) &&
+      (maybeFull.searchParams.has('src') || maybeFull.searchParams.has('game'))
+    ) {
+      const resolved = resolveExternalSource(maybeFull.search, currentOrigin)
+      if (!resolved.ok) return resolved
+      if (resolved.source) {
+        const qs = `?${resolved.source.queryParam}=${encodeURIComponent(resolved.source.rawValue)}`
+        return { ok: true, url: `${baseOriginPath}${qs}` }
+      }
+    }
+    if (maybeFull.hostname === 'gist.github.com') {
+      return {
+        ok: false,
+        error:
+          'Gist ページの右上「Raw」ボタンの URL（https://gist.githubusercontent.com/...）を貼り付けてください。',
+      }
+    }
+  } catch {
+    return { ok: false, error: '有効な https:// URL を入力してください。' }
+  }
+
+  const check = resolveExternalSource(`?src=${encodeURIComponent(trimmed)}`, currentOrigin)
+  if (!check.ok) {
+    return check
+  }
+  return {
+    ok: true,
+    url: `${baseOriginPath}?src=${encodeURIComponent(trimmed)}`,
+  }
+}
+
+export interface SnsPostOptions {
+  title: string
+  comment: string
+  shareUrl: string
+  hashtags: string
+}
+
+/**
+ * Assemble a ready-to-post SNS text block with title, optional score/comment,
+ * optional share URL, and normalized hashtags.
+ */
+export function buildSnsPostText(opts: SnsPostOptions): string {
+  const lines: string[] = []
+  const title = opts.title.trim()
+  const comment = opts.comment.trim()
+  const shareUrl = opts.shareUrl.trim()
+  const rawTags = opts.hashtags.trim()
+
+  if (title) {
+    lines.push(`「${title}」を Try Usakame でプレイ！`)
+  } else {
+    lines.push('Try Usakame で Ruby ゲームをプレイ！')
+  }
+
+  if (comment) {
+    lines.push(comment)
+  }
+
+  if (shareUrl) {
+    lines.push(shareUrl)
+  }
+
+  if (rawTags) {
+    const normalizedTags = rawTags
+      .split(/[\s,、]+/)
+      .filter(Boolean)
+      .map((t) => (t.startsWith('#') ? t : `#${t}`))
+      .join(' ')
+    if (normalizedTags) {
+      lines.push(normalizedTags)
+    }
+  }
+
+  return lines.join('\n')
+}
+
+export function buildXIntentUrl(text: string): string {
+  return `https://x.com/intent/tweet?text=${encodeURIComponent(text)}`
+}
+
+export function sanitizeFileStem(name: string, fallback = 'usakame'): string {
+  const cleaned = name
+    .trim()
+    .replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/^_+|_+$/g, '')
+  return cleaned || fallback
+}
+
+export function formatFileTimestamp(date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return (
+    `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}_` +
+    `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
+  )
+}
