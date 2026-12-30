@@ -35,6 +35,7 @@ export default defineConfig({
       themeConfig: {
         nav: [
           { text: 'はじめる', link: '/guide/getting-started' },
+          { text: 'Try Usakame', link: '/try/' },
           { text: 'チュートリアル', link: '/tutorial/' },
           { text: 'AIエージェント開発', link: '/guide/ai-agents' },
           { text: 'プロンプト作成', link: '/prompt/' },

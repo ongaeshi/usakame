@@ -7,6 +7,9 @@ on:
     paths:
       - 'website/**'
       - 'docs/**'
+      - 'scripts/build-mrbc-wasm.mjs'
+      - 'scripts/mrbc_wasm/**'
+      - 'vendor/mruby-compiler2-sys/**'
       - 'README.md'
       - 'THIRD_PARTY_LICENSES.md'
       - '.github/workflows/website.yml'
@@ -38,6 +41,16 @@ jobs:
           cache: npm
           cache-dependency-path: website/package-lock.json
 
+      - name: Setup Zig for mrbc.wasm build
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+
+      - name: Build browser Ruby compiler (mrbc.wasm)
+        run: |
+          node scripts/build-mrbc-wasm.mjs website/public/try/mrbc.wasm
+          test -s website/public/try/mrbc.wasm
+
       - name: Download latest uk binary and export LP live WASM demo
         run: |
           mkdir -p /tmp/uk-bin
@@ -46,8 +59,13 @@ jobs:
           chmod +x /tmp/uk-bin/uk
           /tmp/uk-bin/uk check website/samples/lp_demo.rb --strict -g --frames 120
           /tmp/uk-bin/uk export web website/public/demo website/samples/lp_demo.rb --thumb none --release
+          cp website/public/demo/uk.wasm website/public/try/uk.wasm
+          cp website/public/demo/mq_js_bundle.js website/public/try/mq_js_bundle.js
           test -s website/public/demo/uk.wasm
           test -s website/public/demo/index.html
+          test -s website/public/try/uk.wasm
+          test -s website/public/try/mq_js_bundle.js
+          test -s website/public/try/player.html
 
       - name: Install website dependencies
         working-directory: website
@@ -62,6 +80,10 @@ jobs:
           printf 'usakame.ongaeshi.me\n' > website/.vitepress/dist/CNAME
           test -s website/.vitepress/dist/index.html
           test -s website/.vitepress/dist/demo/uk.wasm
+          test -s website/.vitepress/dist/try/index.html
+          test -s website/.vitepress/dist/try/player.html
+          test -s website/.vitepress/dist/try/mrbc.wasm
+          test -s website/.vitepress/dist/try/uk.wasm
           test -s website/.vitepress/dist/og-image.png
           test -s website/.vitepress/dist/CNAME
 

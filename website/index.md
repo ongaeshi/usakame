@@ -13,6 +13,9 @@ hero:
     alt: Usakame ロゴ
   actions:
     - theme: brand
+      text: Try Usakame（ブラウザで試す）
+      link: /try/
+    - theme: alt
       text: はじめる（インストール & チュートリアル）
       link: /guide/getting-started
     - theme: alt
@@ -51,7 +54,7 @@ features:
 <section class="uk-lp-section">
 <h2>1ファイルの <code>.rb</code> がそのままブラウザで動く</h2>
 <p class="uk-lp-lead">
-左側のコードは、うさぎの2コマ歩行アニメーション、宇宙の視差背景、星キャッチのロジック、効果音をすべて収めた単一の Ruby スクリプトです。右側のプレイヤーでは、このファイルから <code>uk export web</code> で生成した WebAssembly 版をそのまま操作できます。
+左側のコードは、うさぎの2コマ歩行アニメーション、宇宙の視差背景、星キャッチのロジック、効果音をすべて収めた単一の Ruby スクリプトです。右側のプレイヤーでは、このファイルから <code>uk export web</code> で生成した WebAssembly 版をそのまま操作できます。コードを書き換えて試したい場合は <a href="/try/"><strong>Try Usakame</strong></a> でそのまま編集・実行できます。
 </p>
 
 <div class="uk-demo-grid">

@@ -11,4 +11,7 @@ website/reference/mrubyedge-api.md
 website/reference/autonomous-gamedev.md
 website/reference/licenses.md
 website/public/demo/
+website/public/try/mrbc.wasm
+website/public/try/uk.wasm
+website/public/try/mq_js_bundle.js
 

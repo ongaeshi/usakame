@@ -403,7 +403,7 @@ watch(
               <strong>使い方:</strong> <code>uk new my_game</code> で作成したプロジェクトを Claude Code / Cursor / Antigravity / Codex 等で開き、上のプロンプトをそのまま貼り付けてください。詳しくは <a href="/guide/ai-agents">AI エージェント開発ガイド</a> を参照。
             </template>
             <template v-else>
-              <strong>使い方:</strong> ChatGPT / Claude / Gemini 等に貼り付けて出力されたコードを <code>game.rb</code> として保存し、<code>uk run game.rb</code> で実行できます。<code>uk</code> の導入は <a href="/guide/getting-started">インストールガイド</a> を参照。
+              <strong>使い方:</strong> ChatGPT / Claude / Gemini 等に貼り付けて出力されたコードを、そのまま <a href="/try/"><strong>Try Usakame（ブラウザ実行）</strong></a> の「📋 貼り付けて実行」で今すぐ遊べます。ローカル実行する場合は <code>game.rb</code> に保存して <code>uk run game.rb</code>（<a href="/guide/getting-started">インストールガイド</a>）。
             </template>
           </div>
         </div>
