@@ -10,6 +10,11 @@
 #include "mrc_dump.h"
 #include "mrc_irep.h"
 
+/* Defined in vendor/mruby-compiler2/src/ccontext.c (not declared in mrc_ccontext.h) */
+extern const char *mrc_ccontext_error_message(mrc_ccontext *c);
+extern uint32_t mrc_ccontext_error_line(mrc_ccontext *c);
+extern uint32_t mrc_ccontext_error_column(mrc_ccontext *c);
+
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
 #define WASM_EXPORT(name) EMSCRIPTEN_KEEPALIVE
