@@ -311,10 +311,14 @@
                 try {
                     if (window.parent && window.parent !== window) {
                         if (Array.isArray(transfer) && transfer.length > 0) {
-                            window.parent.postMessage(payload, window.location.origin, transfer);
-                        } else {
-                            window.parent.postMessage(payload, window.location.origin);
+                            try {
+                                window.parent.postMessage(payload, window.location.origin, transfer);
+                                return;
+                            } catch (_) {
+                                // Fallback without transfer list (some WebKit versions reject detached/specific buffers)
+                            }
                         }
+                        window.parent.postMessage(payload, window.location.origin);
                     }
                 } catch (_) {}
             }
@@ -830,6 +834,19 @@
             }
 
             // High-DPI pixel-art screenshot capture (integer scaling, nearest-neighbor)
+            function dataUrlToArrayBuffer(dataUrl) {
+                const commaIdx = dataUrl.indexOf(",");
+                if (commaIdx < 0) {
+                    throw new Error("PNG データの変換に失敗しました");
+                }
+                const binary = atob(dataUrl.slice(commaIdx + 1));
+                const bytes = new Uint8Array(binary.length);
+                for (let i = 0; i < binary.length; i++) {
+                    bytes[i] = binary.charCodeAt(i);
+                }
+                return bytes.buffer;
+            }
+
             function captureScreenshot(requestId) {
                 try {
                     if (!canvasEl || canvasEl.width === 0 || canvasEl.height === 0) {
@@ -858,34 +875,59 @@
                     ctx.msImageSmoothingEnabled = false;
                     ctx.drawImage(canvasEl, 0, 0, canvasEl.width, canvasEl.height, 0, 0, outW, outH);
 
-                    offscreen.toBlob((blob) => {
-                        if (!blob) {
-                            window.__ukPostToParent({
-                                type: "uk-screenshot-error",
+                    let settled = false;
+                    const finishWithBuffer = (buffer) => {
+                        if (settled) return;
+                        settled = true;
+                        window.__ukPostToParent(
+                            {
+                                type: "uk-screenshot",
                                 requestId,
-                                error: "PNG の生成に失敗しました"
-                            });
-                            return;
-                        }
-                        blob.arrayBuffer().then((buffer) => {
-                            window.__ukPostToParent(
-                                {
-                                    type: "uk-screenshot",
-                                    requestId,
-                                    buffer,
-                                    width: outW,
-                                    height: outH
-                                },
-                                [buffer]
-                            );
-                        }).catch((err) => {
+                                buffer,
+                                width: outW,
+                                height: outH
+                            },
+                            [buffer]
+                        );
+                    };
+                    const fallbackToDataUrl = () => {
+                        if (settled) return;
+                        try {
+                            const dataUrl = offscreen.toDataURL("image/png");
+                            const buffer = dataUrlToArrayBuffer(dataUrl);
+                            finishWithBuffer(buffer);
+                        } catch (err) {
+                            if (settled) return;
+                            settled = true;
                             window.__ukPostToParent({
                                 type: "uk-screenshot-error",
                                 requestId,
                                 error: err && err.message ? err.message : String(err)
                             });
-                        });
-                    }, "image/png");
+                        }
+                    };
+
+                    if (typeof offscreen.toBlob === "function") {
+                        // Guard against iOS Safari where toBlob callback may stall
+                        const fallbackTimer = setTimeout(fallbackToDataUrl, 1200);
+                        offscreen.toBlob((blob) => {
+                            clearTimeout(fallbackTimer);
+                            if (settled) return;
+                            if (!blob) {
+                                fallbackToDataUrl();
+                                return;
+                            }
+                            if (typeof blob.arrayBuffer === "function") {
+                                blob.arrayBuffer()
+                                    .then(finishWithBuffer)
+                                    .catch(fallbackToDataUrl);
+                            } else {
+                                fallbackToDataUrl();
+                            }
+                        }, "image/png");
+                    } else {
+                        fallbackToDataUrl();
+                    }
                 } catch (err) {
                     window.__ukPostToParent({
                         type: "uk-screenshot-error",

@@ -346,7 +346,7 @@ function requestScreenshotFromPlayer(): Promise<{ blob: Blob; width: number; hei
     const timer = setTimeout(() => {
       pendingScreenshots.delete(requestId)
       reject(new Error('スクショ撮影がタイムアウトしました'))
-    }, 5000)
+    }, 8000)
     pendingScreenshots.set(requestId, { resolve, reject, timer })
     win.postMessage({ type: 'uk-capture-screenshot', requestId }, window.location.origin)
   })
@@ -1289,7 +1289,7 @@ onBeforeUnmount(() => {
             v-if="playerRunning"
             ref="iframeRef"
             :key="iframeKey"
-            src="/try/player.html"
+            src="/try/player.html?v=2"
             title="Try Usakame WASM Player"
             class="uk-player-iframe"
             allow="autoplay; gamepad; fullscreen"
