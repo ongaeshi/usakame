@@ -34,7 +34,14 @@ export default defineConfig({
       lang: 'ja-JP',
       themeConfig: {
         nav: [
-          { text: 'はじめる', link: '/guide/getting-started' },
+          {
+            text: 'はじめる',
+            items: [
+              { text: 'ブラウザだけでゲームを作る（インストール不要）', link: '/guide/browser-gamedev' },
+              { text: 'インストール & クイックスタート', link: '/guide/getting-started' },
+              { text: 'AI エージェント開発ガイド', link: '/guide/ai-agents' },
+            ],
+          },
           { text: 'Try Usakame', link: '/try/' },
           { text: 'チュートリアル', link: '/tutorial/' },
           { text: 'AIエージェント開発', link: '/guide/ai-agents' },

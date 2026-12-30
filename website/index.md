@@ -16,7 +16,10 @@ hero:
       text: Try Usakame（ブラウザで試す）
       link: /try/
     - theme: alt
-      text: はじめる（インストール & チュートリアル）
+      text: ブラウザだけでゲームを作る
+      link: /guide/browser-gamedev
+    - theme: alt
+      text: インストール & クイックスタート
       link: /guide/getting-started
     - theme: alt
       text: AI プロンプト作成
