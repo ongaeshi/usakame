@@ -37,6 +37,7 @@ export default defineConfig({
           { text: 'はじめる', link: '/guide/getting-started' },
           { text: 'チュートリアル', link: '/tutorial/' },
           { text: 'AIエージェント開発', link: '/guide/ai-agents' },
+          { text: 'プロンプト作成', link: '/prompt/' },
           {
             text: 'リファレンス',
             items: [
@@ -62,6 +63,7 @@ export default defineConfig({
             {
               text: '次のステップ',
               items: [
+                { text: 'AI ゲーム制作プロンプトメーカー', link: '/prompt/' },
                 { text: '手で書いて学ぶ実践チュートリアル', link: '/tutorial/' },
                 { text: 'CLI コマンド早見表', link: '/reference/cli' },
               ],

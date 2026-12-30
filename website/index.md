@@ -16,6 +16,9 @@ hero:
       text: はじめる（インストール & チュートリアル）
       link: /guide/getting-started
     - theme: alt
+      text: AI プロンプト作成
+      link: /prompt/
+    - theme: alt
       text: ブラウザでゲームを遊ぶ
       link: https://usakame-games.ongaeshi.me/
     - theme: alt
@@ -41,6 +44,8 @@ features:
   - icon: 🤖
     title: AI エージェント自律開発に最適化
     details: uk new で AGENTS.md・仕様書・ワークフロースキルを展開します。uk check --seeds --stats による複数シード並列検証と --strip 連続フレーム撮影により、数値と画面の両面からバランスを検証できます。
+    link: /prompt/
+    linkText: プロンプトメーカーを試す
 ---
 
 <section class="uk-lp-section">
