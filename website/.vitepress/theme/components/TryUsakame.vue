@@ -90,6 +90,7 @@ const snsScreenshot = ref<CapturedScreenshot | null>(null)
 const snsScreenshotLoading = ref<boolean>(false)
 const snsScreenshotError = ref<string>('')
 const snsBanner = ref<{ kind: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null)
+const canNativeShareWithFile = ref<boolean>(false)
 const pageOrigin = ref<string>('https://usakame.ongaeshi.me')
 const pageBaseOriginPath = ref<string>('https://usakame.ongaeshi.me/try/')
 
@@ -613,30 +614,34 @@ async function copySnsScreenshotOnly() {
   }
 }
 
-async function postToXWithScreenshot() {
-  if (typeof window === 'undefined') return
-  const intentUrl = xIntentUrl.value
-  let imageCopied = false
-  if (snsScreenshot.value) {
-    imageCopied = await copyPngToClipboard(snsScreenshot.value.blob)
-    if (!imageCopied) {
-      const filename = makeMediaFilename('png')
-      triggerBlobDownload(snsScreenshot.value.blob, filename)
+function onOpenXIntent() {
+  showSnsBanner(
+    'info',
+    'X の投稿画面を開きました。コピーしたスクショは投稿欄で貼り付け（Ctrl+V / ペースト）または保存した PNG を添付してください',
+    8000,
+  )
+}
+
+async function shareWithNativeSheet() {
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') return
+  try {
+    const shareData: ShareData = {
+      title: snsTitle.value || 'Try Usakame',
+      text: snsPostText.value,
     }
-  }
-
-  window.open(intentUrl, '_blank', 'noopener,noreferrer')
-
-  if (snsScreenshot.value && imageCopied) {
-    const guide = '📋 スクショをコピーしました！X の投稿欄で Ctrl+V / Cmd+V するとスクショが添付されます'
-    showSnsBanner('success', guide, 10000)
-    showBanner('success', guide, 8000)
-  } else if (snsScreenshot.value) {
-    const guide = '💾 画像コピー未対応のため PNG を保存しました。X の投稿画面から画像を添付してください'
-    showSnsBanner('info', guide, 10000)
-    showBanner('info', guide, 8000)
-  } else {
-    showSnsBanner('info', 'X の投稿画面を新しいタブで開きました', 6000)
+    if (snsScreenshot.value && typeof File !== 'undefined') {
+      const file = new File([snsScreenshot.value.blob], makeMediaFilename('png'), {
+        type: 'image/png',
+      })
+      if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+        shareData.files = [file]
+      }
+    }
+    await navigator.share(shareData)
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') return
+    const msg = err instanceof Error ? err.message : String(err)
+    showSnsBanner('warn', `共有シートを開けませんでした: ${msg}`, 5000)
   }
 }
 
@@ -1047,6 +1052,19 @@ async function loadInitialSourceFromUrl() {
 onMounted(async () => {
   pageOrigin.value = window.location.origin
   pageBaseOriginPath.value = `${window.location.origin}${window.location.pathname}`
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      typeof navigator.canShare === 'function' &&
+      typeof File !== 'undefined'
+    ) {
+      const dummy = new File([new Uint8Array([0])], 'shot.png', { type: 'image/png' })
+      canNativeShareWithFile.value = navigator.canShare({ files: [dummy] })
+    }
+  } catch {
+    canNativeShareWithFile.value = false
+  }
   window.addEventListener('message', handleWindowMessage)
   window.addEventListener('keydown', handleWindowKeydown)
   // Start loading mrbc.wasm immediately in parallel with CodeMirror & URL parsing
@@ -1392,6 +1410,9 @@ onBeforeUnmount(() => {
                 📋 画像をコピー
               </button>
             </div>
+            <p class="uk-sns-shot-hint">
+              X 等に画像を貼るには先に「📋 画像をコピー」または「💾 PNG 保存」（スマホは画像長押し）してから投稿してください。
+            </p>
           </div>
 
           <!-- Form & preview column -->
@@ -1500,14 +1521,23 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="uk-modal-footer">
+          <button
+            v-if="canNativeShareWithFile"
+            type="button"
+            class="uk-try-btn uk-try-btn-primary"
+            @click="shareWithNativeSheet"
+          >
+            📤 画像付きでシェア
+          </button>
           <a
             :href="xIntentUrl"
             target="_blank"
             rel="noopener noreferrer"
-            class="uk-try-btn uk-try-btn-primary uk-sns-x-btn"
-            @click.prevent="postToXWithScreenshot"
+            class="uk-try-btn uk-sns-x-btn"
+            :class="{ 'uk-try-btn-primary': !canNativeShareWithFile }"
+            @click="onOpenXIntent"
           >
-            📸 スクショをコピーして X で投稿
+            𝕏 X で投稿
           </a>
           <button
             type="button"
@@ -2094,6 +2124,13 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.uk-sns-shot-hint {
+  margin: 0;
+  font-size: 0.74rem;
+  line-height: 1.45;
+  color: var(--vp-c-text-2);
 }
 
 .uk-sns-field {
