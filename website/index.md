@@ -1,13 +1,13 @@
 ---
 layout: home
-title: Usakame (uk) — Ruby 1ファイルで完結するレトロゲームエンジン
+title: Usakame (uk) — Ruby 1ファイルで完結するゲームエンジン
 titleTemplate: false
-description: Ruby 1ファイルにロジック・ドット絵・タイルマップ・チップチューンを完結できる Rust + mrubyedge 製レトロゲームエンジン。
+description: Ruby 1ファイルにロジック・スプライト・タイルマップ・サウンドを完結できる Rust + mrubyedge 製ゲームエンジン。
 
 hero:
   name: Usakame
-  text: Ruby 1ファイルで完結するレトロゲームエンジン
-  tagline: ロジック、ドット絵、タイルマップ、チップチューンを単一の .rb ファイルに収め、デスクトップにもブラウザにもそのまま書き出せます。Rust と mrubyedge で動く 1 バイナリ CLI「uk」だけで開発から配布まで完結します。
+  text: Ruby 1ファイルで完結するゲームエンジン
+  tagline: ロジック、スプライト、タイルマップ、サウンドを単一の .rb ファイルに収め、デスクトップにもブラウザにもそのまま書き出せます。Rust と mrubyedge で動く 1 バイナリ CLI「uk」だけで開発から配布まで完結します。
   image:
     src: /favicon.svg
     alt: Usakame ロゴ
@@ -36,7 +36,7 @@ features:
     title: 1ファイル .rb 完結と分離開発の両立
     details: スクリプト末尾の __END__ 以降にドット絵・マップ・効果音・BGM をテキスト記法で埋め込めます。規模が大きくなれば uk unpack で外部ファイルへ分離し、配布時に uk pack で再び 1 ファイルへ統合できます。
   - icon: 🎨
-    title: レトロ解像度と現代的な描画表現
+    title: 多彩なパレットと現代的な 2D 描画表現
     details: 標準 16 色とカスタム @PALETTE、1,400 種の内蔵ドット絵文字、8 種の視差背景 bg()、加算・乗算・消しゴム合成の blend()、破壊可能地形を作れる :pixel サーフェスを備えています。
   - icon: 🎵
     title: 内蔵 8-bit ソフトシンセと 4ch MML

@@ -3,7 +3,7 @@ import { defineConfig } from 'vitepress'
 const SITE_URL = 'https://usakame.ongaeshi.me'
 const SITE_TITLE = 'Usakame (uk)'
 const SITE_DESCRIPTION =
-  'Ruby 1ファイルにロジック・ドット絵・タイルマップ・チップチューンを完結できる Rust + mrubyedge 製レトロゲームエンジン'
+  'Ruby 1ファイルにロジック・スプライト・タイルマップ・サウンドを完結できる Rust + mrubyedge 製ゲームエンジン'
 
 export default defineConfig({
   title: SITE_TITLE,
@@ -18,12 +18,12 @@ export default defineConfig({
     ['meta', { name: 'theme-color', content: '#1d2b53' }],
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { property: 'og:site_name', content: SITE_TITLE }],
-    ['meta', { property: 'og:title', content: 'Usakame (uk) — Ruby 1ファイルで完結するレトロゲームエンジン' }],
+    ['meta', { property: 'og:title', content: 'Usakame (uk) — Ruby 1ファイルで完結するゲームエンジン' }],
     ['meta', { property: 'og:description', content: SITE_DESCRIPTION }],
     ['meta', { property: 'og:url', content: `${SITE_URL}/` }],
     ['meta', { property: 'og:image', content: `${SITE_URL}/og-image.png` }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
-    ['meta', { name: 'twitter:title', content: 'Usakame (uk) — Ruby 1ファイルで完結するレトロゲームエンジン' }],
+    ['meta', { name: 'twitter:title', content: 'Usakame (uk) — Ruby 1ファイルで完結するゲームエンジン' }],
     ['meta', { name: 'twitter:description', content: SITE_DESCRIPTION }],
     ['meta', { name: 'twitter:image', content: `${SITE_URL}/og-image.png` }],
   ],
