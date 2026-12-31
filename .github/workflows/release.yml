@@ -197,21 +197,27 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Latest Build
+          name: Latest Development Build (Nightly)
           body: |
-            ### Latest Automated Build
+            ### Latest Development Build (Nightly)
 
-            This release provides the latest binaries built automatically on every push to the `main` branch.
+            > **Note**: This is an automated development build generated on every push to `main`.
+            > For general use, we recommend installing the latest official stable release (e.g. `v1.0.0`) from [Releases](https://github.com/${{ github.repository }}/releases/latest).
 
-            - **Commit**: ${{ github.sha }}
+            - **Commit**: `${{ github.sha }}`
+
+            #### Install this development build
+            - **Windows (PowerShell)**: `$env:UK_VERSION="latest"; irm https://usakame.ongaeshi.me/install.ps1 | iex`
+            - **macOS / Linux**: `curl -fsSL https://usakame.ongaeshi.me/install.sh | UK_VERSION=latest sh`
 
             #### Available Binaries
             - **Windows (x64)**: [`uk-windows-x86_64.zip`](https://github.com/${{ github.repository }}/releases/download/latest/uk-windows-x86_64.zip)
-            - **Linux (x64)**: [`uk-linux-x86_64.tar.gz`](https://github.com/${{ github.repository }}/releases/download/latest/uk-linux-x86_64.tar.gz)
             - **macOS (Apple Silicon - M1/M2/M3/M4)**: [`uk-macos-arm64.tar.gz`](https://github.com/${{ github.repository }}/releases/download/latest/uk-macos-arm64.tar.gz)
+            - **Linux (x64)**: [`uk-linux-x86_64.tar.gz`](https://github.com/${{ github.repository }}/releases/download/latest/uk-linux-x86_64.tar.gz)
             - **Standalone WASM Runtime (Optional)**: [`uk.wasm`](https://github.com/${{ github.repository }}/releases/download/latest/uk.wasm) *(already bundled inside each `uk` binary)*
           files: artifacts/*
-          make_latest: true
+          prerelease: true
+          make_latest: false
           overwrite: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -221,9 +227,35 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: Release ${{ github.ref_name }}
+          name: Usakame ${{ github.ref_name }}
+          body: |
+            ## Usakame ${{ github.ref_name }}
+
+            - **Official Website & Docs**: https://usakame.ongaeshi.me/ (日本語) / https://usakame.ongaeshi.me/en/ (English)
+            - **Play 80+ Games in Browser**: https://usakame-games.ongaeshi.me/
+
+            ### Quick Install (One-Liner)
+
+            **Windows (PowerShell)**
+            ```powershell
+            irm https://usakame.ongaeshi.me/install.ps1 | iex
+            ```
+
+            **macOS (Apple Silicon) / Linux (x64)**
+            ```sh
+            curl -fsSL https://usakame.ongaeshi.me/install.sh | sh
+            ```
+
+            ### Manual Download Binaries
+            Each `uk` binary bundles a compressed release `uk.wasm` runtime, so no Rust toolchain is required for `uk run`, `uk browser`, `uk export web`, or `uk build`.
+
+            - **Windows (x64)**: [`uk-windows-x86_64.zip`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/uk-windows-x86_64.zip)
+            - **macOS (Apple Silicon - M1/M2/M3/M4)**: [`uk-macos-arm64.tar.gz`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/uk-macos-arm64.tar.gz)
+            - **Linux (x64)**: [`uk-linux-x86_64.tar.gz`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/uk-linux-x86_64.tar.gz)
+            - **Standalone WASM Runtime (Optional)**: [`uk.wasm`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/uk.wasm) *(already bundled inside each `uk` binary)*
           generate_release_notes: true
           files: artifacts/*
+          prerelease: false
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

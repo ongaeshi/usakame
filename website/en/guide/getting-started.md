@@ -1,7 +1,7 @@
 ---
 title: Install & Quick Start
 description: Install Usakame (uk) with zero Rust or Ruby setup required, create your first project, and experience state-preserving hot reload in minutes.
-sourceSha256: 4df141bbe2283ed0568dcd72ec50ea0d130625d6624cef706bc8fe59f57524c8
+sourceSha256: 78d60150c38383df8b27cc132d69b85a05b25dd34244a2a6c79753be4666e8ab
 ---
 
 # Install & Quick Start
@@ -14,7 +14,7 @@ Official binaries bundle a compressed release build of `uk.wasm`, so `uk browser
 
 ### One-Liner Install (Recommended)
 
-Use the official installer script to download the latest release binary, place it on disk, and configure your `PATH` in a single command.
+Use the official installer script to download the stable release (`v1.0.0`) binary, place it on disk, and configure your `PATH` in a single command.
 
 #### Windows (x64 / PowerShell)
 
@@ -33,22 +33,26 @@ curl -fsSL https://usakame.ongaeshi.me/install.sh | sh
 This installs `uk` to `$HOME/.local/bin/uk` (and clears the macOS Gatekeeper quarantine attribute automatically). If `$HOME/.local/bin` is not yet in your `PATH`, the script prints the exact command for your shell.
 
 ::: tip Customizing version or install directory
-Set `UK_VERSION` (e.g., `UK_VERSION=v1.0.0`) to install a specific release tag, or `UK_INSTALL_DIR` to choose a custom destination folder.
+By default, the stable `v1.0.0` release is installed. Set `UK_VERSION` (e.g., `UK_VERSION=v1.0.0`, or `UK_VERSION=latest` for the nightly development build) to install another release tag, or `UK_INSTALL_DIR` to choose a custom destination folder.
 :::
 
 ---
 
 ### Manual Download (GitHub Releases)
 
-If you prefer installing manually, download the archive for your OS from [GitHub Releases (latest)](https://github.com/ongaeshi/usakame/releases/latest) and place `uk` (or `uk.exe`) in a directory on your `PATH`.
+If you prefer installing manually, download the archive for your OS from [GitHub Releases (v1.0.0)](https://github.com/ongaeshi/usakame/releases/tag/v1.0.0) and place `uk` (or `uk.exe`) in a directory on your `PATH`.
+
+::: info Development Build (Nightly)
+To try the bleeding-edge development build, use [Latest Development Build](https://github.com/ongaeshi/usakame/releases/tag/latest) (or set `UK_VERSION=latest` when running the installer).
+:::
 
 ### Windows (x64 / PowerShell)
 
 ```powershell
-# Create install directory and extract the latest ZIP
+# Create install directory and extract the v1.0.0 ZIP
 $dir = "$HOME\bin"
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
-Invoke-WebRequest -Uri "https://github.com/ongaeshi/usakame/releases/latest/download/uk-windows-x86_64.zip" -OutFile "$dir\uk.zip"
+Invoke-WebRequest -Uri "https://github.com/ongaeshi/usakame/releases/download/v1.0.0/uk-windows-x86_64.zip" -OutFile "$dir\uk.zip"
 Expand-Archive -Path "$dir\uk.zip" -DestinationPath $dir -Force
 Remove-Item "$dir\uk.zip"
 
@@ -65,7 +69,7 @@ Open a new PowerShell window and verify that `uk --help` runs.
 
 ```bash
 mkdir -p "$HOME/.local/bin"
-curl -fsSL https://github.com/ongaeshi/usakame/releases/latest/download/uk-macos-arm64.tar.gz \
+curl -fsSL https://github.com/ongaeshi/usakame/releases/download/v1.0.0/uk-macos-arm64.tar.gz \
   | tar -xz -C "$HOME/.local/bin" uk
 chmod +x "$HOME/.local/bin/uk"
 ```
@@ -82,7 +86,7 @@ If `$HOME/.local/bin` is not on your `PATH`, add `export PATH="$HOME/.local/bin:
 
 ```bash
 mkdir -p "$HOME/.local/bin"
-curl -fsSL https://github.com/ongaeshi/usakame/releases/latest/download/uk-linux-x86_64.tar.gz \
+curl -fsSL https://github.com/ongaeshi/usakame/releases/download/v1.0.0/uk-linux-x86_64.tar.gz \
   | tar -xz -C "$HOME/.local/bin" uk
 chmod +x "$HOME/.local/bin/uk"
 ```

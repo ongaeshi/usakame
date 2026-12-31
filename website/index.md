@@ -28,8 +28,8 @@ hero:
       text: ブラウザでゲームを遊ぶ
       link: https://usakame-games.ongaeshi.me/
     - theme: alt
-      text: GitHub / ダウンロード
-      link: https://github.com/ongaeshi/usakame/releases/latest
+      text: GitHub / ダウンロード (v1.0.0)
+      link: https://github.com/ongaeshi/usakame/releases/tag/v1.0.0
 
 features:
   - icon: 📄

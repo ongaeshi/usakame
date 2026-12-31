@@ -2,7 +2,7 @@
 # Usage:
 #   irm https://usakame.ongaeshi.me/install.ps1 | iex
 # Optional environment variables:
-#   $env:UK_VERSION      Release tag to install (default: latest, e.g. v1.0.0)
+#   $env:UK_VERSION      Release tag to install (default: v1.0.0; use "latest" for nightly)
 #   $env:UK_INSTALL_DIR  Destination directory (default: $env:LOCALAPPDATA\Programs\usakame)
 
 $ErrorActionPreference = "Stop"
@@ -14,7 +14,7 @@ try {
 }
 
 $repo = "ongaeshi/usakame"
-$version = if ($env:UK_VERSION -and $env:UK_VERSION.Trim() -ne "") { $env:UK_VERSION.Trim() } else { "latest" }
+$version = if ($env:UK_VERSION -and $env:UK_VERSION.Trim() -ne "") { $env:UK_VERSION.Trim() } else { "v1.0.0" }
 $installDir = if ($env:UK_INSTALL_DIR -and $env:UK_INSTALL_DIR.Trim() -ne "") {
     $env:UK_INSTALL_DIR.Trim()
 } else {

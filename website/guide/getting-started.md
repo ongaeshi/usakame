@@ -13,7 +13,7 @@ Usakame を動かすために、Rust や Ruby の開発環境を事前にイン�
 
 ### ワンライナーインストール（推奨）
 
-各 OS 向けの公式インストーラスクリプトを使うと、最新リリースバイナリの取得・配置・PATH 設定まで 1 コマンドで完了します。
+各 OS 向けの公式インストーラスクリプトを使うと、安定版リリース（`v1.0.0`）バイナリの取得・配置・PATH 設定まで 1 コマンドで完了します。
 
 #### Windows (x64 / PowerShell)
 
@@ -32,22 +32,26 @@ curl -fsSL https://usakame.ongaeshi.me/install.sh | sh
 `$HOME/.local/bin/uk` にバイナリを配置します（macOS では Gatekeeper の隔離属性も自動で解除します）。`$HOME/.local/bin` が `PATH` に含まれていない場合は、使用シェルに応じた設定コマンドが最後に案内されます。
 
 ::: tip バージョンや配置先の指定
-特定タグを導入したい場合は環境変数 `UK_VERSION`（例: `UK_VERSION=v1.0.0`）、配置先を変えたい場合は `UK_INSTALL_DIR` を指定できます。
+デフォルトでは安定版 `v1.0.0` が導入されます。特定タグや開発版を導入したい場合は環境変数 `UK_VERSION`（例: `UK_VERSION=v1.0.0`、開発中の最新ビルドを試したい場合は `UK_VERSION=latest`）、配置先を変えたい場合は `UK_INSTALL_DIR` を指定できます。
 :::
 
 ---
 
 ### 手動ダウンロード（GitHub Releases）
 
-インストーラを使わず手動で配置したい場合は、[GitHub Releases (latest)](https://github.com/ongaeshi/usakame/releases/latest) から利用中の OS に合うアーカイブを取得し、展開した `uk`（または `uk.exe`）を `PATH` の通ったディレクトリに置きます。
+インストーラを使わず手動で配置したい場合は、[GitHub Releases (v1.0.0)](https://github.com/ongaeshi/usakame/releases/tag/v1.0.0) から利用中の OS に合うアーカイブを取得し、展開した `uk`（または `uk.exe`）を `PATH` の通ったディレクトリに置きます。
+
+::: info 開発中の最新ビルド（Nightly）
+開発中の最新ビルドを試したい場合は [Latest Development Build](https://github.com/ongaeshi/usakame/releases/tag/latest)（インストーラ実行時に `UK_VERSION=latest` を指定）も利用できます。
+:::
 
 ### Windows (x64 / PowerShell)
 
 ```powershell
-# インストール先フォルダを作成し、最新 ZIP を展開
+# インストール先フォルダを作成し、v1.0.0 ZIP を展開
 $dir = "$HOME\bin"
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
-Invoke-WebRequest -Uri "https://github.com/ongaeshi/usakame/releases/latest/download/uk-windows-x86_64.zip" -OutFile "$dir\uk.zip"
+Invoke-WebRequest -Uri "https://github.com/ongaeshi/usakame/releases/download/v1.0.0/uk-windows-x86_64.zip" -OutFile "$dir\uk.zip"
 Expand-Archive -Path "$dir\uk.zip" -DestinationPath $dir -Force
 Remove-Item "$dir\uk.zip"
 
@@ -64,7 +68,7 @@ if ($userPath -notlike "*$dir*") {
 
 ```bash
 mkdir -p "$HOME/.local/bin"
-curl -fsSL https://github.com/ongaeshi/usakame/releases/latest/download/uk-macos-arm64.tar.gz \
+curl -fsSL https://github.com/ongaeshi/usakame/releases/download/v1.0.0/uk-macos-arm64.tar.gz \
   | tar -xz -C "$HOME/.local/bin" uk
 chmod +x "$HOME/.local/bin/uk"
 ```
@@ -81,7 +85,7 @@ xattr -d com.apple.quarantine "$HOME/.local/bin/uk"
 
 ```bash
 mkdir -p "$HOME/.local/bin"
-curl -fsSL https://github.com/ongaeshi/usakame/releases/latest/download/uk-linux-x86_64.tar.gz \
+curl -fsSL https://github.com/ongaeshi/usakame/releases/download/v1.0.0/uk-linux-x86_64.tar.gz \
   | tar -xz -C "$HOME/.local/bin" uk
 chmod +x "$HOME/.local/bin/uk"
 ```

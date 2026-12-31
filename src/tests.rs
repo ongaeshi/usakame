@@ -906,7 +906,8 @@ fn test_cli_arg_parsing() {
     );
 
     let ver = cli::version_string();
-    assert!(ver.starts_with("uk 0.1.0"));
+    assert!(ver.starts_with(&format!("uk {}", env!("CARGO_PKG_VERSION"))));
+    assert!(ver.starts_with("uk 1.0.0"));
     if option_env!("UK_COMMIT_HASH").is_some() {
         assert!(ver.contains('('));
         assert!(ver.contains(')'));

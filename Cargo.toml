@@ -1,6 +1,6 @@
 [package]
 name = "usakame"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
 description = "Single-script Ruby (mruby) retro game engine powered by Rust, macroquad, and mrubyedge"

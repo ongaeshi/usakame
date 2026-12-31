@@ -3,7 +3,7 @@ layout: home
 title: Usakame (uk) — Single-File Ruby Game Engine
 titleTemplate: false
 description: A Rust + mrubyedge game engine where logic, sprites, tilemaps, and sound live in a single Ruby file.
-sourceSha256: 5d5aa2c74f909250a11ad29b39701b76792298c7ac7702f447ba00011361582c
+sourceSha256: 885527f90409a61df3b2c2968bff6fbe02e1ca68763417b3da559558a6b259ee
 
 hero:
   name: Usakame
@@ -29,8 +29,8 @@ hero:
       text: Play 80+ Games
       link: https://usakame-games.ongaeshi.me/
     - theme: alt
-      text: GitHub / Download
-      link: https://github.com/ongaeshi/usakame/releases/latest
+      text: GitHub / Download (v1.0.0)
+      link: https://github.com/ongaeshi/usakame/releases/tag/v1.0.0
 
 features:
   - icon: 📄

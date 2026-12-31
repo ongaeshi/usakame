@@ -50,7 +50,7 @@ Rust（`macroquad` + `mrubyedge`）で構築されており、ネイティブデ
 
 ### インストール（ワンライナー / GitHub Releases）
 
-Rust の開発環境をセットアップしなくても、公式インストーラまたは GitHub Releases から各 OS 向けのビルド済みバイナリ（`uk`）を導入してすぐに利用できます。`main` ブランチへの push に連動して、常に最新（latest）のバイナリが自動ビルド・更新されます。
+Rust の開発環境をセットアップしなくても、公式インストーラまたは GitHub Releases から各 OS 向けのビルド済み安定版バイナリ（`v1.0.0`）を導入してすぐに利用できます。
 
 #### ワンライナーインストール（推奨）
 
@@ -64,16 +64,18 @@ irm https://usakame.ongaeshi.me/install.ps1 | iex
 curl -fsSL https://usakame.ongaeshi.me/install.sh | sh
 ```
 
-特定バージョンを導入したい場合は環境変数 `UK_VERSION`（例: `UK_VERSION=v1.0.0`）、配置先を変えたい場合は `UK_INSTALL_DIR` を指定できます。
+デフォルトでは安定版 `v1.0.0` がインストールされます。別バージョンを導入したい場合は環境変数 `UK_VERSION`（例: `UK_VERSION=v1.0.0`）、配置先を変えたい場合は `UK_INSTALL_DIR` を指定できます。
 
 #### 手動ダウンロード（GitHub Releases）
 
-- 📦 **[GitHub Releases (latest) からダウンロード](https://github.com/ongaeshi/usakame/releases/latest)**
-  - **Windows (x64)**: `uk-windows-x86_64.zip`
-  - **macOS (Apple Silicon)**: `uk-macos-arm64.tar.gz`
-  - **Linux (x64)**: `uk-linux-x86_64.tar.gz`
+- 📦 **[GitHub Releases (v1.0.0) からダウンロード](https://github.com/ongaeshi/usakame/releases/tag/v1.0.0)**
+  - **Windows (x64)**: [`uk-windows-x86_64.zip`](https://github.com/ongaeshi/usakame/releases/download/v1.0.0/uk-windows-x86_64.zip)
+  - **macOS (Apple Silicon)**: [`uk-macos-arm64.tar.gz`](https://github.com/ongaeshi/usakame/releases/download/v1.0.0/uk-macos-arm64.tar.gz)
+  - **Linux (x64)**: [`uk-linux-x86_64.tar.gz`](https://github.com/ongaeshi/usakame/releases/download/v1.0.0/uk-linux-x86_64.tar.gz)
 
 ダウンロードしたアーカイブを展開し、実行ファイル `uk`（Windows の場合は `uk.exe`）を PATH の通ったディレクトリに配置してください。
+
+> 開発中の最新ビルド（Nightly）を試したい場合は [Latest Development Build](https://github.com/ongaeshi/usakame/releases/tag/latest)（インストーラ実行時に `UK_VERSION=latest` を指定）も利用できます。
 
 ### ソースコードからのビルド & インストール
 ```bash

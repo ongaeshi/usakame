@@ -3,13 +3,13 @@
 # Usage:
 #   curl -fsSL https://usakame.ongaeshi.me/install.sh | sh
 # Optional environment variables:
-#   UK_VERSION      Release tag to install (default: latest, e.g. v1.0.0)
+#   UK_VERSION      Release tag to install (default: v1.0.0; use "latest" for nightly)
 #   UK_INSTALL_DIR  Destination directory (default: $HOME/.local/bin)
 
 set -eu
 
 REPO="ongaeshi/usakame"
-VERSION="${UK_VERSION:-latest}"
+VERSION="${UK_VERSION:-v1.0.0}"
 INSTALL_DIR="${UK_INSTALL_DIR:-$HOME/.local/bin}"
 
 say() {

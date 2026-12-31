@@ -1,4 +1,4 @@
-<!-- source-sha256: f406b006fd289b00e7a3c6ead093988c0707735c02c50f66990bf1d930d3d388 -->
+<!-- source-sha256: 8619ae7d54b56fa3bd5e81cf0f78b56cb811648ea129b4e8a57ecd2d8446f629 -->
 # 🐰 usakame (Usakame) 🐢
 
 🌐 **日本語**: **[README.md](README.md)** | **[Official Website & Docs (English)](https://usakame.ongaeshi.me/en/)**
@@ -51,7 +51,7 @@ Built with Rust (`macroquad` + `mrubyedge`), Usakame provides everything through
 
 ### Install (One-Liner / GitHub Releases)
 
-You can install prebuilt binaries (`uk`) for your OS without setting up a Rust toolchain. Every push to `main` automatically builds and updates the `latest` release binaries.
+You can install prebuilt stable binaries (`v1.0.0`) for your OS without setting up a Rust toolchain via the official installer or GitHub Releases.
 
 #### One-Liner Install (Recommended)
 
@@ -65,16 +65,18 @@ irm https://usakame.ongaeshi.me/install.ps1 | iex
 curl -fsSL https://usakame.ongaeshi.me/install.sh | sh
 ```
 
-You can optionally set `UK_VERSION` (e.g., `UK_VERSION=v1.0.0`) to install a specific release tag, or `UK_INSTALL_DIR` to customize the installation directory.
+By default, the installer fetches the stable `v1.0.0` release. You can optionally set `UK_VERSION` (e.g., `UK_VERSION=v1.0.0`) to install another release tag, or `UK_INSTALL_DIR` to customize the installation directory.
 
 #### Manual Download (GitHub Releases)
 
-- 📦 **[Download from GitHub Releases (latest)](https://github.com/ongaeshi/usakame/releases/latest)**
-  - **Windows (x64)**: `uk-windows-x86_64.zip`
-  - **macOS (Apple Silicon)**: `uk-macos-arm64.tar.gz`
-  - **Linux (x64)**: `uk-linux-x86_64.tar.gz`
+- 📦 **[Download from GitHub Releases (v1.0.0)](https://github.com/ongaeshi/usakame/releases/tag/v1.0.0)**
+  - **Windows (x64)**: [`uk-windows-x86_64.zip`](https://github.com/ongaeshi/usakame/releases/download/v1.0.0/uk-windows-x86_64.zip)
+  - **macOS (Apple Silicon)**: [`uk-macos-arm64.tar.gz`](https://github.com/ongaeshi/usakame/releases/download/v1.0.0/uk-macos-arm64.tar.gz)
+  - **Linux (x64)**: [`uk-linux-x86_64.tar.gz`](https://github.com/ongaeshi/usakame/releases/download/v1.0.0/uk-linux-x86_64.tar.gz)
 
 Extract the archive and place `uk` (or `uk.exe` on Windows) in a directory on your `PATH`.
+
+> To try the bleeding-edge development build (Nightly), use [Latest Development Build](https://github.com/ongaeshi/usakame/releases/tag/latest) (or set `UK_VERSION=latest` when running the installer).
 
 ### Build & Install from Source
 ```bash
