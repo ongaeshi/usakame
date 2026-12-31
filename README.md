@@ -1,5 +1,7 @@
 # 🐰 usakame (うさかめ) 🐢
 
+🌐 **English**: **[README.en.md](README.en.md)** | **[Official Website & Docs (English)](https://usakame.ongaeshi.me/en/)**
+
 - 🌐 **公式サイト・チュートリアル・API ドキュメント**: **[https://usakame.ongaeshi.me/](https://usakame.ongaeshi.me/)**
 - 🎮 **ブラウザで遊べるゲームポータル（80本以上）**: **[https://usakame-games.ongaeshi.me/](https://usakame-games.ongaeshi.me/)**
 
@@ -46,9 +48,25 @@ Rust（`macroquad` + `mrubyedge`）で構築されており、ネイティブデ
   - Rust 1.85+（2024 edition）
   - （ソースビルド版でブラウザ実行・Web エクスポートを行う場合）`rustup target add wasm32-unknown-unknown`
 
-### バイナリのダウンロード（GitHub Releases）
+### インストール（ワンライナー / GitHub Releases）
 
-Rust の開発環境をセットアップしなくても、GitHub Releases から各 OS 向けのビルド済みバイナリ（`uk`）をダウンロードしてすぐに利用できます。`main` ブランチへの push に連動して、常に最新（latest）のバイナリが自動ビルド・更新されます。
+Rust の開発環境をセットアップしなくても、公式インストーラまたは GitHub Releases から各 OS 向けのビルド済みバイナリ（`uk`）を導入してすぐに利用できます。`main` ブランチへの push に連動して、常に最新（latest）のバイナリが自動ビルド・更新されます。
+
+#### ワンライナーインストール（推奨）
+
+**Windows (PowerShell)**:
+```powershell
+irm https://usakame.ongaeshi.me/install.ps1 | iex
+```
+
+**macOS (Apple Silicon) / Linux (x64)**:
+```sh
+curl -fsSL https://usakame.ongaeshi.me/install.sh | sh
+```
+
+特定バージョンを導入したい場合は環境変数 `UK_VERSION`（例: `UK_VERSION=v1.0.0`）、配置先を変えたい場合は `UK_INSTALL_DIR` を指定できます。
+
+#### 手動ダウンロード（GitHub Releases）
 
 - 📦 **[GitHub Releases (latest) からダウンロード](https://github.com/ongaeshi/usakame/releases/latest)**
   - **Windows (x64)**: `uk-windows-x86_64.zip`

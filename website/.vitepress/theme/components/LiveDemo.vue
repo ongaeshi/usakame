@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { useData } from 'vitepress'
+
+const { lang } = useData()
+const isEn = computed(() => lang.value.startsWith('en'))
 
 const started = ref(false)
 const frameKey = ref(0)
@@ -22,8 +26,12 @@ function stopDemo() {
     <div class="uk-player-bar">
       <span class="uk-player-title">Star Catch (WASM Live Demo)</span>
       <div v-if="started" class="uk-player-controls">
-        <button type="button" class="uk-mini-btn" @click="reloadDemo">リセット</button>
-        <button type="button" class="uk-mini-btn" @click="stopDemo">停止</button>
+        <button type="button" class="uk-mini-btn" @click="reloadDemo">
+          {{ isEn ? 'Reset' : 'リセット' }}
+        </button>
+        <button type="button" class="uk-mini-btn" @click="stopDemo">
+          {{ isEn ? 'Stop' : '停止' }}
+        </button>
       </div>
     </div>
 
@@ -31,15 +39,19 @@ function stopDemo() {
       <template v-if="!started">
         <img
           src="/images/lp_demo.png"
-          alt="Star Catch のゲーム画面プレビュー"
+          :alt="isEn ? 'Star Catch game preview screenshot' : 'Star Catch のゲーム画面プレビュー'"
           class="uk-preview-img"
         />
         <div class="uk-overlay">
           <button type="button" class="uk-play-btn" @click="startDemo">
-            ▶ クリック／タップしてプレイ開始
+            {{ isEn ? '▶ Click / Tap to Play' : '▶ クリック／タップしてプレイ開始' }}
           </button>
           <p class="uk-overlay-hint">
-            ← → キー（スマホは仮想パッド）で移動。開始するまで音声は鳴りません。
+            {{
+              isEn
+                ? 'Move with ← → keys (or virtual pad on mobile). Audio stays muted until you start.'
+                : '← → キー（スマホは仮想パッド）で移動。開始するまで音声は鳴りません。'
+            }}
           </p>
         </div>
       </template>
@@ -55,7 +67,12 @@ function stopDemo() {
     </div>
 
     <div class="uk-player-foot">
-      <code>uk export web</code> で左の <code>.rb</code> 1ファイルから生成した静的 WASM プレイヤーがそのまま動作します。
+      <template v-if="isEn">
+        Runs the static WASM player exported directly from the single <code>.rb</code> file on the left using <code>uk export web</code>.
+      </template>
+      <template v-else>
+        <code>uk export web</code> で左の <code>.rb</code> 1ファイルから生成した静的 WASM プレイヤーがそのまま動作します。
+      </template>
     </div>
   </div>
 </template>

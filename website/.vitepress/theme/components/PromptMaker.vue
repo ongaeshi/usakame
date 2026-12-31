@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useData } from 'vitepress'
 import {
   DEFAULT_STATE,
   DIFFICULTY_OPTIONS,
@@ -14,9 +15,15 @@ import {
   decodeQueryToState,
   encodeStateToQuery,
   generatePrompt,
+  type PromptLocale,
   type PromptState,
   type QuickPreset,
 } from '../data/promptPresets'
+
+const { lang } = useData()
+const isEn = computed(() => lang.value.startsWith('en'))
+const locale = computed<PromptLocale>(() => (isEn.value ? 'en' : 'ja'))
+const basePrefix = computed(() => (isEn.value ? '/en' : ''))
 
 const state = reactive<PromptState>({
   ...DEFAULT_STATE,
@@ -31,7 +38,7 @@ const isHydrated = ref(false)
 let copyPromptTimer: ReturnType<typeof setTimeout> | null = null
 let copyUrlTimer: ReturnType<typeof setTimeout> | null = null
 
-const generatedPrompt = computed(() => generatePrompt(state))
+const generatedPrompt = computed(() => generatePrompt(state, locale.value))
 const promptCharCount = computed(() => generatedPrompt.value.length)
 const promptLineCount = computed(() => generatedPrompt.value.split('\n').length)
 
@@ -51,6 +58,7 @@ function applyPreset(preset: QuickPreset) {
   Object.assign(state, {
     ...DEFAULT_STATE,
     ...preset.values,
+    notes: isEn.value && preset.notesEn ? preset.notesEn : (preset.values.notes ?? ''),
     mode: currentMode,
     features: [...(preset.values.features ?? DEFAULT_STATE.features)],
   })
@@ -136,13 +144,19 @@ watch(
   <div class="uk-pm-page">
     <header class="uk-pm-hero">
       <div class="uk-pm-eyebrow">Usakame Game Prompt Builder</div>
-      <h1 class="uk-pm-title">AI ゲーム制作プロンプトメーカー</h1>
+      <h1 class="uk-pm-title">
+        {{ isEn ? 'AI Game Prompt Maker' : 'AI ゲーム制作プロンプトメーカー' }}
+      </h1>
       <p class="uk-pm-lead">
-        作りたいゲームの要素を選ぶだけで、Usakame（うさかめ）エンジンの最新 API 仕様と mrubyedge 制約を踏まえたゲーム制作プロンプトを自動生成します。
+        {{
+          isEn
+            ? 'Pick the genre, theme, and features you want, and automatically generate a ready-to-paste prompt grounded in the latest Usakame engine APIs and mrubyedge constraints.'
+            : '作りたいゲームの要素を選ぶだけで、Usakame（うさかめ）エンジンの最新 API 仕様と mrubyedge 制約を踏まえたゲーム制作プロンプトを自動生成します。'
+        }}
       </p>
 
       <div class="uk-pm-presets">
-        <span class="uk-pm-presets-label">おまかせプリセット:</span>
+        <span class="uk-pm-presets-label">{{ isEn ? 'Quick presets:' : 'おまかせプリセット:' }}</span>
         <div class="uk-pm-presets-list">
           <button
             v-for="preset in QUICK_PRESETS"
@@ -150,11 +164,11 @@ watch(
             type="button"
             class="uk-pm-preset-btn"
             :class="{ active: activePresetId === preset.id }"
-            :title="preset.summary"
+            :title="isEn ? preset.summaryEn : preset.summary"
             @click="applyPreset(preset)"
           >
             <span class="uk-pm-preset-icon">{{ preset.icon }}</span>
-            <span>{{ preset.label }}</span>
+            <span>{{ isEn ? preset.labelEn : preset.label }}</span>
           </button>
         </div>
       </div>
@@ -167,7 +181,7 @@ watch(
         <section class="uk-pm-section">
           <div class="uk-pm-section-head">
             <span class="uk-pm-step">1</span>
-            <h2>開発環境（出力モード）</h2>
+            <h2>{{ isEn ? 'Environment (Output Mode)' : '開発環境（出力モード）' }}</h2>
           </div>
           <div class="uk-pm-grid-2">
             <button
@@ -180,9 +194,9 @@ watch(
             >
               <div class="uk-pm-card-top">
                 <span class="uk-pm-card-icon">{{ item.icon }}</span>
-                <span class="uk-pm-card-title">{{ item.label }}</span>
+                <span class="uk-pm-card-title">{{ isEn ? item.labelEn : item.label }}</span>
               </div>
-              <p class="uk-pm-card-desc">{{ item.description }}</p>
+              <p class="uk-pm-card-desc">{{ isEn ? item.descriptionEn : item.description }}</p>
             </button>
           </div>
         </section>
@@ -191,7 +205,7 @@ watch(
         <section class="uk-pm-section">
           <div class="uk-pm-section-head">
             <span class="uk-pm-step">2</span>
-            <h2>ゲームジャンル</h2>
+            <h2>{{ isEn ? 'Game Genre' : 'ゲームジャンル' }}</h2>
           </div>
           <div class="uk-pm-grid-2">
             <button
@@ -204,19 +218,21 @@ watch(
             >
               <div class="uk-pm-card-top">
                 <span class="uk-pm-card-icon">{{ item.icon }}</span>
-                <span class="uk-pm-card-title">{{ item.label }}</span>
+                <span class="uk-pm-card-title">{{ isEn ? item.labelEn : item.label }}</span>
               </div>
-              <p class="uk-pm-card-desc">{{ item.description }}</p>
+              <p class="uk-pm-card-desc">{{ isEn ? item.descriptionEn : item.description }}</p>
             </button>
           </div>
           <div v-if="state.genre === 'custom'" class="uk-pm-input-wrap">
-            <label class="uk-pm-label" for="uk-custom-genre">オリジナルジャンルを入力</label>
+            <label class="uk-pm-label" for="uk-custom-genre">
+              {{ isEn ? 'Enter your custom genre' : 'オリジナルジャンルを入力' }}
+            </label>
             <input
               id="uk-custom-genre"
               v-model="state.customGenre"
               type="text"
               class="uk-pm-input"
-              placeholder="例：リズムアクション、釣りミニゲーム、タワーディフェンス"
+              :placeholder="isEn ? 'e.g. Rhythm action, fishing mini-game, tower defense' : '例：リズムアクション、釣りミニゲーム、タワーディフェンス'"
               @input="activePresetId = null"
             />
           </div>
@@ -226,7 +242,7 @@ watch(
         <section class="uk-pm-section">
           <div class="uk-pm-section-head">
             <span class="uk-pm-step">3</span>
-            <h2>テーマ・世界観</h2>
+            <h2>{{ isEn ? 'Theme & World' : 'テーマ・世界観' }}</h2>
           </div>
           <div class="uk-pm-chips">
             <button
@@ -238,17 +254,19 @@ watch(
               @click="state.theme = item.id; activePresetId = null"
             >
               <span>{{ item.icon }}</span>
-              <span>{{ item.label }}</span>
+              <span>{{ isEn ? item.labelEn : item.label }}</span>
             </button>
           </div>
           <div class="uk-pm-input-wrap">
-            <label class="uk-pm-label" for="uk-custom-theme">世界観の補足（任意）</label>
+            <label class="uk-pm-label" for="uk-custom-theme">
+              {{ isEn ? 'Extra setting details (optional)' : '世界観の補足（任意）' }}
+            </label>
             <input
               id="uk-custom-theme"
               v-model="state.customTheme"
               type="text"
               class="uk-pm-input"
-              placeholder="例：夕焼けの商店街、海底遺跡、お菓子工場など"
+              :placeholder="isEn ? 'e.g. Sunset shopping street, sunken ruins, candy factory' : '例：夕焼けの商店街、海底遺跡、お菓子工場など'"
               @input="activePresetId = null"
             />
           </div>
@@ -258,9 +276,9 @@ watch(
         <section class="uk-pm-section">
           <div class="uk-pm-section-head">
             <span class="uk-pm-step">4</span>
-            <h2>グラフィックと音のスタイル</h2>
+            <h2>{{ isEn ? 'Graphics & Audio Style' : 'グラフィックと音のスタイル' }}</h2>
           </div>
-          <div class="uk-pm-sublabel">グラフィック</div>
+          <div class="uk-pm-sublabel">{{ isEn ? 'Graphics' : 'グラフィック' }}</div>
           <div class="uk-pm-grid-2">
             <button
               v-for="item in GRAPHICS_OPTIONS"
@@ -272,13 +290,13 @@ watch(
             >
               <div class="uk-pm-card-top">
                 <span class="uk-pm-card-icon">{{ item.icon }}</span>
-                <span class="uk-pm-card-title">{{ item.label }}</span>
+                <span class="uk-pm-card-title">{{ isEn ? item.labelEn : item.label }}</span>
               </div>
-              <p class="uk-pm-card-desc">{{ item.description }}</p>
+              <p class="uk-pm-card-desc">{{ isEn ? item.descriptionEn : item.description }}</p>
             </button>
           </div>
 
-          <div class="uk-pm-sublabel" style="margin-top: 16px;">サウンド</div>
+          <div class="uk-pm-sublabel" style="margin-top: 16px;">{{ isEn ? 'Audio' : 'サウンド' }}</div>
           <div class="uk-pm-grid-2">
             <button
               v-for="item in SOUND_OPTIONS"
@@ -290,9 +308,9 @@ watch(
             >
               <div class="uk-pm-card-top">
                 <span class="uk-pm-card-icon">{{ item.icon }}</span>
-                <span class="uk-pm-card-title">{{ item.label }}</span>
+                <span class="uk-pm-card-title">{{ isEn ? item.labelEn : item.label }}</span>
               </div>
-              <p class="uk-pm-card-desc">{{ item.description }}</p>
+              <p class="uk-pm-card-desc">{{ isEn ? item.descriptionEn : item.description }}</p>
             </button>
           </div>
         </section>
@@ -301,9 +319,9 @@ watch(
         <section class="uk-pm-section">
           <div class="uk-pm-section-head">
             <span class="uk-pm-step">5</span>
-            <h2>ゲームボリューム・難易度</h2>
+            <h2>{{ isEn ? 'Scope & Difficulty' : 'ゲームボリューム・難易度' }}</h2>
           </div>
-          <div class="uk-pm-sublabel">ボリューム</div>
+          <div class="uk-pm-sublabel">{{ isEn ? 'Scope' : 'ボリューム' }}</div>
           <div class="uk-pm-grid-2">
             <button
               v-for="item in VOLUME_OPTIONS"
@@ -315,13 +333,13 @@ watch(
             >
               <div class="uk-pm-card-top">
                 <span class="uk-pm-card-icon">{{ item.icon }}</span>
-                <span class="uk-pm-card-title">{{ item.label }}</span>
+                <span class="uk-pm-card-title">{{ isEn ? item.labelEn : item.label }}</span>
               </div>
-              <p class="uk-pm-card-desc">{{ item.description }}</p>
+              <p class="uk-pm-card-desc">{{ isEn ? item.descriptionEn : item.description }}</p>
             </button>
           </div>
 
-          <div class="uk-pm-sublabel" style="margin-top: 16px;">難易度</div>
+          <div class="uk-pm-sublabel" style="margin-top: 16px;">{{ isEn ? 'Difficulty' : '難易度' }}</div>
           <div class="uk-pm-segment">
             <button
               v-for="item in DIFFICULTY_OPTIONS"
@@ -332,7 +350,7 @@ watch(
               @click="state.difficulty = item.id; activePresetId = null"
             >
               <span>{{ item.icon }}</span>
-              <span>{{ item.label }}</span>
+              <span>{{ isEn ? item.labelEn : item.label }}</span>
             </button>
           </div>
         </section>
@@ -341,7 +359,7 @@ watch(
         <section class="uk-pm-section">
           <div class="uk-pm-section-head">
             <span class="uk-pm-step">6</span>
-            <h2>こだわりの要素（任意）</h2>
+            <h2>{{ isEn ? 'Extra Features (Optional)' : 'こだわりの要素（任意）' }}</h2>
           </div>
           <div class="uk-pm-chips">
             <button
@@ -353,18 +371,20 @@ watch(
               @click="toggleFeature(item.id)"
             >
               <span class="uk-pm-check">{{ state.features.includes(item.id) ? '✓' : '+' }}</span>
-              <span>{{ item.label }}</span>
+              <span>{{ isEn ? item.labelEn : item.label }}</span>
             </button>
           </div>
 
           <div class="uk-pm-input-wrap">
-            <label class="uk-pm-label" for="uk-notes">自由記述（ルール・キャラ設定・アイデアなど）</label>
+            <label class="uk-pm-label" for="uk-notes">
+              {{ isEn ? 'Freeform Notes (rules, characters, ideas)' : '自由記述（ルール・キャラ設定・アイデアなど）' }}
+            </label>
             <textarea
               id="uk-notes"
               v-model="state.notes"
               rows="3"
               class="uk-pm-textarea"
-              placeholder="例：主人公は空を飛べるうさぎ。制限時間60秒でニンジンをいくつ集められるか競う。"
+              :placeholder="isEn ? 'e.g. A flying rabbit collects as many carrots as possible within 60 seconds.' : '例：主人公は空を飛べるうさぎ。制限時間60秒でニンジンをいくつ集められるか競う。'"
               @input="activePresetId = null"
             />
           </div>
@@ -376,23 +396,37 @@ watch(
         <div class="uk-pm-preview-card">
           <div class="uk-pm-preview-head">
             <div class="uk-pm-preview-title-wrap">
-              <span class="uk-pm-preview-title">生成プロンプト</span>
+              <span class="uk-pm-preview-title">{{ isEn ? 'Generated Prompt' : '生成プロンプト' }}</span>
               <span class="uk-pm-mode-badge" :class="state.mode">
-                {{ state.mode === 'local' ? 'ローカル AI 向け' : 'Web チャット向け' }}
+                {{
+                  state.mode === 'local'
+                    ? (isEn ? 'For Local AI' : 'ローカル AI 向け')
+                    : (isEn ? 'For Web Chat' : 'Web チャット向け')
+                }}
               </span>
             </div>
-            <span class="uk-pm-stats">{{ promptLineCount }} 行 / {{ promptCharCount }} 文字</span>
+            <span class="uk-pm-stats">
+              {{ isEn ? `${promptLineCount} lines / ${promptCharCount} chars` : `${promptLineCount} 行 / ${promptCharCount} 文字` }}
+            </span>
           </div>
 
           <div class="uk-pm-actions">
             <button type="button" class="uk-pm-copy-btn" :class="{ copied: copiedPrompt }" @click="copyPrompt">
-              {{ copiedPrompt ? '✓ コピーしました！' : '📋 プロンプトをコピー' }}
+              {{
+                copiedPrompt
+                  ? (isEn ? '✓ Copied!' : '✓ コピーしました！')
+                  : (isEn ? '📋 Copy Prompt' : '📋 プロンプトをコピー')
+              }}
             </button>
             <button type="button" class="uk-pm-sub-btn" :class="{ copied: copiedUrl }" @click="copyShareUrl">
-              {{ copiedUrl ? '✓ URLコピー済' : '🔗 設定URLを共有' }}
+              {{
+                copiedUrl
+                  ? (isEn ? '✓ URL Copied' : '✓ URLコピー済')
+                  : (isEn ? '🔗 Share Settings URL' : '🔗 設定URLを共有')
+              }}
             </button>
             <button type="button" class="uk-pm-sub-btn uk-pm-reset-btn" @click="resetAll">
-              リセット
+              {{ isEn ? 'Reset' : 'リセット' }}
             </button>
           </div>
 
@@ -400,10 +434,20 @@ watch(
 
           <div class="uk-pm-preview-foot">
             <template v-if="state.mode === 'local'">
-              <strong>使い方:</strong> <code>uk new my_game</code> で作成したプロジェクトを Claude Code / Cursor / Antigravity / Codex 等で開き、上のプロンプトをそのまま貼り付けてください。詳しくは <a href="/guide/ai-agents">AI エージェント開発ガイド</a> を参照。
+              <template v-if="isEn">
+                <strong>How to use:</strong> Open a project created with <code>uk new my_game</code> in Claude Code / Cursor / Antigravity / Codex and paste the prompt above. See the <a :href="`${basePrefix}/guide/ai-agents`">AI Agent Development Guide</a> for details.
+              </template>
+              <template v-else>
+                <strong>使い方:</strong> <code>uk new my_game</code> で作成したプロジェクトを Claude Code / Cursor / Antigravity / Codex 等で開き、上のプロンプトをそのまま貼り付けてください。詳しくは <a href="/guide/ai-agents">AI エージェント開発ガイド</a> を参照。
+              </template>
             </template>
             <template v-else>
-              <strong>使い方:</strong> ChatGPT / Claude / Gemini 等に貼り付けて出力されたコードを、そのまま <a href="/try/"><strong>Try Usakame（ブラウザ実行）</strong></a> の「📋 貼り付けて実行」で今すぐ遊べます（詳しい手順は <a href="/guide/browser-gamedev">ブラウザだけでゲームを作るガイド</a>）。ローカル実行する場合は <code>game.rb</code> に保存して <code>uk run game.rb</code>（<a href="/guide/getting-started">インストールガイド</a>）。
+              <template v-if="isEn">
+                <strong>How to use:</strong> Paste into ChatGPT / Claude / Gemini, copy the generated code, and click <strong>"📋 Paste &amp; Run"</strong> in <a :href="`${basePrefix}/try/`"><strong>Try Usakame (Browser Playground)</strong></a> (see <a :href="`${basePrefix}/guide/browser-gamedev`">Make Games in Your Browser</a>). To run locally, save as <code>game.rb</code> and run <code>uk run game.rb</code> (<a :href="`${basePrefix}/guide/getting-started`">Install Guide</a>).
+              </template>
+              <template v-else>
+                <strong>使い方:</strong> ChatGPT / Claude / Gemini 等に貼り付けて出力されたコードを、そのまま <a href="/try/"><strong>Try Usakame（ブラウザ実行）</strong></a> の「📋 貼り付けて実行」で今すぐ遊べます（詳しい手順は <a href="/guide/browser-gamedev">ブラウザだけでゲームを作るガイド</a>）。ローカル実行する場合は <code>game.rb</code> に保存して <code>uk run game.rb</code>（<a href="/guide/getting-started">インストールガイド</a>）。
+              </template>
             </template>
           </div>
         </div>

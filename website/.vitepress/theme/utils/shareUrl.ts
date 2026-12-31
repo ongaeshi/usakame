@@ -233,12 +233,15 @@ export interface ExternalSourceResolution {
   rawValue: string
 }
 
+export type ShareLocale = 'ja' | 'en'
+
 /**
  * Validate and resolve `?game=<id>` or `?src=<url>` query parameters.
  */
 export function resolveExternalSource(
   search: string,
   currentOrigin: string,
+  locale: ShareLocale = 'ja',
 ): { ok: true; source: ExternalSourceResolution | null } | { ok: false; error: string } {
   const params = new URLSearchParams(search)
   const gameId = params.get('game')?.trim()
@@ -268,7 +271,10 @@ export function resolveExternalSource(
       if (!isSameOrigin && !isAllowedHost) {
         return {
           ok: false,
-          error: `許可されていない外部ドメインです: ${parsed.hostname}（同一オリジン・usakame-games.ongaeshi.me・raw.githubusercontent.com 等のみ対応）`,
+          error:
+            locale === 'en'
+              ? `External domain not allowed: ${parsed.hostname} (only same-origin, usakame-games.ongaeshi.me, raw.githubusercontent.com, gist.githubusercontent.com are supported)`
+              : `許可されていない外部ドメインです: ${parsed.hostname}（同一オリジン・usakame-games.ongaeshi.me・raw.githubusercontent.com 等のみ対応）`,
         }
       }
       const filename = parsed.pathname.split('/').filter(Boolean).pop() || 'game.rb'
@@ -282,7 +288,10 @@ export function resolveExternalSource(
         },
       }
     } catch {
-      return { ok: false, error: `不正な URL です: ${srcUrl}` }
+      return {
+        ok: false,
+        error: locale === 'en' ? `Invalid URL: ${srcUrl}` : `不正な URL です: ${srcUrl}`,
+      }
     }
   }
 
@@ -318,8 +327,9 @@ export async function buildShareUrl(params: {
   code: string
   externalSource: ExternalSourceResolution | null
   externalBaseCode: string | null
+  locale?: ShareLocale
 }): Promise<GeneratedShareUrl> {
-  const { baseOriginPath, code, externalSource, externalBaseCode } = params
+  const { baseOriginPath, code, externalSource, externalBaseCode, locale = 'ja' } = params
   let url = ''
   let modeLabel = ''
 
@@ -327,17 +337,20 @@ export async function buildShareUrl(params: {
     const qs = `?${externalSource.queryParam}=${encodeURIComponent(externalSource.rawValue)}`
     if (externalBaseCode === code) {
       url = `${baseOriginPath}${qs}`
-      modeLabel = '元ゲーム URL'
+      modeLabel = locale === 'en' ? 'Base Game URL' : '元ゲーム URL'
     } else {
       const patch = createLinePatch(externalBaseCode, code)
       const encoded = await compressTextToBase64Url(JSON.stringify(patch))
       url = `${baseOriginPath}${qs}#patch=${encoded}`
-      modeLabel = `差分 Remix URL（${patch.h.length} 箇所の差分）`
+      modeLabel =
+        locale === 'en'
+          ? `Diff Remix URL (${patch.h.length} hunk${patch.h.length === 1 ? '' : 's'})`
+          : `差分 Remix URL（${patch.h.length} 箇所の差分）`
     }
   } else {
     const encoded = await compressTextToBase64Url(code)
     url = `${baseOriginPath}#code=${encoded}`
-    modeLabel = 'コード共有 URL'
+    modeLabel = locale === 'en' ? 'Code Share URL' : 'コード共有 URL'
   }
 
   return {
@@ -354,6 +367,7 @@ export function buildExternalSrcShareUrl(
   baseOriginPath: string,
   rawInput: string,
   currentOrigin: string,
+  locale: ShareLocale = 'ja',
 ): { ok: true; url: string } | { ok: false; error: string } {
   const trimmed = rawInput.trim()
   if (!trimmed) {
@@ -367,7 +381,7 @@ export function buildExternalSrcShareUrl(
       (maybeFull.hostname === 'usakame.ongaeshi.me' || maybeFull.origin === currentOrigin) &&
       (maybeFull.searchParams.has('src') || maybeFull.searchParams.has('game'))
     ) {
-      const resolved = resolveExternalSource(maybeFull.search, currentOrigin)
+      const resolved = resolveExternalSource(maybeFull.search, currentOrigin, locale)
       if (!resolved.ok) return resolved
       if (resolved.source) {
         const qs = `?${resolved.source.queryParam}=${encodeURIComponent(resolved.source.rawValue)}`
@@ -378,14 +392,22 @@ export function buildExternalSrcShareUrl(
       return {
         ok: false,
         error:
-          'Gist ページの右上「Raw」ボタンの URL（https://gist.githubusercontent.com/...）を貼り付けてください。',
+          locale === 'en'
+            ? 'Please paste the Raw URL from the "Raw" button on your Gist page (https://gist.githubusercontent.com/...).'
+            : 'Gist ページの右上「Raw」ボタンの URL（https://gist.githubusercontent.com/...）を貼り付けてください。',
       }
     }
   } catch {
-    return { ok: false, error: '有効な https:// URL を入力してください。' }
+    return {
+      ok: false,
+      error:
+        locale === 'en'
+          ? 'Please enter a valid https:// URL.'
+          : '有効な https:// URL を入力してください。',
+    }
   }
 
-  const check = resolveExternalSource(`?src=${encodeURIComponent(trimmed)}`, currentOrigin)
+  const check = resolveExternalSource(`?src=${encodeURIComponent(trimmed)}`, currentOrigin, locale)
   if (!check.ok) {
     return check
   }
@@ -400,6 +422,7 @@ export interface SnsPostOptions {
   comment: string
   shareUrl: string
   hashtags: string
+  locale?: ShareLocale
 }
 
 /**
@@ -412,8 +435,15 @@ export function buildSnsPostText(opts: SnsPostOptions): string {
   const comment = opts.comment.trim()
   const shareUrl = opts.shareUrl.trim()
   const rawTags = opts.hashtags.trim()
+  const locale = opts.locale ?? 'ja'
 
-  if (title) {
+  if (locale === 'en') {
+    if (title) {
+      lines.push(`Play "${title}" in Try Usakame!`)
+    } else {
+      lines.push('Play Ruby games in Try Usakame!')
+    }
+  } else if (title) {
     lines.push(`「${title}」を Try Usakame でプレイ！`)
   } else {
     lines.push('Try Usakame で Ruby ゲームをプレイ！')

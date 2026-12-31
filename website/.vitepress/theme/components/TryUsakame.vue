@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useData } from 'vitepress'
 import { TRY_SAMPLES, type TrySample } from '../data/trySamples'
 import { compileRubyToBundle, warmupMrbcCompiler } from '../utils/mrbcCompiler'
 import {
@@ -16,7 +17,18 @@ import {
   sanitizeFileStem,
   type CompactLinePatch,
   type ExternalSourceResolution,
+  type ShareLocale,
 } from '../utils/shareUrl'
+
+const { lang } = useData()
+const isEn = computed(() => lang.value.startsWith('en'))
+const locale = computed<ShareLocale>(() => (isEn.value ? 'en' : 'ja'))
+const basePrefix = computed(() => (isEn.value ? '/en' : ''))
+const gistGuideHref = computed(() =>
+  isEn.value
+    ? '/en/guide/browser-gamedev#_5-share-long-scripts-via-github-gist'
+    : '/guide/browser-gamedev#_5-コードが長いときは-github-gist-に置いて共有する',
+)
 
 interface LogEntry {
   id: number
@@ -142,6 +154,7 @@ const manualGistResolution = computed(() => {
     pageBaseOriginPath.value,
     snsManualGistUrl.value,
     pageOrigin.value,
+    locale.value,
   )
 })
 
@@ -158,6 +171,7 @@ const snsPostText = computed(() =>
     comment: snsComment.value,
     shareUrl: effectiveShareUrl.value,
     hashtags: snsHashtags.value,
+    locale: locale.value,
   }),
 )
 
@@ -245,7 +259,7 @@ async function compileAndRun(options: { freshRestart?: boolean; silent?: boolean
       lastBuildSummary.value = 'Compile Error'
       pushLog('error', `[Compile Error] ${res.error}`)
       if (!silent) {
-        showBanner('error', `コンパイルエラー: ${res.error}`, 5000)
+        showBanner('error', isEn.value ? `Compile error: ${res.error}` : `コンパイルエラー: ${res.error}`, 5000)
       }
       return
     }
@@ -335,18 +349,18 @@ async function copyPngToClipboard(blob: Blob): Promise<boolean> {
 function requestScreenshotFromPlayer(): Promise<{ blob: Blob; width: number; height: number }> {
   return new Promise((resolve, reject) => {
     if (typeof window === 'undefined') {
-      reject(new Error('ブラウザ環境ではありません'))
+      reject(new Error(isEn.value ? 'Not running in a browser environment' : 'ブラウザ環境ではありません'))
       return
     }
     const win = iframeRef.value?.contentWindow
     if (!win || !playerRunning.value || !playerReady.value) {
-      reject(new Error('プレイヤーが起動していません'))
+      reject(new Error(isEn.value ? 'Player is not running' : 'プレイヤーが起動していません'))
       return
     }
     const requestId = screenshotReqSeq++
     const timer = setTimeout(() => {
       pendingScreenshots.delete(requestId)
-      reject(new Error('スクショ撮影がタイムアウトしました'))
+      reject(new Error(isEn.value ? 'Screenshot capture timed out' : 'スクショ撮影がタイムアウトしました'))
     }, 8000)
     pendingScreenshots.set(requestId, { resolve, reject, timer })
     win.postMessage({ type: 'uk-capture-screenshot', requestId }, window.location.origin)
@@ -373,16 +387,36 @@ async function takeAndDownloadScreenshot() {
     triggerBlobDownload(res.blob, filename)
     const copied = await copyPngToClipboard(res.blob)
     if (copied) {
-      pushLog('success', `スクショを保存 & クリップボードにコピーしました (${res.width}x${res.height})`)
-      showBanner('success', `📸 スクショを保存 ＆ クリップボードにコピーしました (${res.width}×${res.height})`)
+      pushLog(
+        'success',
+        isEn.value
+          ? `Saved screenshot & copied to clipboard (${res.width}x${res.height})`
+          : `スクショを保存 & クリップボードにコピーしました (${res.width}x${res.height})`,
+      )
+      showBanner(
+        'success',
+        isEn.value
+          ? `📸 Saved screenshot & copied to clipboard (${res.width}×${res.height})`
+          : `📸 スクショを保存 ＆ クリップボードにコピーしました (${res.width}×${res.height})`,
+      )
     } else {
-      pushLog('success', `スクショを PNG 保存しました: ${filename} (${res.width}x${res.height})`)
-      showBanner('success', `📸 スクショを PNG 保存しました (${res.width}×${res.height})`)
+      pushLog(
+        'success',
+        isEn.value
+          ? `Saved screenshot PNG: ${filename} (${res.width}x${res.height})`
+          : `スクショを PNG 保存しました: ${filename} (${res.width}x${res.height})`,
+      )
+      showBanner(
+        'success',
+        isEn.value
+          ? `📸 Saved screenshot PNG (${res.width}×${res.height})`
+          : `📸 スクショを PNG 保存しました (${res.width}×${res.height})`,
+      )
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    pushLog('error', `スクショ撮影エラー: ${msg}`)
-    showBanner('error', `スクショ撮影に失敗しました: ${msg}`, 5000)
+    pushLog('error', isEn.value ? `Screenshot error: ${msg}` : `スクショ撮影エラー: ${msg}`)
+    showBanner('error', isEn.value ? `Failed to capture screenshot: ${msg}` : `スクショ撮影に失敗しました: ${msg}`, 5000)
   } finally {
     isCapturingScreenshot.value = false
   }
@@ -406,7 +440,7 @@ function toggleRecording() {
   if (typeof window === 'undefined') return
   const win = iframeRef.value?.contentWindow
   if (!win || !playerRunning.value || !playerReady.value) {
-    showBanner('warn', 'プレイヤーが起動していません')
+    showBanner('warn', isEn.value ? 'Player is not running' : 'プレイヤーが起動していません')
     return
   }
   if (isRecording.value) {
@@ -468,7 +502,9 @@ function detectScoreCandidates(): ScoreCandidate[] {
 
       if (numStr && Number(numStr) > 0) {
         const isHigh = /high|best|hi/i.test(shortKey)
-        const text = isHigh ? `ハイスコア: ${numStr}` : `スコア: ${numStr}`
+        const text = isEn.value
+          ? (isHigh ? `High Score: ${numStr}` : `Score: ${numStr}`)
+          : (isHigh ? `ハイスコア: ${numStr}` : `スコア: ${numStr}`)
         storageItems.push({
           priority: isHigh ? 0 : 1,
           item: {
@@ -494,13 +530,16 @@ function detectScoreCandidates(): ScoreCandidate[] {
     const entry = logs.value[i]
     const m = entry.text.match(scoreRegex)
     if (!m) continue
-    const labelHead = /high|best|hi|ハイ|ベスト/i.test(m[1]) ? 'ハイスコア' : 'スコア'
+    const isHigh = /high|best|hi|ハイ|ベスト/i.test(m[1])
+    const labelHead = isEn.value
+      ? (isHigh ? 'High Score' : 'Score')
+      : (isHigh ? 'ハイスコア' : 'スコア')
     const numStr = m[2].replace(/,/g, '')
     if (!numStr || Number(numStr) <= 0) continue
     const text = `${labelHead}: ${numStr}`
     pushUnique({
       id: `console:${i}:${numStr}`,
-      label: `${text} (コンソール)`,
+      label: isEn.value ? `${text} (Console)` : `${text} (コンソール)`,
       text,
       source: 'console',
     })
@@ -511,7 +550,9 @@ function detectScoreCandidates(): ScoreCandidate[] {
 
 async function captureSnsPreviewScreenshot() {
   if (!playerRunning.value || !playerReady.value) {
-    snsScreenshotError.value = 'プレイヤーが停止中です。ゲームを実行するとスクショを撮影できます。'
+    snsScreenshotError.value = isEn.value
+      ? 'Player is stopped. Run the game to capture a screenshot.'
+      : 'プレイヤーが停止中です。ゲームを実行するとスクショを撮影できます。'
     return
   }
   snsScreenshotLoading.value = true
@@ -544,6 +585,7 @@ async function generateSnsShareUrl() {
       code: code.value,
       externalSource: externalSource.value,
       externalBaseCode: externalBaseCode.value,
+      locale: locale.value,
     })
     snsAutoUrlLength.value = res.url.length
     snsShareModeLabel.value = res.modeLabel
@@ -558,7 +600,10 @@ async function generateSnsShareUrl() {
     const msg = err instanceof Error ? err.message : String(err)
     snsUrlTooLong.value = false
     snsGeneratedUrl.value = ''
-    showSnsBanner('error', `共有 URL の生成に失敗しました: ${msg}`)
+    showSnsBanner(
+      'error',
+      isEn.value ? `Failed to generate share URL: ${msg}` : `共有 URL の生成に失敗しました: ${msg}`,
+    )
   } finally {
     snsUrlGenerating.value = false
   }
@@ -599,25 +644,37 @@ function downloadSnsScreenshot() {
   if (!snsScreenshot.value) return
   const filename = makeMediaFilename('png')
   triggerBlobDownload(snsScreenshot.value.blob, filename)
-  showSnsBanner('success', `💾 ${filename} を保存しました`)
+  showSnsBanner('success', isEn.value ? `💾 Saved ${filename}` : `💾 ${filename} を保存しました`)
 }
 
 async function copySnsScreenshotOnly() {
   if (!snsScreenshot.value) return
   const copied = await copyPngToClipboard(snsScreenshot.value.blob)
   if (copied) {
-    showSnsBanner('success', '📋 スクショ画像をクリップボードにコピーしました（SNS の投稿欄で Ctrl+V / Cmd+V で貼り付けできます）')
+    showSnsBanner(
+      'success',
+      isEn.value
+        ? '📋 Screenshot copied to clipboard (paste with Ctrl+V / Cmd+V in your post)'
+        : '📋 スクショ画像をクリップボードにコピーしました（SNS の投稿欄で Ctrl+V / Cmd+V で貼り付けできます）',
+    )
   } else {
     const filename = makeMediaFilename('png')
     triggerBlobDownload(snsScreenshot.value.blob, filename)
-    showSnsBanner('warn', `このブラウザでは画像の直接コピーに未対応のため、${filename} を保存しました`)
+    showSnsBanner(
+      'warn',
+      isEn.value
+        ? `Clipboard image copy is not supported in this browser; saved ${filename} instead`
+        : `このブラウザでは画像の直接コピーに未対応のため、${filename} を保存しました`,
+    )
   }
 }
 
 function onOpenXIntent() {
   showSnsBanner(
     'info',
-    'X の投稿画面を開きました。コピーしたスクショは投稿欄で貼り付け（Ctrl+V / ペースト）または保存した PNG を添付してください',
+    isEn.value
+      ? 'Opened X post composer. Paste your copied screenshot (Ctrl+V / Cmd+V) or attach the saved PNG.'
+      : 'X の投稿画面を開きました。コピーしたスクショは投稿欄で貼り付け（Ctrl+V / ペースト）または保存した PNG を添付してください',
     8000,
   )
 }
@@ -641,16 +698,25 @@ async function shareWithNativeSheet() {
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') return
     const msg = err instanceof Error ? err.message : String(err)
-    showSnsBanner('warn', `共有シートを開けませんでした: ${msg}`, 5000)
+    showSnsBanner(
+      'warn',
+      isEn.value ? `Could not open share sheet: ${msg}` : `共有シートを開けませんでした: ${msg}`,
+      5000,
+    )
   }
 }
 
 async function copySnsPostText() {
   const ok = await copyText(snsPostText.value)
   if (ok) {
-    showSnsBanner('success', '📋 投稿文をコピーしました（Bluesky / Mastodon / Discord 等に貼り付けできます）')
+    showSnsBanner(
+      'success',
+      isEn.value
+        ? '📋 Copied post text (ready to paste into Bluesky / Mastodon / Discord, etc.)'
+        : '📋 投稿文をコピーしました（Bluesky / Mastodon / Discord 等に貼り付けできます）',
+    )
   } else {
-    showSnsBanner('warn', '投稿文のコピーに失敗しました')
+    showSnsBanner('warn', isEn.value ? 'Failed to copy post text' : '投稿文のコピーに失敗しました')
   }
 }
 
@@ -658,9 +724,14 @@ async function copySnsUrlOnly() {
   if (!effectiveShareUrl.value) return
   const ok = await copyText(effectiveShareUrl.value)
   if (ok) {
-    showSnsBanner('success', `🔗 プレイ URL をコピーしました (${effectiveShareUrl.value.length} 文字)`)
+    showSnsBanner(
+      'success',
+      isEn.value
+        ? `🔗 Copied play URL (${effectiveShareUrl.value.length} chars)`
+        : `🔗 プレイ URL をコピーしました (${effectiveShareUrl.value.length} 文字)`,
+    )
   } else {
-    showSnsBanner('warn', 'URL のコピーに失敗しました')
+    showSnsBanner('warn', isEn.value ? 'Failed to copy URL' : 'URL のコピーに失敗しました')
   }
 }
 
@@ -673,7 +744,7 @@ function onSelectSample(event: Event) {
   externalBaseCode.value = null
   currentFileName.value = `${sample.id}.rb`
   setEditorCode(sample.code)
-  pushLog('info', `Loaded template: ${sample.name}`)
+  pushLog('info', `Loaded template: ${isEn.value ? sample.nameEn : sample.name}`)
   compileAndRun({ freshRestart: true, silent: true })
 }
 
@@ -706,16 +777,21 @@ async function shareCurrentCode() {
       code: code.value,
       externalSource: externalSource.value,
       externalBaseCode: externalBaseCode.value,
+      locale: locale.value,
     })
 
     if (tooLong) {
       pushLog(
         'warn',
-        `共有 URL が長すぎます (${shareUrl.length} 文字)。「📣 SNS でシェア」から GitHub Gist 共有手順を確認するか、「💾 保存」でファイル共有してください。`,
+        isEn.value
+          ? `Share URL is too long (${shareUrl.length} chars). Open "📣 Share" to use a GitHub Gist URL, or click "💾 Save" to share the file.`
+          : `共有 URL が長すぎます (${shareUrl.length} 文字)。「📣 SNS でシェア」から GitHub Gist 共有手順を確認するか、「💾 保存」でファイル共有してください。`,
       )
       showBanner(
         'warn',
-        `URL が長すぎます (${shareUrl.length} 文字)。「📣 SNS でシェア」から Gist 共有または「💾 保存」をご利用ください。`,
+        isEn.value
+          ? `URL is too long (${shareUrl.length} chars). Use GitHub Gist in "📣 Share" or download with "💾 Save".`
+          : `URL が長すぎます (${shareUrl.length} 文字)。「📣 SNS でシェア」から Gist 共有または「💾 保存」をご利用ください。`,
         6000,
       )
       return
@@ -730,27 +806,36 @@ async function shareCurrentCode() {
 
     const ok = await copyText(shareUrl)
     if (ok) {
-      pushLog('success', `${modeLabel} をコピーしました (${shareUrl.length} 文字)`)
-      showBanner('success', `${modeLabel} をコピーしました (${shareUrl.length} 文字)`)
+      const msg = isEn.value
+        ? `Copied ${modeLabel} (${shareUrl.length} chars)`
+        : `${modeLabel} をコピーしました (${shareUrl.length} 文字)`
+      pushLog('success', msg)
+      showBanner('success', msg)
     } else {
-      showBanner('warn', 'クリップボードへのコピーに失敗しました')
+      showBanner('warn', isEn.value ? 'Failed to copy to clipboard' : 'クリップボードへのコピーに失敗しました')
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    pushLog('error', `シェア URL 生成エラー: ${msg}`)
-    showBanner('error', `シェア URL の生成に失敗しました: ${msg}`, 5000)
+    pushLog('error', isEn.value ? `Share URL error: ${msg}` : `シェア URL 生成エラー: ${msg}`)
+    showBanner('error', isEn.value ? `Failed to generate share URL: ${msg}` : `シェア URL の生成に失敗しました: ${msg}`, 5000)
   }
 }
 
 async function pasteAndRunFromClipboard() {
   if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
-    showBanner('warn', 'このブラウザではクリップボード読み取りに対応していません。エディタに Ctrl+V で貼り付けてください。', 5000)
+    showBanner(
+      'warn',
+      isEn.value
+        ? 'Clipboard read is not supported in this browser. Paste into the editor with Ctrl+V / Cmd+V.'
+        : 'このブラウザではクリップボード読み取りに対応していません。エディタに Ctrl+V で貼り付けてください。',
+      5000,
+    )
     return
   }
   try {
     let text = await navigator.clipboard.readText()
     if (!text || !text.trim()) {
-      showBanner('warn', 'クリップボードが空です')
+      showBanner('warn', isEn.value ? 'Clipboard is empty' : 'クリップボードが空です')
       return
     }
     // Strip markdown code fences if the user copied ```ruby ... ``` from ChatGPT/Claude
@@ -762,10 +847,22 @@ async function pasteAndRunFromClipboard() {
     externalBaseCode.value = null
     currentFileName.value = 'game.rb'
     setEditorCode(text)
-    pushLog('info', `クリップボードから ${text.split('\n').length} 行を貼り付けました`)
+    const lines = text.split('\n').length
+    pushLog(
+      'info',
+      isEn.value
+        ? `Pasted ${lines} lines from clipboard`
+        : `クリップボードから ${lines} 行を貼り付けました`,
+    )
     await compileAndRun({ freshRestart: true })
   } catch {
-    showBanner('warn', 'クリップボードの読み取りが拒否されました。エディタ内で Ctrl+A → Ctrl+V してください。', 5000)
+    showBanner(
+      'warn',
+      isEn.value
+        ? 'Clipboard read permission denied. Click inside the editor and press Ctrl+A then Ctrl+V.'
+        : 'クリップボードの読み取りが拒否されました。エディタ内で Ctrl+A → Ctrl+V してください。',
+      5000,
+    )
   }
 }
 
@@ -792,7 +889,13 @@ async function loadRubyFile(file: File) {
   externalBaseCode.value = null
   currentFileName.value = file.name || 'game.rb'
   setEditorCode(text)
-  pushLog('info', `Loaded local file: ${file.name} (${text.split('\n').length} 行)`)
+  const lines = text.split('\n').length
+  pushLog(
+    'info',
+    isEn.value
+      ? `Loaded local file: ${file.name} (${lines} lines)`
+      : `Loaded local file: ${file.name} (${lines} 行)`,
+  )
   await compileAndRun({ freshRestart: true })
 }
 
@@ -865,7 +968,14 @@ function handleWindowMessage(ev: MessageEvent) {
     if (entry) {
       clearTimeout(entry.timer)
       pendingScreenshots.delete(reqId)
-      entry.reject(new Error(String(data.error || 'スクショ撮影に失敗しました')))
+      entry.reject(
+        new Error(
+          String(
+            data.error ||
+              (isEn.value ? 'Failed to capture screenshot' : 'スクショ撮影に失敗しました'),
+          ),
+        ),
+      )
     }
   } else if (data.type === 'uk-record-started') {
     isRecordingPending.value = false
@@ -881,8 +991,15 @@ function handleWindowMessage(ev: MessageEvent) {
         iframeRef.value?.contentWindow?.postMessage({ type: 'uk-record-stop' }, window.location.origin)
       }
     }, 250)
-    const audioLabel = data.hasAudio ? '音声付き' : '映像のみ'
-    pushLog('info', `録画を開始しました (${data.mimeType || 'video/webm'} / ${audioLabel} / 最大 ${MAX_RECORDING_SECONDS} 秒)`)
+    const audioLabel = isEn.value
+      ? (data.hasAudio ? 'with audio' : 'video only')
+      : (data.hasAudio ? '音声付き' : '映像のみ')
+    pushLog(
+      'info',
+      isEn.value
+        ? `Recording started (${data.mimeType || 'video/webm'} / ${audioLabel} / max ${MAX_RECORDING_SECONDS}s)`
+        : `録画を開始しました (${data.mimeType || 'video/webm'} / ${audioLabel} / 最大 ${MAX_RECORDING_SECONDS} 秒)`,
+    )
   } else if (data.type === 'uk-record-complete') {
     resetRecordingUiState()
     const mimeType = String(data.mimeType || 'video/webm')
@@ -892,14 +1009,27 @@ function handleWindowMessage(ev: MessageEvent) {
     triggerBlobDownload(blob, filename)
     const kb = (blob.size / 1024).toFixed(0)
     const sec = ((Number(data.durationMs) || 0) / 1000).toFixed(1)
-    const autoNote = data.autoStopped ? `（最大 ${MAX_RECORDING_SECONDS} 秒で自動停止）` : ''
-    pushLog('success', `プレイ動画を保存しました: ${filename} (${sec}s / ${kb} KB)${autoNote}`)
-    showBanner('success', `🎬 プレイ動画を保存しました: ${filename} (${sec}秒 / ${kb} KB)${autoNote}`, 5000)
+    const autoNote = data.autoStopped
+      ? (isEn.value ? ` (auto-stopped at ${MAX_RECORDING_SECONDS}s)` : `（最大 ${MAX_RECORDING_SECONDS} 秒で自動停止）`)
+      : ''
+    pushLog(
+      'success',
+      isEn.value
+        ? `Saved gameplay video: ${filename} (${sec}s / ${kb} KB)${autoNote}`
+        : `プレイ動画を保存しました: ${filename} (${sec}s / ${kb} KB)${autoNote}`,
+    )
+    showBanner(
+      'success',
+      isEn.value
+        ? `🎬 Saved gameplay video: ${filename} (${sec}s / ${kb} KB)${autoNote}`
+        : `🎬 プレイ動画を保存しました: ${filename} (${sec}秒 / ${kb} KB)${autoNote}`,
+      5000,
+    )
   } else if (data.type === 'uk-record-error') {
     resetRecordingUiState()
-    const msg = String(data.error || '録画に失敗しました')
-    pushLog('error', `録画エラー: ${msg}`)
-    showBanner('error', `録画エラー: ${msg}`, 5000)
+    const msg = String(data.error || (isEn.value ? 'Recording failed' : '録画に失敗しました'))
+    pushLog('error', isEn.value ? `Recording error: ${msg}` : `録画エラー: ${msg}`)
+    showBanner('error', isEn.value ? `Recording error: ${msg}` : `録画エラー: ${msg}`, 5000)
   }
 }
 
@@ -994,7 +1124,7 @@ async function initCodeMirror() {
 async function loadInitialSourceFromUrl() {
   if (typeof window === 'undefined') return
 
-  const extRes = resolveExternalSource(window.location.search, window.location.origin)
+  const extRes = resolveExternalSource(window.location.search, window.location.origin, locale.value)
   const hashPayload = parseHashPayload(window.location.hash)
 
   if (!extRes.ok) {
@@ -1004,7 +1134,10 @@ async function loadInitialSourceFromUrl() {
   }
 
   if (extRes.source) {
-    pushLog('info', `外部ソースを読み込み中: ${extRes.source.url}`)
+    pushLog(
+      'info',
+      isEn.value ? `Loading external source: ${extRes.source.url}` : `外部ソースを読み込み中: ${extRes.source.url}`,
+    )
     try {
       const resp = await fetch(extRes.source.url)
       if (!resp.ok) {
@@ -1022,16 +1155,34 @@ async function loadInitialSourceFromUrl() {
         const patch = JSON.parse(patchJson) as CompactLinePatch
         const patched = applyLinePatch(baseText, patch)
         setEditorCode(patched)
-        pushLog('success', `Remix パッチを適用しました (${patch.h.length} 箇所)`)
+        pushLog(
+          'success',
+          isEn.value
+            ? `Applied Remix patch (${patch.h.length} hunks)`
+            : `Remix パッチを適用しました (${patch.h.length} 箇所)`,
+        )
       } else {
         setEditorCode(baseText)
-        pushLog('success', `外部ソースを読み込みました (${baseText.split('\n').length} 行)`)
+        const lines = baseText.split('\n').length
+        pushLog(
+          'success',
+          isEn.value
+            ? `Loaded external source (${lines} lines)`
+            : `外部ソースを読み込みました (${lines} 行)`,
+        )
       }
       return
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      pushLog('error', `外部ソースの読み込みに失敗しました: ${msg}`)
-      showBanner('error', `外部ソースの読み込みに失敗: ${msg}`, 6000)
+      pushLog(
+        'error',
+        isEn.value ? `Failed to load external source: ${msg}` : `外部ソースの読み込みに失敗しました: ${msg}`,
+      )
+      showBanner(
+        'error',
+        isEn.value ? `Failed to load external source: ${msg}` : `外部ソースの読み込みに失敗: ${msg}`,
+        6000,
+      )
       return
     }
   }
@@ -1040,11 +1191,24 @@ async function loadInitialSourceFromUrl() {
     try {
       const decoded = await decompressBase64UrlToText(hashPayload.data)
       setEditorCode(decoded)
-      pushLog('success', `共有 URL からコードを読み込みました (${decoded.split('\n').length} 行)`)
+      const lines = decoded.split('\n').length
+      pushLog(
+        'success',
+        isEn.value
+          ? `Loaded code from share URL (${lines} lines)`
+          : `共有 URL からコードを読み込みました (${lines} 行)`,
+      )
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      pushLog('error', `共有 URL の展開に失敗しました: ${msg}`)
-      showBanner('error', '共有 URL のコード展開に失敗しました', 5000)
+      pushLog(
+        'error',
+        isEn.value ? `Failed to decode share URL: ${msg}` : `共有 URL の展開に失敗しました: ${msg}`,
+      )
+      showBanner(
+        'error',
+        isEn.value ? 'Failed to decode code from share URL' : '共有 URL のコード展開に失敗しました',
+        5000,
+      )
     }
   }
 }
@@ -1103,15 +1267,15 @@ onBeforeUnmount(() => {
         <select
           class="uk-try-select"
           :value="selectedSampleId"
-          aria-label="サンプルテンプレートを選択"
+          :aria-label="isEn ? 'Select a sample template' : 'サンプルテンプレートを選択'"
           @change="onSelectSample"
         >
           <option v-for="s in TRY_SAMPLES" :key="s.id" :value="s.id">
-            {{ s.name }}
+            {{ isEn ? s.nameEn : s.name }}
           </option>
         </select>
         <span v-if="isRemixMode" class="uk-remix-pill" :class="{ modified: isRemixModified }">
-          Remix: {{ externalSource?.label }}{{ isRemixModified ? ' (編集中)' : '' }}
+          Remix: {{ externalSource?.label }}{{ isRemixModified ? (isEn ? ' (edited)' : ' (編集中)') : '' }}
         </span>
       </div>
 
@@ -1120,50 +1284,54 @@ onBeforeUnmount(() => {
           type="button"
           class="uk-try-btn uk-try-btn-primary"
           :disabled="isCompiling"
-          title="コンパイルして実行 (Ctrl+Enter / Cmd+Enter)"
+          :title="isEn ? 'Compile and run (Ctrl+Enter / Cmd+Enter)' : 'コンパイルして実行 (Ctrl+Enter / Cmd+Enter)'"
           @click="compileAndRun()"
         >
-          {{ isCompiling ? '⏳ コンパイル中...' : '▶ 実行 (Ctrl+Enter)' }}
+          {{
+            isCompiling
+              ? (isEn ? '⏳ Compiling...' : '⏳ コンパイル中...')
+              : (isEn ? '▶ Run (Ctrl+Enter)' : '▶ 実行 (Ctrl+Enter)')
+          }}
         </button>
         <button
           type="button"
           class="uk-try-btn"
-          title="クリップボードの Ruby コードを丸ごと貼り付けて実行"
+          :title="isEn ? 'Paste full Ruby script from clipboard and run' : 'クリップボードの Ruby コードを丸ごと貼り付けて実行'"
           @click="pasteAndRunFromClipboard"
         >
-          📋 貼り付けて実行
+          {{ isEn ? '📋 Paste & Run' : '📋 貼り付けて実行' }}
         </button>
         <button
           type="button"
           class="uk-try-btn uk-try-btn-accent"
-          title="スクショ・スコア・ハッシュタグ付きで SNS へシェア"
+          :title="isEn ? 'Share on SNS with screenshot, score & hashtags' : 'スクショ・スコア・ハッシュタグ付きで SNS へシェア'"
           @click="openSnsModal"
         >
-          📣 SNS でシェア
+          {{ isEn ? '📣 Share' : '📣 SNS でシェア' }}
         </button>
         <button
           type="button"
           class="uk-try-btn"
-          title="共有 URL をクリップボードへコピー"
+          :title="isEn ? 'Copy share URL to clipboard' : '共有 URL をクリップボードへコピー'"
           @click="shareCurrentCode"
         >
-          🔗 シェア URL
+          {{ isEn ? '🔗 Share URL' : '🔗 シェア URL' }}
         </button>
         <button
           type="button"
           class="uk-try-btn"
-          title=".rb ファイルを開く"
+          :title="isEn ? 'Open a local .rb file' : '.rb ファイルを開く'"
           @click="triggerFileOpen"
         >
-          📂 開く
+          {{ isEn ? '📂 Open' : '📂 開く' }}
         </button>
         <button
           type="button"
           class="uk-try-btn"
-          title="編集中のコードを game.rb として保存"
+          :title="isEn ? 'Save current code as game.rb' : '編集中のコードを game.rb として保存'"
           @click="downloadGameRb"
         >
-          💾 保存
+          {{ isEn ? '💾 Save' : '💾 保存' }}
         </button>
         <input
           ref="fileInputRef"
@@ -1192,7 +1360,7 @@ onBeforeUnmount(() => {
         <div class="uk-pane-header">
           <span class="uk-pane-title">
             {{ currentFileName }}
-            <span class="uk-pane-meta">{{ lineCount }} 行</span>
+            <span class="uk-pane-meta">{{ isEn ? `${lineCount} lines` : `${lineCount} 行` }}</span>
           </span>
           <span class="uk-pane-meta">{{ lastBuildSummary }}</span>
         </div>
@@ -1200,19 +1368,28 @@ onBeforeUnmount(() => {
         <div class="uk-editor-wrap">
           <div ref="editorHostRef" class="uk-cm-host" />
           <div v-if="isDraggingFile" class="uk-drop-overlay">
-            <div class="uk-drop-box">📄 ここに .rb ファイルをドロップして読み込み</div>
+            <div class="uk-drop-box">
+              {{ isEn ? '📄 Drop a .rb file here to load' : '📄 ここに .rb ファイルをドロップして読み込み' }}
+            </div>
           </div>
         </div>
 
         <!-- Console & Error Panel -->
         <div class="uk-console-panel">
           <div class="uk-console-header">
-            <span>コンソール / エラー出力</span>
-            <button type="button" class="uk-mini-link" @click="clearLogs">クリア</button>
+            <span>{{ isEn ? 'Console / Errors' : 'コンソール / エラー出力' }}</span>
+            <button type="button" class="uk-mini-link" @click="clearLogs">
+              {{ isEn ? 'Clear' : 'クリア' }}
+            </button>
           </div>
           <div class="uk-console-body">
             <div v-if="logs.length === 0" class="uk-console-empty">
-              出力はまだありません。コードを編集して <code>Ctrl+Enter</code> で即座に実行できます。
+              <template v-if="isEn">
+                No output yet. Edit the code and press <code>Ctrl+Enter</code> to run immediately.
+              </template>
+              <template v-else>
+                出力はまだありません。コードを編集して <code>Ctrl+Enter</code> で即座に実行できます。
+              </template>
             </div>
             <div
               v-for="entry in logs"
@@ -1238,28 +1415,36 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="uk-try-btn uk-try-btn-sm"
-              title="現在の画面をドット絵高精細 PNG で保存 ＆ コピー"
+              :title="isEn ? 'Save & copy a crisp pixel-art PNG screenshot' : '現在の画面をドット絵高精細 PNG で保存 ＆ コピー'"
               :disabled="!playerRunning || !playerReady || isCapturingScreenshot"
               @click="takeAndDownloadScreenshot"
             >
-              {{ isCapturingScreenshot ? '⏳ 撮影中...' : '📸 スクショ' }}
+              {{
+                isCapturingScreenshot
+                  ? (isEn ? '⏳ Capturing...' : '⏳ 撮影中...')
+                  : (isEn ? '📸 Shot' : '📸 スクショ')
+              }}
             </button>
             <button
               type="button"
               class="uk-try-btn uk-try-btn-sm"
               :class="{ 'uk-try-btn-recording': isRecording }"
-              :title="isRecording ? '録画を停止して動画ファイルを保存' : '音声付きプレイ動画を録画（最大30秒）'"
+              :title="
+                isRecording
+                  ? (isEn ? 'Stop recording and save video file' : '録画を停止して動画ファイルを保存')
+                  : (isEn ? 'Record gameplay video with audio (up to 30s)' : '音声付きプレイ動画を録画（最大30秒）')
+              "
               :disabled="!playerRunning || !playerReady || isRecordingPending"
               @click="toggleRecording"
             >
-              <template v-if="isRecording">⏹ 停止 ({{ recordingTimeLabel }})</template>
-              <template v-else-if="isRecordingPending">⏳ 準備中...</template>
-              <template v-else>🔴 録画</template>
+              <template v-if="isRecording">⏹ {{ isEn ? 'Stop' : '停止' }} ({{ recordingTimeLabel }})</template>
+              <template v-else-if="isRecordingPending">{{ isEn ? '⏳ Starting...' : '⏳ 準備中...' }}</template>
+              <template v-else>{{ isEn ? '🔴 Rec' : '🔴 録画' }}</template>
             </button>
             <button
               type="button"
               class="uk-try-btn uk-try-btn-sm"
-              title="仮想パッドの表示切替"
+              :title="isEn ? 'Toggle virtual gamepad' : '仮想パッドの表示切替'"
               :disabled="!playerRunning"
               @click="sendPlayerCommand('uk-toggle-pad')"
             >
@@ -1268,28 +1453,28 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="uk-try-btn uk-try-btn-sm"
-              title="フルスクリーン切替"
+              :title="isEn ? 'Toggle fullscreen' : 'フルスクリーン切替'"
               :disabled="!playerRunning"
               @click="sendPlayerCommand('uk-toggle-fullscreen')"
             >
-              ⛶ 全画面
+              {{ isEn ? '⛶ Full' : '⛶ 全画面' }}
             </button>
             <button
               type="button"
               class="uk-try-btn uk-try-btn-sm"
-              title="最初からリセット再起動"
+              :title="isEn ? 'Restart from beginning' : '最初からリセット再起動'"
               @click="resetPlayer"
             >
-              ↻ リセット
+              {{ isEn ? '↻ Reset' : '↻ リセット' }}
             </button>
             <button
               v-if="playerRunning"
               type="button"
               class="uk-try-btn uk-try-btn-sm uk-try-btn-danger"
-              title="実行を停止"
+              :title="isEn ? 'Stop player' : '実行を停止'"
               @click="stopPlayer"
             >
-              ■ 停止
+              {{ isEn ? '■ Stop' : '■ 停止' }}
             </button>
             <button
               v-else
@@ -1297,7 +1482,7 @@ onBeforeUnmount(() => {
               class="uk-try-btn uk-try-btn-sm uk-try-btn-primary"
               @click="resetPlayer"
             >
-              ▶ 再開
+              {{ isEn ? '▶ Resume' : '▶ 再開' }}
             </button>
           </div>
         </div>
@@ -1313,21 +1498,33 @@ onBeforeUnmount(() => {
             allow="autoplay; gamepad; fullscreen"
           />
           <div v-else class="uk-player-stopped">
-            <p>プレイヤーは停止中です</p>
+            <p>{{ isEn ? 'Player is stopped' : 'プレイヤーは停止中です' }}</p>
             <button type="button" class="uk-try-btn uk-try-btn-primary" @click="resetPlayer">
-              ▶ ゲームを実行する
+              {{ isEn ? '▶ Run Game' : '▶ ゲームを実行する' }}
             </button>
           </div>
         </div>
 
         <div class="uk-player-guide">
           <div class="uk-guide-row">
-            <strong>操作:</strong> 矢印キー（移動） / <code>Z</code>（ボタン1） / <code>X</code>（ボタン2） / ゲームパッド・仮想パッド対応
+            <template v-if="isEn">
+              <strong>Controls:</strong> Arrow keys (Move) / <code>Z</code> (Button 1) / <code>X</code> (Button 2) / Gamepad &amp; Virtual Pad supported
+            </template>
+            <template v-else>
+              <strong>操作:</strong> 矢印キー（移動） / <code>Z</code>（ボタン1） / <code>X</code>（ボタン2） / ゲームパッド・仮想パッド対応
+            </template>
           </div>
           <div class="uk-guide-row">
-            <strong>AI 連携:</strong>
-            <a href="/prompt/">プロンプトメーカー</a> で作成したプロンプトを Gemini や ChatGPT に投げ、生成された <code>game.rb</code> をコピーして上の
-            <strong>「📋 貼り付けて実行」</strong> を押すだけで今すぐ遊べます（<a href="/guide/browser-gamedev">詳しい手順ガイド</a>）。
+            <template v-if="isEn">
+              <strong>AI Workflow:</strong>
+              Generate a prompt in <a :href="`${basePrefix}/prompt/`">Prompt Maker</a>, send it to Gemini or ChatGPT, copy the generated <code>game.rb</code>, and click
+              <strong>"📋 Paste &amp; Run"</strong> above to play instantly (<a :href="`${basePrefix}/guide/browser-gamedev`">step-by-step guide</a>).
+            </template>
+            <template v-else>
+              <strong>AI 連携:</strong>
+              <a href="/prompt/">プロンプトメーカー</a> で作成したプロンプトを Gemini や ChatGPT に投げ、生成された <code>game.rb</code> をコピーして上の
+              <strong>「📋 貼り付けて実行」</strong> を押すだけで今すぐ遊べます（<a href="/guide/browser-gamedev">詳しい手順ガイド</a>）。
+            </template>
           </div>
         </div>
       </section>
@@ -1344,11 +1541,13 @@ onBeforeUnmount(() => {
     >
       <div class="uk-modal-card">
         <div class="uk-modal-header">
-          <h2 id="uk-sns-modal-title" class="uk-modal-title">📣 SNS でシェア</h2>
+          <h2 id="uk-sns-modal-title" class="uk-modal-title">
+            {{ isEn ? '📣 Share on Social Media' : '📣 SNS でシェア' }}
+          </h2>
           <button
             type="button"
             class="uk-modal-close"
-            aria-label="モーダルを閉じる"
+            :aria-label="isEn ? 'Close modal' : 'モーダルを閉じる'"
             @click="closeSnsModal"
           >
             ✕
@@ -1363,7 +1562,7 @@ onBeforeUnmount(() => {
           <!-- Screenshot preview column -->
           <div class="uk-sns-media-col">
             <div class="uk-sns-section-label">
-              <span>最新スクショプレビュー</span>
+              <span>{{ isEn ? 'Latest Screenshot Preview' : '最新スクショプレビュー' }}</span>
               <span v-if="snsScreenshot" class="uk-pane-meta">
                 {{ snsScreenshot.width }}×{{ snsScreenshot.height }} PNG
               </span>
@@ -1371,16 +1570,16 @@ onBeforeUnmount(() => {
 
             <div class="uk-sns-shot-frame">
               <div v-if="snsScreenshotLoading" class="uk-sns-shot-placeholder">
-                📸 スクショを撮影中...
+                {{ isEn ? '📸 Capturing screenshot...' : '📸 スクショを撮影中...' }}
               </div>
               <img
                 v-else-if="snsScreenshot"
                 :src="snsScreenshot.url"
-                :alt="`${snsTitle || 'Usakame'} のスクリーンショット`"
+                :alt="isEn ? `Screenshot of ${snsTitle || 'Usakame'}` : `${snsTitle || 'Usakame'} のスクリーンショット`"
                 class="uk-sns-shot-img"
               />
               <div v-else class="uk-sns-shot-placeholder">
-                {{ snsScreenshotError || 'スクショはまだ撮影されていません' }}
+                {{ snsScreenshotError || (isEn ? 'No screenshot captured yet' : 'スクショはまだ撮影されていません') }}
               </div>
             </div>
 
@@ -1391,7 +1590,7 @@ onBeforeUnmount(() => {
                 :disabled="!playerRunning || !playerReady || snsScreenshotLoading"
                 @click="captureSnsPreviewScreenshot"
               >
-                🔄 撮り直す
+                {{ isEn ? '🔄 Retake' : '🔄 撮り直す' }}
               </button>
               <button
                 type="button"
@@ -1399,7 +1598,7 @@ onBeforeUnmount(() => {
                 :disabled="!snsScreenshot"
                 @click="downloadSnsScreenshot"
               >
-                💾 PNG 保存
+                {{ isEn ? '💾 Save PNG' : '💾 PNG 保存' }}
               </button>
               <button
                 type="button"
@@ -1407,38 +1606,46 @@ onBeforeUnmount(() => {
                 :disabled="!snsScreenshot"
                 @click="copySnsScreenshotOnly"
               >
-                📋 画像をコピー
+                {{ isEn ? '📋 Copy Image' : '📋 画像をコピー' }}
               </button>
             </div>
             <p class="uk-sns-shot-hint">
-              X 等に画像を貼るには先に「📋 画像をコピー」または「💾 PNG 保存」（スマホは画像長押し）してから投稿してください。
+              {{
+                isEn
+                  ? 'To attach the image on X or other sites, click "📋 Copy Image" or "💾 Save PNG" first (long-press the image on mobile).'
+                  : 'X 等に画像を貼るには先に「📋 画像をコピー」または「💾 PNG 保存」（スマホは画像長押し）してから投稿してください。'
+              }}
             </p>
           </div>
 
           <!-- Form & preview column -->
           <div class="uk-sns-form-col">
             <div class="uk-sns-field">
-              <label for="uk-sns-title-input" class="uk-sns-label">ゲームタイトル</label>
+              <label for="uk-sns-title-input" class="uk-sns-label">
+                {{ isEn ? 'Game Title' : 'ゲームタイトル' }}
+              </label>
               <input
                 id="uk-sns-title-input"
                 v-model="snsTitle"
                 type="text"
                 class="uk-sns-input"
-                placeholder="ゲームタイトルを入力"
+                :placeholder="isEn ? 'Enter game title' : 'ゲームタイトルを入力'"
               />
             </div>
 
             <div class="uk-sns-field">
-              <label for="uk-sns-comment-input" class="uk-sns-label">スコア / ひとこと</label>
+              <label for="uk-sns-comment-input" class="uk-sns-label">
+                {{ isEn ? 'Score / Comment' : 'スコア / ひとこと' }}
+              </label>
               <input
                 id="uk-sns-comment-input"
                 v-model="snsComment"
                 type="text"
                 class="uk-sns-input"
-                placeholder="例: ハイスコア 1200 達成！ ぜひ遊んでみてね"
+                :placeholder="isEn ? 'e.g. New High Score 1200! Give it a try!' : '例: ハイスコア 1200 達成！ ぜひ遊んでみてね'"
               />
               <div v-if="snsScoreCandidates.length > 0" class="uk-sns-candidates">
-                <span class="uk-sns-candidates-title">スコア候補:</span>
+                <span class="uk-sns-candidates-title">{{ isEn ? 'Detected scores:' : 'スコア候補:' }}</span>
                 <button
                   v-for="cand in snsScoreCandidates"
                   :key="cand.id"
@@ -1452,7 +1659,9 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="uk-sns-field">
-              <label for="uk-sns-tags-input" class="uk-sns-label">ハッシュタグ</label>
+              <label for="uk-sns-tags-input" class="uk-sns-label">
+                {{ isEn ? 'Hashtags' : 'ハッシュタグ' }}
+              </label>
               <input
                 id="uk-sns-tags-input"
                 v-model="snsHashtags"
@@ -1464,32 +1673,52 @@ onBeforeUnmount(() => {
 
             <div class="uk-sns-field">
               <div class="uk-sns-label-row">
-                <label class="uk-sns-label">共有 URL</label>
-                <span v-if="snsUrlGenerating" class="uk-pane-meta">生成中...</span>
+                <label class="uk-sns-label">{{ isEn ? 'Share URL' : '共有 URL' }}</label>
+                <span v-if="snsUrlGenerating" class="uk-pane-meta">
+                  {{ isEn ? 'Generating...' : '生成中...' }}
+                </span>
                 <span v-else-if="!snsUrlTooLong && effectiveShareUrl" class="uk-pane-meta">
-                  {{ snsShareModeLabel }}（{{ effectiveShareUrl.length }} 文字）
+                  {{
+                    isEn
+                      ? `${snsShareModeLabel} (${effectiveShareUrl.length} chars)`
+                      : `${snsShareModeLabel}（${effectiveShareUrl.length} 文字）`
+                  }}
                 </span>
               </div>
 
               <div v-if="snsUrlTooLong" class="uk-sns-gist-box">
                 <p class="uk-sns-gist-warn">
-                  ⚠️ コード共有 URL が推奨上限（{{ MAX_RECOMMENDED_URL_LENGTH.toLocaleString() }} 文字）を超えています（現在 {{ snsAutoUrlLength.toLocaleString() }} 文字）。
-                  長いゲームは
-                  <a
-                    href="/guide/browser-gamedev#_5-コードが長いときは-github-gist-に置いて共有する"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    GitHub Gist を使った共有手順
-                  </a>
-                  に沿って Raw URL を用意し、下に貼り付けると短い <code>?src=...</code> URL で共有できます。
+                  <template v-if="isEn">
+                    ⚠️ Code share URL exceeds the recommended limit ({{ MAX_RECOMMENDED_URL_LENGTH.toLocaleString() }} chars; currently {{ snsAutoUrlLength.toLocaleString() }} chars).
+                    For longer games, follow the
+                    <a
+                      :href="gistGuideHref"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      GitHub Gist sharing guide
+                    </a>
+                    and paste the Raw URL below to share a short <code>?src=...</code> link.
+                  </template>
+                  <template v-else>
+                    ⚠️ コード共有 URL が推奨上限（{{ MAX_RECOMMENDED_URL_LENGTH.toLocaleString() }} 文字）を超えています（現在 {{ snsAutoUrlLength.toLocaleString() }} 文字）。
+                    長いゲームは
+                    <a
+                      :href="gistGuideHref"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      GitHub Gist を使った共有手順
+                    </a>
+                    に沿って Raw URL を用意し、下に貼り付けると短い <code>?src=...</code> URL で共有できます。
+                  </template>
                 </p>
                 <input
                   v-model="snsManualGistUrl"
                   type="url"
                   class="uk-sns-input"
                   placeholder="https://gist.githubusercontent.com/<user>/<id>/raw/game.rb"
-                  aria-label="GitHub Gist Raw URL を入力"
+                  :aria-label="isEn ? 'Enter GitHub Gist Raw URL' : 'GitHub Gist Raw URL を入力'"
                 />
                 <div
                   v-if="!manualGistResolution.ok"
@@ -1506,14 +1735,16 @@ onBeforeUnmount(() => {
               </div>
 
               <div v-else class="uk-sns-url-readonly">
-                {{ snsUrlGenerating ? 'URL を生成しています...' : (effectiveShareUrl || '—') }}
+                {{ snsUrlGenerating ? (isEn ? 'Generating URL...' : 'URL を生成しています...') : (effectiveShareUrl || '—') }}
               </div>
             </div>
 
             <div class="uk-sns-field">
               <div class="uk-sns-label-row">
-                <label class="uk-sns-label">投稿文プレビュー</label>
-                <span class="uk-pane-meta">{{ snsPostText.length }} 文字</span>
+                <label class="uk-sns-label">{{ isEn ? 'Post Preview' : '投稿文プレビュー' }}</label>
+                <span class="uk-pane-meta">
+                  {{ isEn ? `${snsPostText.length} chars` : `${snsPostText.length} 文字` }}
+                </span>
               </div>
               <pre class="uk-sns-preview-text">{{ snsPostText }}</pre>
             </div>
@@ -1527,7 +1758,7 @@ onBeforeUnmount(() => {
             class="uk-try-btn uk-try-btn-primary"
             @click="shareWithNativeSheet"
           >
-            📤 画像付きでシェア
+            {{ isEn ? '📤 Share with Image' : '📤 画像付きでシェア' }}
           </button>
           <a
             :href="xIntentUrl"
@@ -1537,14 +1768,14 @@ onBeforeUnmount(() => {
             :class="{ 'uk-try-btn-primary': !canNativeShareWithFile }"
             @click="onOpenXIntent"
           >
-            𝕏 X で投稿
+            {{ isEn ? '𝕏 Post on X' : '𝕏 X で投稿' }}
           </a>
           <button
             type="button"
             class="uk-try-btn"
             @click="copySnsPostText"
           >
-            📋 投稿文をコピー
+            {{ isEn ? '📋 Copy Post Text' : '📋 投稿文をコピー' }}
           </button>
           <button
             type="button"
@@ -1552,7 +1783,7 @@ onBeforeUnmount(() => {
             :disabled="!effectiveShareUrl"
             @click="copySnsUrlOnly"
           >
-            🔗 プレイ URL のみコピー
+            {{ isEn ? '🔗 Copy Play URL' : '🔗 プレイ URL のみコピー' }}
           </button>
         </div>
       </div>

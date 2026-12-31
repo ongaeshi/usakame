@@ -6,6 +6,8 @@
   "description": "Official documentation and landing page for Usakame (uk) game engine",
   "scripts": {
     "sync:docs": "node scripts/sync-docs.mjs",
+    "i18n:status": "node scripts/check-i18n-sync.mjs",
+    "i18n:update": "node scripts/check-i18n-sync.mjs --update",
     "docs:dev": "npm run sync:docs && vitepress dev",
     "docs:build": "npm run sync:docs && vitepress build",
     "docs:preview": "vitepress preview"

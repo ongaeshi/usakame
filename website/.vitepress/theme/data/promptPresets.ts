@@ -1,3 +1,4 @@
+export type PromptLocale = 'ja' | 'en'
 export type OutputMode = 'local' | 'web'
 export type GenreId = 'action' | 'shooter' | 'puzzle' | 'roguelike' | 'minigame' | 'custom'
 export type ThemeId = 'fantasy' | 'space' | 'cyberpunk' | 'animals' | 'horror' | 'japanese'
@@ -23,30 +24,39 @@ export interface PromptState {
 export interface OptionItem<T extends string = string> {
   id: T
   label: string
+  labelEn: string
   icon?: string
   description?: string
+  descriptionEn?: string
 }
 
 export interface QuickPreset {
   id: string
   label: string
+  labelEn: string
   icon: string
   summary: string
+  summaryEn: string
   values: Partial<PromptState>
+  notesEn?: string
 }
 
 export const MODE_OPTIONS: OptionItem<OutputMode>[] = [
   {
     id: 'local',
     label: 'ローカル AI エージェント（推奨）',
+    labelEn: 'Local AI Agent (Recommended)',
     icon: '🤖',
     description: 'Claude Code / Cursor / Antigravity / Codex 等。uk check や --strip で自律テスト・修正まで任せます。',
+    descriptionEn: 'Claude Code / Cursor / Antigravity / Codex, etc. Lets the agent run uk check and --strip to self-test and fix issues.',
   },
   {
     id: 'web',
     label: 'Web チャット（ChatGPT / Claude 等）',
+    labelEn: 'Web Chat (ChatGPT / Claude / Gemini)',
     icon: '💬',
     description: '単一ファイル game.rb をそのまま出力させます。Usakame API と mrubyedge 制約をプロンプトに同梱します。',
+    descriptionEn: 'Outputs a complete single-file game.rb. Embeds the Usakame API reference and mrubyedge rules directly in the prompt.',
   },
 ]
 
@@ -54,62 +64,78 @@ export const GENRE_OPTIONS: OptionItem<GenreId>[] = [
   {
     id: 'action',
     label: '2D アクション / 横スクロール',
+    labelEn: '2D Action / Side-Scroller',
     icon: '🏃',
     description: 'ジャンプ・足場・敵回避など手触り重視のアクション',
+    descriptionEn: 'Responsive platforming with jumps, ledges, and enemy dodging',
   },
   {
     id: 'shooter',
     label: 'シューティング（縦 / 横）',
+    labelEn: 'Shoot-em-up (Vertical / Horizontal)',
     icon: '🚀',
     description: 'ショット・敵編隊・パワーアップ・弾幕回避',
+    descriptionEn: 'Rapid shots, enemy waves, power-ups, and bullet dodging',
   },
   {
     id: 'puzzle',
     label: 'パズル / 落ちもの',
+    labelEn: 'Puzzle / Falling Blocks',
     icon: '🧩',
     description: 'ブロック消し・連鎖・倉庫番・ロジックパズル',
+    descriptionEn: 'Block matching, combos, Sokoban, or logic puzzles',
   },
   {
     id: 'roguelike',
     label: 'ローグライク / ダンジョン探索',
+    labelEn: 'Roguelike / Dungeon Crawler',
     icon: '🗡️',
     description: 'ターン制グリッド移動・敵との駆け引き・アイテム収集',
+    descriptionEn: 'Turn-based grid movement, tactical combat, and loot runs',
   },
   {
     id: 'minigame',
     label: 'ミニゲーム / スコアアタック',
+    labelEn: 'Arcade Mini-Game / Score Attack',
     icon: '🎯',
     description: '短時間で何度も遊べるシンプル＆中毒性重視のゲーム',
+    descriptionEn: 'Simple, addictive high-score gameplay built for quick retries',
   },
   {
     id: 'custom',
     label: '自由入力（オリジナルジャンル）',
+    labelEn: 'Custom Genre',
     icon: '✨',
     description: 'リズムゲーム・タワーディフェンス・釣りなど自由に指定',
+    descriptionEn: 'Specify any genre: rhythm, tower defense, fishing, etc.',
   },
 ]
 
 export const THEME_OPTIONS: OptionItem<ThemeId>[] = [
-  { id: 'animals', label: 'ほのぼの動物（うさぎ＆かめ等）', icon: '🐰' },
-  { id: 'fantasy', label: 'ファンタジー', icon: '🏰' },
-  { id: 'space', label: '宇宙・SF', icon: '🌌' },
-  { id: 'cyberpunk', label: 'サイバーパンク', icon: '🌆' },
-  { id: 'horror', label: 'ホラー・ミステリー', icon: '👻' },
-  { id: 'japanese', label: '和風・レトロ', icon: '⛩️' },
+  { id: 'animals', label: 'ほのぼの動物（うさぎ＆かめ等）', labelEn: 'Cozy Animals (Rabbits & Turtles)', icon: '🐰' },
+  { id: 'fantasy', label: 'ファンタジー', labelEn: 'Fantasy', icon: '🏰' },
+  { id: 'space', label: '宇宙・SF', labelEn: 'Space & Sci-Fi', icon: '🌌' },
+  { id: 'cyberpunk', label: 'サイバーパンク', labelEn: 'Cyberpunk', icon: '🌆' },
+  { id: 'horror', label: 'ホラー・ミステリー', labelEn: 'Horror & Mystery', icon: '👻' },
+  { id: 'japanese', label: '和風・レトロ', labelEn: 'Japanese Retro', icon: '⛩️' },
 ]
 
 export const GRAPHICS_OPTIONS: OptionItem<GraphicsStyle>[] = [
   {
     id: 'pixel',
     label: '本格ドット絵',
+    labelEn: 'Custom Pixel Art',
     icon: '🎨',
     description: '@PALETTE + @SPRITE で固有パレット・アニメ付きのドット絵を描く',
+    descriptionEn: 'Craft animated sprites with custom @PALETTE + @SPRITE definitions',
   },
   {
     id: 'prototype',
     label: 'お手軽プロトタイプ',
+    labelEn: 'Fast Prototype',
     icon: '⚡',
     description: '内蔵絵文字 spr("🐰", x, y) やシンプルドット絵で素早く形にする',
+    descriptionEn: 'Use built-in emoji spr("🐰", x, y) or simple 2–3 color sprites for speed',
   },
 ]
 
@@ -117,14 +143,18 @@ export const SOUND_OPTIONS: OptionItem<SoundStyle>[] = [
   {
     id: 'bgm_sfx',
     label: 'BGM・効果音あり',
+    labelEn: 'BGM + Sound Effects',
     icon: '🎵',
     description: '4ch MML の @MUSIC とシンセ記法の @SFX を作成',
+    descriptionEn: 'Compose 4-channel MML @MUSIC plus custom synth-recipe @SFX',
   },
   {
     id: 'sfx_only',
     label: '効果音のみ',
+    labelEn: 'Sound Effects Only',
     icon: '🔔',
     description: 'プリセット sfx(:jump) / sfx(:coin) 等を軽快に活用',
+    descriptionEn: 'Use crisp built-in presets like sfx(:jump) and sfx(:coin)',
   },
 ]
 
@@ -132,30 +162,34 @@ export const VOLUME_OPTIONS: OptionItem<GameVolume>[] = [
   {
     id: 'single_screen',
     label: 'さくっと 1 画面完結（スコアアタック）',
+    labelEn: 'Single-Screen Arcade (Score Attack)',
     icon: '🕹️',
     description: '1画面で完結し、何度でもリトライしたくなる構成',
+    descriptionEn: 'Focused single-screen loop designed for fast, repeatable runs',
   },
   {
     id: 'stages',
     label: 'ステージクリア型（3〜5 ステージ＋ボス）',
+    labelEn: 'Stage-Clear Campaign (3–5 Stages + Boss)',
     icon: '🗺️',
     description: '複数ステージを進み、最後にボス戦とクリア演出を用意',
+    descriptionEn: 'Progress through multiple stages ending in a boss fight and clear screen',
   },
 ]
 
 export const DIFFICULTY_OPTIONS: OptionItem<Difficulty>[] = [
-  { id: 'easy', label: 'やさしめ', icon: '🌱' },
-  { id: 'normal', label: 'ふつう', icon: '⚖️' },
-  { id: 'hard', label: '歯ごたえあり', icon: '🔥' },
+  { id: 'easy', label: 'やさしめ', labelEn: 'Easy', icon: '🌱' },
+  { id: 'normal', label: 'ふつう', labelEn: 'Normal', icon: '⚖️' },
+  { id: 'hard', label: '歯ごたえあり', labelEn: 'Hard', icon: '🔥' },
 ]
 
 export const FEATURE_OPTIONS: OptionItem[] = [
-  { id: 'title_gameover', label: 'タイトル画面・ゲームオーバー画面をつける' },
-  { id: 'highscore', label: 'ハイスコア保存（save_set / save_get）' },
-  { id: 'two_player', label: '2人プレイ対応' },
-  { id: 'juice', label: 'コンボ・爽快演出（画面シェイク・パーティクル）' },
-  { id: 'controls_hint', label: '操作説明を画面に表示' },
-  { id: 'auto_demo', label: 'タイトル画面でオートデモを流す' },
+  { id: 'title_gameover', label: 'タイトル画面・ゲームオーバー画面をつける', labelEn: 'Title screen & game-over screen' },
+  { id: 'highscore', label: 'ハイスコア保存（save_set / save_get）', labelEn: 'Persistent high score (save_set / save_get)' },
+  { id: 'two_player', label: '2人プレイ対応', labelEn: '2-player support' },
+  { id: 'juice', label: 'コンボ・爽快演出（画面シェイク・パーティクル）', labelEn: 'Combos & game feel (screen shake, particles)' },
+  { id: 'controls_hint', label: '操作説明を画面に表示', labelEn: 'On-screen controls hint' },
+  { id: 'auto_demo', label: 'タイトル画面でオートデモを流す', labelEn: 'Auto-demo attract mode on title screen' },
 ]
 
 export const DEFAULT_STATE: PromptState = {
@@ -176,8 +210,10 @@ export const QUICK_PRESETS: QuickPreset[] = [
   {
     id: 'rabbit-jump',
     label: 'うさぎのジャンプアクション',
+    labelEn: 'Rabbit Jump Action',
     icon: '🐰',
     summary: '2段ジャンプ＆ニンジン集めの横スクロール',
+    summaryEn: 'Side-scrolling double-jump carrot adventure',
     values: {
       genre: 'action',
       customGenre: '',
@@ -190,12 +226,15 @@ export const QUICK_PRESETS: QuickPreset[] = [
       features: ['title_gameover', 'juice', 'controls_hint'],
       notes: '主人公は2段ジャンプできるうさぎ。ニンジンを集めながら、かめやトゲを飛び越えてゴールを目指す。',
     },
+    notesEn: 'The hero is a rabbit that can double-jump. Collect carrots while leaping over turtles and spikes to reach the goal.',
   },
   {
     id: 'space-stg',
     label: '宇宙シューティング',
+    labelEn: 'Space Shoot-em-up',
     icon: '🚀',
     summary: '縦スクロール＆パワーアップ弾幕 STG',
+    summaryEn: 'Vertical scrolling shooter with combos & spread shot',
     values: {
       genre: 'shooter',
       customGenre: '',
@@ -208,12 +247,15 @@ export const QUICK_PRESETS: QuickPreset[] = [
       features: ['title_gameover', 'highscore', 'juice', 'controls_hint'],
       notes: '縦スクロールシューティング。敵編隊を連続撃破するとコンボ倍率が上がり、パワーアップで3方向ショットに強化できる。',
     },
+    notesEn: 'A vertical-scrolling shooter. Destroying enemy formations raises the combo multiplier, and power-ups upgrade your weapon to a 3-way spread shot.',
   },
   {
     id: 'one-screen-puzzle',
     label: '1画面パズル',
+    labelEn: 'One-Screen Puzzle',
     icon: '🧩',
     summary: '連鎖が気持ちいい90秒スコアアタック',
+    summaryEn: '90-second chain-reaction gem match score attack',
     values: {
       genre: 'puzzle',
       customGenre: '',
@@ -226,12 +268,15 @@ export const QUICK_PRESETS: QuickPreset[] = [
       features: ['title_gameover', 'highscore', 'juice', 'controls_hint'],
       notes: '同じ色の宝石を3つ以上つなげて消す1画面パズル。連鎖でボーナス加点＆画面シェイク。制限時間90秒のスコアアタック。',
     },
+    notesEn: 'A single-screen puzzle where matching 3+ gems of the same color clears them with chain bonuses and screen shake in a 90-second score attack.',
   },
   {
     id: 'cyber-rogue',
     label: 'サイバー迷宮ローグライク',
+    labelEn: 'Cyber Maze Roguelike',
     icon: '🗡️',
     summary: 'ターン制グリッド探索＆強化ダンジョン',
+    summaryEn: 'Turn-based grid dungeon with data-chip upgrades',
     values: {
       genre: 'roguelike',
       customGenre: '',
@@ -244,14 +289,34 @@ export const QUICK_PRESETS: QuickPreset[] = [
       features: ['title_gameover', 'highscore', 'controls_hint'],
       notes: 'ターン制のグリッド移動ダンジョン。敵に体当たりで攻撃し、データチップを拾って強化しながら地下5階のボスを倒す。',
     },
+    notesEn: 'A turn-based grid dungeon crawler. Bump enemies to attack, collect data chips for upgrades, and defeat the boss on floor B5.',
   },
 ]
 
-function findLabel<T extends string>(items: OptionItem<T>[], id: T): string {
-  return items.find((item) => item.id === id)?.label ?? id
+function findLabel<T extends string>(items: OptionItem<T>[], id: T, locale: PromptLocale): string {
+  const found = items.find((item) => item.id === id)
+  if (!found) return id
+  return locale === 'en' ? found.labelEn : found.label
 }
 
-function getThemeBgHint(theme: ThemeId): string {
+function getThemeBgHint(theme: ThemeId, locale: PromptLocale): string {
+  if (locale === 'en') {
+    switch (theme) {
+      case 'space':
+        return ':space'
+      case 'cyberpunk':
+        return ':cyber'
+      case 'fantasy':
+        return ':mountain or :forest'
+      case 'horror':
+        return ':cave'
+      case 'japanese':
+        return ':sky or :mountain (optionally with tint for sunset/night)'
+      case 'animals':
+      default:
+        return ':sky or :forest'
+    }
+  }
   switch (theme) {
     case 'space':
       return ':space'
@@ -269,13 +334,223 @@ function getThemeBgHint(theme: ThemeId): string {
   }
 }
 
-export function generatePrompt(state: PromptState): string {
+function generatePromptEn(state: PromptState): string {
+  const genreText =
+    state.genre === 'custom'
+      ? state.customGenre.trim() || 'Original-genre retro game'
+      : findLabel(GENRE_OPTIONS, state.genre, 'en')
+
+  const baseTheme = findLabel(THEME_OPTIONS, state.theme, 'en')
+  const themeText = state.customTheme.trim()
+    ? `${baseTheme} (extra visual direction: ${state.customTheme.trim()})`
+    : baseTheme
+
+  const difficultyMap: Record<Difficulty, string> = {
+    easy: 'Easy (accessible for beginners to clear or set new high scores on their first try; generous player hitboxes)',
+    normal: 'Normal (intuitive early ramp with engaging tension from mid-game onward)',
+    hard: 'Hard (demanding patterns and positioning with rewarding mastery, while avoiding unfair instant deaths or pure RNG)',
+  }
+
+  const volumeText =
+    state.volume === 'single_screen'
+      ? 'Single-screen arcade (score-attack structure with snappy retries and escalating intensity over time/score)'
+      : 'Stage-clear campaign (3–5 distinct stages culminating in a boss battle and clear celebration; vary gimmicks and enemy layouts per stage)'
+
+  const graphicsText =
+    state.graphicsStyle === 'pixel'
+      ? 'Custom pixel art: craft @PALETTE (id >= 1 custom palette) and @SPRITE :name definitions (with walk/idle/attack animation frames) after __END__ for high readability and charm.'
+      : 'Fast prototype: leverage built-in 16x16 pixel emoji (spr("🐰", x, y), etc.) and simple 2–3 color @SPRITE blocks to nail a fun core loop and great game feel first.'
+
+  const soundText =
+    state.soundStyle === 'bgm_sfx'
+      ? 'BGM + Sound Effects: define a 4-channel MML @MUSIC :bgm_main and custom synth-recipe @SFX blocks after __END__ tailored to each action.'
+      : 'Sound Effects only: use built-in presets (sfx(:jump), sfx(:coin), sfx(:hit), sfx(:clear), sfx(:gameover), etc.) for crisp action feedback.'
+
+  const selectedFeatures = state.features
+    .map((id) => FEATURE_OPTIONS.find((item) => item.id === id))
+    .filter((item): item is OptionItem => Boolean(item))
+
+  const hasHighscore = state.features.includes('highscore')
+  const hasTwoPlayer = state.features.includes('two_player')
+  const hasJuice = state.features.includes('juice')
+
+  const lines: string[] = []
+
+  lines.push('Build a complete Ruby game for the Usakame (uk) game engine.')
+  lines.push('')
+  lines.push('## Game Specification')
+  lines.push(`- **Genre**: ${genreText}`)
+  lines.push(`- **Theme / World**: ${themeText} (feel free to use built-in preset backgrounds such as bg(${getThemeBgHint(state.theme, 'en')}, dim: 0.35, ...))`)
+  lines.push(`- **Scope / Structure**: ${volumeText}`)
+  lines.push(`- **Difficulty**: ${difficultyMap[state.difficulty]}`)
+  lines.push(`- **Graphics**: ${graphicsText}`)
+  lines.push(`- **Audio**: ${soundText}`)
+
+  if (selectedFeatures.length > 0) {
+    lines.push('- **Requested Features**:')
+    for (const feat of selectedFeatures) {
+      if (feat.id === 'highscore') {
+        lines.push('  - Persistent high score (configure save_id and save_salt in config, and persist via save_get / save_set)')
+      } else if (feat.id === 'two_player') {
+        lines.push('  - 2-player support (use btn(..., 0) for 1P and btn(..., 1) for 2P in co-op or versus play)')
+      } else if (feat.id === 'juice') {
+        lines.push('  - Combos & game feel (hitstop, screen shake via camera, particles, score popups, etc.)')
+      } else {
+        lines.push(`  - ${feat.labelEn}`)
+      }
+    }
+  }
+
+  if (state.notes.trim()) {
+    lines.push(`- **Additional Notes**: ${state.notes.trim()}`)
+  }
+
+  lines.push('')
+
+  if (state.mode === 'local') {
+    lines.push('## Workflow (For Local AI Agents)')
+    lines.push('1. **Read the Specs First**: Before writing code, read `AGENTS.md`, `docs/api.md`, and `docs/mrubyedge_api.md` in the project to verify the latest engine APIs and Ruby runtime constraints.')
+    if (state.graphicsStyle === 'pixel') {
+      lines.push('   - When designing sprites, follow `.agents/skills/usakame-sprite/SKILL.md` (if present) for `@PALETTE` + `@SPRITE` design.')
+    } else {
+      lines.push('   - When creating sprites, follow `.agents/skills/usakame-sprite-fast/SKILL.md` (if present) for fast iteration.')
+    }
+    lines.push('   - Refer to `.agents/skills/usakame-gamedev/SKILL.md` (if present) for the autonomous verification loop.')
+    lines.push('2. **Single-File Architecture**: Implement class-based scenes (`run TitleScene.new`, etc.) and all resources (`@PALETTE` / `@SPRITE` / `@MAP` / `@SFX` / `@MUSIC`) after `__END__` in `game.rb`.')
+    lines.push('3. **Automated Verification & Self-Repair**: Run the commands below and fix every error and `[WARNING]` until all pass cleanly:')
+    lines.push('   - Syntax, runtime errors, UI overflow & unused resource checks:')
+    lines.push('     `uk check game.rb -g --strict --frames 180`')
+    lines.push('   - Play statistics & balance check (implement `uk_verify` / `check_balance` hooks if helpful):')
+    lines.push('     `uk check game.rb --stats -g --frames 300`')
+    if (state.soundStyle === 'bgm_sfx') {
+      lines.push('   - Sound silence, clipping & 4ch beat-alignment check:')
+      lines.push('     `uk sfx game.rb --check-only -q`')
+    }
+    lines.push('   - Non-interactive visual verification via contact sheet & sprite sheet (never open a blocking GUI window):')
+    lines.push('     `uk run game.rb --strip --frames 30..180 --step 30`')
+    lines.push('     `uk spr game.rb -s`')
+    lines.push('4. **Summary**: Once all checks pass, briefly report the game overview, controls, verification results, and launch command (`uk run game.rb`).')
+    lines.push('')
+    lines.push('## Essential Usakame Rules')
+    lines.push('- **Input API**: Use `:left`, `:right`, `:up`, `:down` for directions and integers `1` (Z / Pad A) and `2` (X / Pad B) for action buttons. Legacy integers (`0, 3, 4, 5`) and `:a`, `:b`, `:z`, `:x` raise `ArgumentError` and are forbidden.')
+    lines.push('- **Drawing API**: `rectfill`, `spr`, `print_text`, `line`, etc. take positional arguments only (no keyword arguments). `bg()` and `run()` accept keyword arguments.')
+    lines.push('- **Tilemaps**: `mget(x, y)` returns `nil` for empty cells (not `-1`). Clear tiles with `mdel(x, y)` or `mset(x, y, nil)` (negative IDs raise `ArgumentError`).')
+    lines.push('- **mrubyedge Rules**: `require`, `load`, `eval`, `sleep`, `Time.now`, and `ENV` are unimplemented. Use `hash.key?` instead of `hash.include?`; manual loops instead of Hash-returning `hash.select`; non-destructive reassignment instead of `array.compact!` / `shuffle!`; single block param indexing `|pair| x = pair[0]; y = pair[1]` instead of `|x, y|`; and `"a_#{b}".to_sym` instead of `:"a_#{b}"`.')
+  } else {
+    lines.push('## Output Format (For Web Chat)')
+    lines.push('- Output a **complete, unabridged single Ruby file** in one code block that can be saved as `game.rb` and run immediately with `uk run game.rb` or Try Usakame.')
+    lines.push('- Place all sprites, maps, sound effects, and BGM definitions after `__END__` at the bottom of the file.')
+    lines.push('- After the code block, briefly describe the controls and gameplay tips.')
+    lines.push('')
+    lines.push('## Minimal Usakame Engine API Reference (Follow Strictly)')
+    lines.push('```ruby')
+    lines.push('# 1. Config & Scene startup (pass any object with update / draw to run)')
+    if (hasHighscore) {
+      lines.push('config(width: 256, height: 192, scale: 2.0, title: "My Game", save_id: "my_game", save_salt: "v1_0001")')
+    } else {
+      lines.push('config(width: 256, height: 192, scale: 2.0, title: "My Game")')
+    }
+    lines.push('run TitleScene.new')
+    lines.push('')
+    lines.push('# 2. Input API (NEVER use legacy 0,3,4,5 or :a/:b/:z/:x — they raise ArgumentError)')
+    lines.push('btn(:left)   # true while held (directions: :left, :right, :up, :down)')
+    lines.push('btnp(1)      # true only on press frame (actions: integers 1=Z, 2=X only)')
+    if (hasTwoPlayer) {
+      lines.push('btn(:left, 1) # 2nd arg: 0=1P, 1=2P (I/J/K/L + U/O or Gamepad 2)')
+    }
+    lines.push('')
+    lines.push('# 3. Drawing API (POSITIONAL ARGUMENTS ONLY — no keyword args)')
+    lines.push('cls(1)                                       # Clear with palette color 0..15')
+    lines.push('camera(cx, cy)                               # Camera offset (call camera() to reset)')
+    lines.push('rectfill(x, y, w, h, col, alpha)             # Filled rectangle')
+    lines.push('rect(x, y, w, h, col, width, alpha)          # Outlined rectangle')
+    lines.push('circfill(x, y, r, col, alpha)                # Filled circle')
+    lines.push('line(x0, y0, x1, y1, col, width, alpha)      # Line')
+    lines.push('spr(:hero, x, y, flip_x, pal, rot, scale, alpha) # Draw sprite (or emoji like "🐰")')
+    lines.push('spr(spr_id(:hero, frame), x, y, flip_x)      # Draw specific animation frame')
+    lines.push('print_text("SCORE: 100", 8, 8, 7, 8, 1.0, :left, 0) # (text, x, y, col, size=8|16, alpha, align, outline)')
+    lines.push('bg(:space, dim: 0.35, scroll_x: t * 0.2, loop_x: true) # Presets: :sky :mountain :forest :cave :city :space :cyber :training')
+    lines.push('')
+    lines.push('# 4. Tilemap API (empty cells are nil, NOT -1)')
+    lines.push('map()                 # Draw map (1 cell = 16x16px)')
+    lines.push('mget(cx, cy)          # Returns tile ID or nil (check with `if mget(cx, cy)`)')
+    lines.push('mset(cx, cy, :wall)   # Set tile (pass nil to clear)')
+    lines.push('mdel(cx, cy)          # Clear tile (negative numbers raise ArgumentError)')
+    lines.push('')
+    lines.push('# 5. Sound, Random & Math')
+    lines.push('sfx(:jump)            # Presets: :jump :coin :laser :explode :hit :powerup :select :confirm :cancel :slash :clear :gameover :heal :dash :step')
+    if (state.soundStyle === 'bgm_sfx') {
+      lines.push('music(:bgm_main)      # Loop @MUSIC track (stop with stop_music)')
+    }
+    if (hasHighscore) {
+      lines.push('best = save_get(:hi_score, 0)')
+      lines.push('save_set(:hi_score, score) if score > best')
+    }
+    lines.push('rand() / rand(10) / rand(1..6) / sin(x) / cos(x) / sqrt(x)')
+    lines.push('```')
+    lines.push('')
+    lines.push('### Standard 16-Color Palette (`0`–`F`)')
+    lines.push('`0`:Black `#000000` / `1`:Dark Blue `#1D2B53` / `2`:Dark Purple `#7E2553` / `3`:Dark Green `#008751` / `4`:Brown `#AB5236` / `5`:Dark Grey `#5F574F` / `6`:Light Grey `#C2C3C7` / `7`:White `#FFF1E8` / `8`:Red `#FF004D` / `9`:Orange `#FFA300` / `A(10)`:Yellow `#FFEC27` / `B(11)`:Green `#00E436` / `C(12)`:Blue `#29ADFF` / `D(13)`:Indigo `#83769C` / `E(14)`:Pink `#FF77A8` / `F(15)`:Peach `#FFCCAA`')
+    lines.push('')
+    lines.push('### `__END__` Resource Syntax')
+    lines.push('```ruby')
+    lines.push('__END__')
+    if (state.graphicsStyle === 'pixel') {
+      lines.push('@PALETTE 1')
+      lines.push('7: #FFFFFF')
+      lines.push('E: #FF99BB')
+      lines.push('')
+      lines.push('@SPRITE :hero pal:1')
+      lines.push('# 16x16 grid of hex 0..F and "." for transparent; separate frames with ---')
+      lines.push('.....77..77.....')
+      lines.push('---')
+      lines.push('....77....77....')
+    } else {
+      lines.push('@SPRITE :hero 🐰')
+      lines.push('@SPRITE :wall 🧱')
+    }
+    if (state.soundStyle === 'bgm_sfx') {
+      lines.push('')
+      lines.push('@SFX :get')
+      lines.push('wave:square freq:523->1046 dur:0.10 env:decay vol:0.7')
+      lines.push('')
+      lines.push('@MUSIC :bgm_main')
+      lines.push('# Attach note lengths directly without spaces (e.g., c8) and match total beats across ch0..ch3')
+      lines.push('ch0 wave=pulse12 vol=4 T132 L8 O5 e8 g8 > c4 < b8 g8 e4 r4')
+      lines.push('ch1 wave=square  vol=3 T132 L8 O4 c4 g4 e4 g4')
+      lines.push('ch2 wave=triangle vol=5 T132 L4 O3 c g e g')
+      lines.push('ch3 wave=noise   vol=2 T132 L8 O4 c r c r c r c r')
+    }
+    lines.push('```')
+    lines.push('')
+    lines.push('## Strict mrubyedge (Ruby VM) Rules to Prevent Crashes')
+    lines.push('- Never use `require`, `load`, `eval`, `sleep`, `Time.now`, or `ENV` (track elapsed time with a per-frame counter).')
+    lines.push('- `hash.include?(k)` is unimplemented → use `hash.key?(k)`.')
+    lines.push('- Do not rely on Hash-returning `hash.select` / `hash.reject` → write `res = {}; hash.each { |k, v| res[k] = v if ... }`.')
+    lines.push('- `array.compact!` / `array.shuffle!` are unimplemented → use `array = array.compact` / `array = array.shuffle`.')
+    lines.push('- Array destructuring in block args `[[1, 2]].each { |x, y| ... }` is unsupported → use `each { |pair| x = pair[0]; y = pair[1] }`.')
+    lines.push('- Dynamic symbol interpolation `:"a_#{b}"` panics → use `"a_#{b}".to_sym` or a Hash of symbol literals.')
+    lines.push('- Do not split `attr_reader` across multiple lines (write one `attr_reader` per line).')
+    lines.push('- Pass explicit `{}` hashes when calling `def f(x, opts = {})` → `f(x, { k: v })`.')
+    if (hasJuice) {
+      lines.push('- Keep all `print_text` labels safely within the virtual screen bounds.')
+    }
+  }
+
+  return lines.join('\n')
+}
+
+export function generatePrompt(state: PromptState, locale: PromptLocale = 'ja'): string {
+  if (locale === 'en') {
+    return generatePromptEn(state)
+  }
+
   const genreText =
     state.genre === 'custom'
       ? state.customGenre.trim() || 'オリジナルジャンルのレトロゲーム'
-      : findLabel(GENRE_OPTIONS, state.genre)
+      : findLabel(GENRE_OPTIONS, state.genre, 'ja')
 
-  const baseTheme = findLabel(THEME_OPTIONS, state.theme)
+  const baseTheme = findLabel(THEME_OPTIONS, state.theme, 'ja')
   const themeText = state.customTheme.trim()
     ? `${baseTheme}（追加イメージ: ${state.customTheme.trim()}）`
     : baseTheme
@@ -315,7 +590,7 @@ export function generatePrompt(state: PromptState): string {
   lines.push('')
   lines.push('## ゲーム仕様')
   lines.push(`- **ジャンル**: ${genreText}`)
-  lines.push(`- **テーマ・世界観**: ${themeText}（背景にはプリセット bg(${getThemeBgHint(state.theme)}, dim: 0.35, ...) 等も適宜活用）`)
+  lines.push(`- **テーマ・世界観**: ${themeText}（背景にはプリセット bg(${getThemeBgHint(state.theme, 'ja')}, dim: 0.35, ...) 等も適宜活用）`)
   lines.push(`- **ボリューム・構成**: ${volumeText}`)
   lines.push(`- **難易度**: ${difficultyMap[state.difficulty]}`)
   lines.push(`- **グラフィック**: ${graphicsText}`)

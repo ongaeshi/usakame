@@ -1,7 +1,9 @@
 export interface TrySample {
   id: string
   name: string
+  nameEn: string
   description: string
+  descriptionEn: string
   code: string
 }
 
@@ -9,7 +11,9 @@ export const TRY_SAMPLES: TrySample[] = [
   {
     id: 'star-catch',
     name: '⭐ Star Catch（標準デモ）',
+    nameEn: '⭐ Star Catch (Default Demo)',
     description: '2コマ歩行うさぎ・視差宇宙背景・効果音を1ファイルに収めた定番サンプル',
+    descriptionEn: 'Classic single-file sample with a 2-frame walking rabbit, parallax space background, and SFX',
     code: `config(width: 256, height: 192, scale: 2.0, title: "Star Catch")
 
 class StarCatch
@@ -89,7 +93,9 @@ wave:square freq:523->1046 dur:0.10 env:decay vol:0.7
   {
     id: 'minimal-loop',
     name: '🌱 最小ループ（入門）',
+    nameEn: '🌱 Minimal Loop (Starter)',
     description: 'update と draw だけの最小構成。矢印キーと Z ボタンで色と動きを変えられます',
+    descriptionEn: 'Minimal update + draw starter. Move with arrow keys and press Z to change color',
     code: `config(width: 256, height: 192, scale: 2.0, title: "Hello Usakame")
 
 class HelloGame
@@ -130,7 +136,9 @@ run HelloGame.new
   {
     id: 'emoji-action',
     name: '🚀 絵文字アクション（Emoji Dodge）',
+    nameEn: '🚀 Emoji Action (Emoji Dodge)',
     description: '内蔵ドット絵文字だけで作る隕石よけ＆ジェム回収アクション',
+    descriptionEn: 'Meteor-dodging and gem-collecting action game built purely with built-in pixel emoji',
     code: `config(width: 256, height: 192, scale: 2.0, title: "Emoji Dodge")
 
 class EmojiDodge
@@ -214,7 +222,9 @@ run EmojiDodge.new
   {
     id: 'pixel-bgm',
     name: '🎵 ドット絵＋BGM（Carrot Rhythm）',
+    nameEn: '🎵 Pixel Art + BGM (Carrot Rhythm)',
     description: '@PALETTE・@SPRITE・@SFX・@MUSIC（MML）を使ったチップチューンサンプル',
+    descriptionEn: 'Chiptune sample featuring @PALETTE, @SPRITE, @SFX, and MML @MUSIC',
     code: `config(width: 256, height: 192, scale: 2.0, title: "Carrot Rhythm")
 
 class CarrotRhythm
@@ -323,7 +333,9 @@ ch2: triangle vol:0.50 mml: o3 l4 c g f g a f g2
   {
     id: 'tilemap-quest',
     name: '🗺️ タイルマップ探検（Mini Quest）',
+    nameEn: '🗺️ Tilemap Quest (Mini Quest)',
     description: '@MAP・mget・mdel で壁判定と宝箱回収を行うミニ探索ゲーム',
+    descriptionEn: 'Mini exploration game using @MAP, mget, and mdel for wall collisions and coin pickup',
     code: `config(width: 256, height: 192, scale: 2.0, title: "Mini Quest")
 
 class MiniQuest

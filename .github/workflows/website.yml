@@ -11,6 +11,7 @@ on:
       - 'scripts/mrbc_wasm/**'
       - 'vendor/mruby-compiler2-sys/**'
       - 'README.md'
+      - 'README.en.md'
       - 'THIRD_PARTY_LICENSES.md'
       - '.github/workflows/website.yml'
   workflow_dispatch:
@@ -79,6 +80,12 @@ jobs:
         run: |
           printf 'usakame.ongaeshi.me\n' > website/.vitepress/dist/CNAME
           test -s website/.vitepress/dist/index.html
+          test -s website/.vitepress/dist/en/index.html
+          test -s website/.vitepress/dist/en/try/index.html
+          test -s website/.vitepress/dist/en/reference/api.html
+          test -s website/.vitepress/dist/install.sh
+          test -s website/.vitepress/dist/install.ps1
+          sh -n website/.vitepress/dist/install.sh
           test -s website/.vitepress/dist/demo/uk.wasm
           test -s website/.vitepress/dist/try/index.html
           test -s website/.vitepress/dist/try/player.html

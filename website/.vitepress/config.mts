@@ -2,12 +2,14 @@ import { defineConfig } from 'vitepress'
 
 const SITE_URL = 'https://usakame.ongaeshi.me'
 const SITE_TITLE = 'Usakame (uk)'
-const SITE_DESCRIPTION =
+const SITE_DESCRIPTION_JA =
   'Ruby 1ファイルにロジック・スプライト・タイルマップ・サウンドを完結できる Rust + mrubyedge 製ゲームエンジン'
+const SITE_DESCRIPTION_EN =
+  'A Rust + mrubyedge game engine where logic, sprites, tilemaps, and sound live in a single Ruby file'
 
 export default defineConfig({
   title: SITE_TITLE,
-  description: SITE_DESCRIPTION,
+  description: SITE_DESCRIPTION_JA,
   lang: 'ja-JP',
   cleanUrls: true,
   lastUpdated: true,
@@ -19,12 +21,12 @@ export default defineConfig({
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { property: 'og:site_name', content: SITE_TITLE }],
     ['meta', { property: 'og:title', content: 'Usakame (uk) — Ruby 1ファイルで完結するゲームエンジン' }],
-    ['meta', { property: 'og:description', content: SITE_DESCRIPTION }],
+    ['meta', { property: 'og:description', content: SITE_DESCRIPTION_JA }],
     ['meta', { property: 'og:url', content: `${SITE_URL}/` }],
     ['meta', { property: 'og:image', content: `${SITE_URL}/og-image.png` }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
     ['meta', { name: 'twitter:title', content: 'Usakame (uk) — Ruby 1ファイルで完結するゲームエンジン' }],
-    ['meta', { name: 'twitter:description', content: SITE_DESCRIPTION }],
+    ['meta', { name: 'twitter:description', content: SITE_DESCRIPTION_JA }],
     ['meta', { name: 'twitter:image', content: `${SITE_URL}/og-image.png` }],
   ],
 
@@ -119,6 +121,117 @@ export default defineConfig({
         returnToTopLabel: '先頭へ戻る',
         sidebarMenuLabel: 'メニュー',
         darkModeSwitchLabel: '外観',
+        footer: {
+          message: 'MIT License — 制作したゲームの著作権は作者に帰属し、商用利用・配布ともに自由です。',
+          copyright: 'Copyright © 2026 ongaeshi (Usakame Project)',
+        },
+      },
+    },
+
+    en: {
+      label: 'English',
+      lang: 'en-US',
+      link: '/en/',
+      title: SITE_TITLE,
+      description: SITE_DESCRIPTION_EN,
+      head: [
+        ['meta', { property: 'og:title', content: 'Usakame (uk) — Single-File Ruby Game Engine' }],
+        ['meta', { property: 'og:description', content: SITE_DESCRIPTION_EN }],
+        ['meta', { property: 'og:url', content: `${SITE_URL}/en/` }],
+        ['meta', { name: 'twitter:title', content: 'Usakame (uk) — Single-File Ruby Game Engine' }],
+        ['meta', { name: 'twitter:description', content: SITE_DESCRIPTION_EN }],
+      ],
+      themeConfig: {
+        nav: [
+          {
+            text: 'Get Started',
+            items: [
+              { text: 'Make Games in Your Browser (No Install)', link: '/en/guide/browser-gamedev' },
+              { text: 'Install & Quick Start', link: '/en/guide/getting-started' },
+              { text: 'AI Agent Development Guide', link: '/en/guide/ai-agents' },
+            ],
+          },
+          { text: 'Try Usakame', link: '/en/try/' },
+          { text: 'Tutorial', link: '/en/tutorial/' },
+          { text: 'AI Agents', link: '/en/guide/ai-agents' },
+          { text: 'Prompt Maker', link: '/en/prompt/' },
+          {
+            text: 'Reference',
+            items: [
+              { text: 'CLI Command Cheat Sheet', link: '/en/reference/cli' },
+              { text: 'Engine API Specification', link: '/en/reference/api' },
+              { text: 'mrubyedge Ruby Compatibility', link: '/en/reference/mrubyedge-api' },
+              { text: 'Autonomous Game Dev Guide', link: '/en/reference/autonomous-gamedev' },
+              { text: 'Licenses & Attributions', link: '/en/reference/licenses' },
+            ],
+          },
+          { text: 'Play Games', link: 'https://usakame-games.ongaeshi.me/' },
+        ],
+
+        sidebar: {
+          '/en/guide/': [
+            {
+              text: 'Guides',
+              items: [
+                { text: 'Make Games in Your Browser', link: '/en/guide/browser-gamedev' },
+                { text: 'Install & Quick Start', link: '/en/guide/getting-started' },
+                { text: 'AI Agent Development Guide', link: '/en/guide/ai-agents' },
+              ],
+            },
+            {
+              text: 'Next Steps',
+              items: [
+                { text: 'AI Game Prompt Maker', link: '/en/prompt/' },
+                { text: 'Hands-On Tutorial', link: '/en/tutorial/' },
+                { text: 'CLI Command Cheat Sheet', link: '/en/reference/cli' },
+              ],
+            },
+          ],
+          '/en/tutorial/': [
+            {
+              text: 'Hands-On Tutorial (5 Steps)',
+              items: [
+                { text: 'Introduction & Overview', link: '/en/tutorial/' },
+                { text: 'Step 1: Minimal Game Loop & Input', link: '/en/tutorial/step1-loop-and-input' },
+                { text: 'Step 2: Pixel Art & Animation', link: '/en/tutorial/step2-sprites-and-animation' },
+                { text: 'Step 3: Tilemaps & Parallax Backgrounds', link: '/en/tutorial/step3-tilemap-and-camera' },
+                { text: 'Step 4: Sound, BGM, UI & Save Data', link: '/en/tutorial/step4-sound-ui-and-save' },
+                { text: 'Step 5: Export to Web & Desktop', link: '/en/tutorial/step5-export-and-publish' },
+              ],
+            },
+          ],
+          '/en/reference/': [
+            {
+              text: 'Reference',
+              items: [
+                { text: 'CLI Command Cheat Sheet', link: '/en/reference/cli' },
+                { text: 'Engine API Specification', link: '/en/reference/api' },
+                { text: 'mrubyedge Ruby Compatibility', link: '/en/reference/mrubyedge-api' },
+                { text: 'Autonomous Game Dev Guide', link: '/en/reference/autonomous-gamedev' },
+                { text: 'Licenses & Attributions', link: '/en/reference/licenses' },
+              ],
+            },
+          ],
+        },
+
+        outline: {
+          label: 'On this page',
+          level: [2, 3],
+        },
+        docFooter: {
+          prev: 'Previous page',
+          next: 'Next page',
+        },
+        lastUpdated: {
+          text: 'Last updated',
+        },
+        returnToTopLabel: 'Return to top',
+        sidebarMenuLabel: 'Menu',
+        darkModeSwitchLabel: 'Appearance',
+        footer: {
+          message: 'MIT License — You retain 100% copyright over your games; commercial use and distribution are completely free.',
+          copyright: 'Copyright © 2026 ongaeshi (Usakame Project)',
+        },
       },
     },
   },
@@ -129,18 +242,39 @@ export default defineConfig({
     search: {
       provider: 'local',
       options: {
-        translations: {
-          button: {
-            buttonText: 'ドキュメントを検索',
-            buttonAriaLabel: 'ドキュメントを検索',
+        locales: {
+          root: {
+            translations: {
+              button: {
+                buttonText: 'ドキュメントを検索',
+                buttonAriaLabel: 'ドキュメントを検索',
+              },
+              modal: {
+                noResultsText: '該当する結果が見つかりませんでした',
+                resetButtonTitle: '検索条件をクリア',
+                footer: {
+                  selectText: '選択',
+                  navigateText: '移動',
+                  closeText: '閉じる',
+                },
+              },
+            },
           },
-          modal: {
-            noResultsText: '該当する結果が見つかりませんでした',
-            resetButtonTitle: '検索条件をクリア',
-            footer: {
-              selectText: '選択',
-              navigateText: '移動',
-              closeText: '閉じる',
+          en: {
+            translations: {
+              button: {
+                buttonText: 'Search docs',
+                buttonAriaLabel: 'Search documentation',
+              },
+              modal: {
+                noResultsText: 'No matching results found',
+                resetButtonTitle: 'Clear search query',
+                footer: {
+                  selectText: 'to select',
+                  navigateText: 'to navigate',
+                  closeText: 'to close',
+                },
+              },
             },
           },
         },
@@ -149,9 +283,5 @@ export default defineConfig({
     socialLinks: [
       { icon: 'github', link: 'https://github.com/ongaeshi/usakame' },
     ],
-    footer: {
-      message: 'MIT License — 制作したゲームの著作権は作者に帰属し、商用利用・配布ともに自由です。',
-      copyright: 'Copyright © 2026 ongaeshi (Usakame Project)',
-    },
   },
 })

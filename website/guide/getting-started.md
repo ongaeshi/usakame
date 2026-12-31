@@ -9,9 +9,37 @@ Usakame を動かすために、Rust や Ruby の開発環境を事前にイン�
 
 配布バイナリには release ビルド済みの `uk.wasm` が圧縮同梱されているため、`uk browser` や `uk export web` も追加ツールなしで実行できます。
 
-## 1. バイナリをダウンロードして配置する
+## 1. バイナリをインストールする
 
-[GitHub Releases (latest)](https://github.com/ongaeshi/usakame/releases/latest) から利用中の OS に合うアーカイブを取得し、展開した `uk`（または `uk.exe`）を `PATH` の通ったディレクトリに置きます。
+### ワンライナーインストール（推奨）
+
+各 OS 向けの公式インストーラスクリプトを使うと、最新リリースバイナリの取得・配置・PATH 設定まで 1 コマンドで完了します。
+
+#### Windows (x64 / PowerShell)
+
+```powershell
+irm https://usakame.ongaeshi.me/install.ps1 | iex
+```
+
+`%LOCALAPPDATA%\Programs\usakame` に `uk.exe` を配置し、ユーザー環境変数 `Path` と現在の PowerShell セッションの `$env:Path` へ即座に反映します。同じウィンドウのまま `uk --version` や `uk new hello_game` をすぐ実行できます。
+
+#### macOS (Apple Silicon) / Linux (x64)
+
+```sh
+curl -fsSL https://usakame.ongaeshi.me/install.sh | sh
+```
+
+`$HOME/.local/bin/uk` にバイナリを配置します（macOS では Gatekeeper の隔離属性も自動で解除します）。`$HOME/.local/bin` が `PATH` に含まれていない場合は、使用シェルに応じた設定コマンドが最後に案内されます。
+
+::: tip バージョンや配置先の指定
+特定タグを導入したい場合は環境変数 `UK_VERSION`（例: `UK_VERSION=v1.0.0`）、配置先を変えたい場合は `UK_INSTALL_DIR` を指定できます。
+:::
+
+---
+
+### 手動ダウンロード（GitHub Releases）
+
+インストーラを使わず手動で配置したい場合は、[GitHub Releases (latest)](https://github.com/ongaeshi/usakame/releases/latest) から利用中の OS に合うアーカイブを取得し、展開した `uk`（または `uk.exe`）を `PATH` の通ったディレクトリに置きます。
 
 ### Windows (x64 / PowerShell)
 
