@@ -12,11 +12,22 @@
             margin: 0;
             padding: 0;
             width: 100%;
+            height: 100%;
             height: 100dvh;
             background: #0d1117;
             color: #fff1e8;
             font-family: monospace;
             overflow: hidden;
+            overscroll-behavior: none;
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
+            -webkit-tap-highlight-color: transparent;
+            padding-top: env(safe-area-inset-top);
+            padding-right: env(safe-area-inset-right);
+            padding-bottom: env(safe-area-inset-bottom);
+            padding-left: env(safe-area-inset-left);
         }
         #app {
             width: 100%;
@@ -159,13 +170,31 @@
         #fs-exit-btn {
             display: none;
             position: fixed;
-            top: 8px;
-            right: 8px;
+            top: calc(env(safe-area-inset-top) + 8px);
+            right: calc(env(safe-area-inset-right) + 8px);
             z-index: 1000;
-            opacity: 0.7;
+            opacity: 0.78;
+            backdrop-filter: blur(2px);
         }
+        #fs-exit-btn:active {
+            opacity: 1;
+        }
+        @media (pointer: coarse) {
+            .toolbar-btn {
+                min-height: 36px;
+                padding: 6px 12px;
+                font-size: 12px;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+            }
+        }
+        html:fullscreen #fs-exit-btn,
+        html:-webkit-full-screen #fs-exit-btn,
         html.uk-pseudo-fullscreen #fs-exit-btn {
-            display: inline-block;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
         }
         html:fullscreen #status-bar,
         html:-webkit-full-screen #status-bar,
@@ -175,8 +204,27 @@
         html:fullscreen #app,
         html:-webkit-full-screen #app,
         html.uk-pseudo-fullscreen #app {
+            grid-template-rows: 1fr auto;
+            grid-template-areas:
+                "canvas canvas"
+                "dpad ab";
+            padding: 4px 8px 8px;
+            gap: 4px;
+        }
+        html:fullscreen body.pad-hidden #app,
+        html:-webkit-full-screen body.pad-hidden #app,
+        html.uk-pseudo-fullscreen body.pad-hidden #app {
+            grid-template-rows: 1fr;
+            grid-template-areas: "canvas";
             padding: 0;
             gap: 0;
+        }
+        html:fullscreen #glcanvas,
+        html:-webkit-full-screen #glcanvas,
+        html.uk-pseudo-fullscreen #glcanvas {
+            border: none;
+            outline: none;
+            box-shadow: none;
         }
         .vpad-zone {
             display: flex;
@@ -184,6 +232,9 @@
             justify-content: center;
             touch-action: none;
             user-select: none;
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
+            -webkit-tap-highlight-color: transparent;
             padding: 6px;
         }
         body.pad-hidden .vpad-zone {
@@ -264,6 +315,43 @@
             color: #0d1117;
             border-color: #fff1e8;
             transform: scale(0.95);
+        }
+
+        @media (orientation: landscape) {
+            body:not(.pad-hidden) #app {
+                grid-template-columns: minmax(126px, auto) minmax(0, 1fr) minmax(126px, auto);
+                grid-template-rows: auto 1fr;
+                grid-template-areas:
+                    "status status status"
+                    "dpad canvas ab";
+                padding: 4px 10px 8px;
+                gap: 6px;
+            }
+            body:not(.pad-hidden) #dpad-zone,
+            body:not(.pad-hidden) #ab-zone {
+                justify-self: center;
+                align-self: center;
+            }
+            body:not(.pad-hidden) .dpad-pad {
+                width: clamp(104px, 28dvh, 138px);
+                height: clamp(104px, 28dvh, 138px);
+            }
+            body:not(.pad-hidden) .ab-pad {
+                width: clamp(112px, 30dvh, 140px);
+                height: clamp(92px, 24dvh, 114px);
+            }
+            body:not(.pad-hidden) .ab-btn {
+                width: clamp(44px, 12dvh, 54px);
+                height: clamp(44px, 12dvh, 54px);
+            }
+            html:fullscreen body:not(.pad-hidden) #app,
+            html:-webkit-full-screen body:not(.pad-hidden) #app,
+            html.uk-pseudo-fullscreen body:not(.pad-hidden) #app {
+                grid-template-rows: 1fr;
+                grid-template-areas: "dpad canvas ab";
+                padding: 4px 8px;
+                gap: 4px;
+            }
         }
     </style>
 </head>
@@ -771,35 +859,110 @@
                 new ResizeObserver(fitCanvas).observe(wrapEl);
             }
             window.addEventListener("resize", fitCanvas);
+            if (window.visualViewport) {
+                window.visualViewport.addEventListener("resize", fitCanvas);
+            }
             fitCanvas();
 
-            // Fullscreen support
+            // Prevent accidental touch-scrolling / rubber-banding inside the player iframe on mobile
+            document.addEventListener("touchmove", (e) => {
+                e.preventDefault();
+            }, { passive: false });
+
+            // Fullscreen support (native + parent-coordinated pseudo-fullscreen for iOS Safari / mobile)
+            const isEmbedded = Boolean(window.parent && window.parent !== window);
+            const canNativeFullscreen = Boolean(
+                (document.fullscreenEnabled || document.webkitFullscreenEnabled) &&
+                (document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen)
+            );
             let pseudoFs = false;
-            function toggleFullscreen() {
-                if (document.fullscreenElement || pseudoFs) {
-                    if (document.fullscreenElement && document.exitFullscreen) {
-                        document.exitFullscreen().catch(() => {});
-                    }
-                    pseudoFs = false;
-                    document.documentElement.classList.remove("uk-pseudo-fullscreen");
-                } else if (document.documentElement.requestFullscreen) {
-                    document.documentElement.requestFullscreen().catch(() => {
-                        pseudoFs = true;
-                        document.documentElement.classList.add("uk-pseudo-fullscreen");
-                    });
-                } else {
-                    pseudoFs = true;
-                    document.documentElement.classList.add("uk-pseudo-fullscreen");
-                }
-                requestAnimationFrame(fitCanvas);
+            let parentFs = false;
+
+            function isFullscreenActive() {
+                return Boolean(
+                    document.fullscreenElement ||
+                    document.webkitFullscreenElement ||
+                    pseudoFs ||
+                    parentFs
+                );
             }
-            fsToggleBtn.addEventListener("click", (e) => { e.stopPropagation(); toggleFullscreen(); canvasEl.focus(); });
-            fsExitBtn.addEventListener("click", (e) => { e.stopPropagation(); toggleFullscreen(); canvasEl.focus(); });
-            document.addEventListener("fullscreenchange", () => {
-                const isFs = Boolean(document.fullscreenElement || pseudoFs);
+
+            function syncFullscreenUi() {
+                const isFs = isFullscreenActive();
+                document.documentElement.classList.toggle("uk-pseudo-fullscreen", Boolean(pseudoFs || parentFs));
                 fsToggleBtn.classList.toggle("active", isFs);
+                fsToggleBtn.setAttribute("aria-pressed", isFs ? "true" : "false");
                 fsToggleBtn.textContent = isFs ? "[EXIT]" : "[FULL]";
                 fitCanvas();
+                requestAnimationFrame(fitCanvas);
+            }
+
+            function exitFullscreen() {
+                const nativeFsEl = document.fullscreenElement || document.webkitFullscreenElement;
+                if (nativeFsEl) {
+                    const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+                    if (exitFn) {
+                        try {
+                            const ret = exitFn.call(document);
+                            if (ret && typeof ret.catch === "function") {
+                                ret.catch(() => {});
+                            }
+                        } catch (_) {}
+                    }
+                }
+                pseudoFs = false;
+                if (isEmbedded && window.__ukPostToParent) {
+                    window.__ukPostToParent({ type: "uk-exit-fullscreen" });
+                }
+                parentFs = false;
+                syncFullscreenUi();
+            }
+
+            function enterFullscreen() {
+                if (canNativeFullscreen) {
+                    const root = document.documentElement;
+                    const reqFn = root.requestFullscreen || root.webkitRequestFullscreen;
+                    if (reqFn) {
+                        try {
+                            const ret = reqFn.call(root);
+                            if (ret && typeof ret.catch === "function") {
+                                ret.catch(() => {
+                                    if (isEmbedded && window.__ukPostToParent) {
+                                        window.__ukPostToParent({ type: "uk-request-fullscreen", pseudoOnly: true });
+                                    } else {
+                                        pseudoFs = true;
+                                        syncFullscreenUi();
+                                    }
+                                });
+                            }
+                            return;
+                        } catch (_) {}
+                    }
+                }
+                if (isEmbedded && window.__ukPostToParent) {
+                    window.__ukPostToParent({ type: "uk-request-fullscreen", pseudoOnly: true });
+                } else {
+                    pseudoFs = true;
+                    syncFullscreenUi();
+                }
+            }
+
+            function toggleFullscreen() {
+                if (isFullscreenActive()) {
+                    exitFullscreen();
+                } else {
+                    enterFullscreen();
+                }
+            }
+
+            fsToggleBtn.addEventListener("click", (e) => { e.stopPropagation(); toggleFullscreen(); canvasEl.focus(); });
+            fsExitBtn.addEventListener("click", (e) => { e.stopPropagation(); exitFullscreen(); canvasEl.focus(); });
+            document.addEventListener("fullscreenchange", syncFullscreenUi);
+            document.addEventListener("webkitfullscreenchange", syncFullscreenUi);
+            window.addEventListener("keydown", (e) => {
+                if (e.key === "Escape" && (pseudoFs || parentFs)) {
+                    exitFullscreen();
+                }
             });
 
             canvasEl.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -1139,6 +1302,12 @@
                     canvasEl.focus();
                 } else if (data.type === "uk-toggle-fullscreen") {
                     toggleFullscreen();
+                } else if (data.type === "uk-fullscreen-state") {
+                    parentFs = Boolean(data.active);
+                    if (!parentFs) {
+                        pseudoFs = false;
+                    }
+                    syncFullscreenUi();
                 } else if (data.type === "uk-toggle-pad") {
                     setPadVisible(!vpad.visible);
                 } else if (data.type === "uk-capture-screenshot") {

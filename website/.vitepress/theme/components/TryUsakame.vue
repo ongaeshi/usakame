@@ -60,10 +60,13 @@ const externalSource = ref<ExternalSourceResolution | null>(null)
 const externalBaseCode = ref<string | null>(null)
 
 // Player state
+const playerStageRef = ref<HTMLDivElement | null>(null)
 const iframeRef = ref<HTMLIFrameElement | null>(null)
 const iframeKey = ref<number>(0)
 const playerRunning = ref<boolean>(true)
 const playerReady = ref<boolean>(false)
+const isPlayerFullscreen = ref<boolean>(false)
+const isPseudoFullscreen = ref<boolean>(false)
 const screenInfo = ref<{ width: number; height: number; title: string }>({
   width: 256,
   height: 192,
@@ -114,6 +117,7 @@ let lastRunSignature: string | null = null
 let screenshotReqSeq = 1
 let recordingTimer: ReturnType<typeof setInterval> | null = null
 let lastAutoSuggestedScore = ''
+let savedScrollY = 0
 
 const pendingScreenshots = new Map<
   number,
@@ -301,7 +305,127 @@ function resetPlayer() {
   compileAndRun({ freshRestart: true })
 }
 
+function getNativeFullscreenElement(): Element | null {
+  if (typeof document === 'undefined') return null
+  const doc = document as Document & { webkitFullscreenElement?: Element | null }
+  return doc.fullscreenElement || doc.webkitFullscreenElement || null
+}
+
+function applyBodyScrollLock(locked: boolean) {
+  if (typeof document === 'undefined') return
+  document.documentElement.classList.toggle('uk-try-fs-lock', locked)
+  document.body.classList.toggle('uk-try-fs-lock', locked)
+}
+
+function postFullscreenStateToPlayer(active: boolean) {
+  if (typeof window === 'undefined') return
+  iframeRef.value?.contentWindow?.postMessage(
+    { type: 'uk-fullscreen-state', active },
+    window.location.origin,
+  )
+}
+
+function syncPlayerFullscreenState() {
+  const nativeFs = Boolean(getNativeFullscreenElement())
+  const active = nativeFs || isPseudoFullscreen.value
+  isPlayerFullscreen.value = active
+  applyBodyScrollLock(isPseudoFullscreen.value)
+  postFullscreenStateToPlayer(active)
+}
+
+function setPseudoFullscreen(active: boolean) {
+  if (typeof window === 'undefined') return
+  if (active === isPseudoFullscreen.value) {
+    syncPlayerFullscreenState()
+    return
+  }
+  if (active) {
+    savedScrollY = window.scrollY || 0
+  }
+  isPseudoFullscreen.value = active
+  syncPlayerFullscreenState()
+  if (active) {
+    sendPlayerCommand('uk-focus')
+  } else {
+    requestAnimationFrame(() => {
+      window.scrollTo(0, savedScrollY)
+    })
+  }
+}
+
+function enterPlayerFullscreen(options?: { pseudoOnly?: boolean }) {
+  if (typeof document === 'undefined' || !playerRunning.value) return
+  if (options?.pseudoOnly) {
+    setPseudoFullscreen(true)
+    return
+  }
+  const stage = playerStageRef.value as (HTMLDivElement & {
+    webkitRequestFullscreen?: () => Promise<void> | void
+  }) | null
+  const doc = document as Document & { webkitFullscreenEnabled?: boolean }
+  const canNative = Boolean(
+    stage &&
+      (doc.fullscreenEnabled || doc.webkitFullscreenEnabled) &&
+      (stage.requestFullscreen || stage.webkitRequestFullscreen),
+  )
+  if (canNative && stage) {
+    const reqFn = stage.requestFullscreen || stage.webkitRequestFullscreen
+    if (reqFn) {
+      try {
+        const ret = reqFn.call(stage)
+        if (ret && typeof (ret as Promise<void>).catch === 'function') {
+          ;(ret as Promise<void>).catch(() => {
+            setPseudoFullscreen(true)
+          })
+        }
+        return
+      } catch {
+        setPseudoFullscreen(true)
+        return
+      }
+    }
+  }
+  setPseudoFullscreen(true)
+}
+
+function exitPlayerFullscreen() {
+  if (typeof document === 'undefined') return
+  const doc = document as Document & {
+    webkitFullscreenElement?: Element | null
+    webkitExitFullscreen?: () => Promise<void> | void
+  }
+  if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+    const exitFn = doc.exitFullscreen || doc.webkitExitFullscreen
+    if (exitFn) {
+      try {
+        const ret = exitFn.call(doc)
+        if (ret && typeof (ret as Promise<void>).catch === 'function') {
+          ;(ret as Promise<void>).catch(() => {})
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  if (isPseudoFullscreen.value) {
+    setPseudoFullscreen(false)
+  } else {
+    syncPlayerFullscreenState()
+  }
+}
+
+function togglePlayerFullscreen() {
+  if (isPlayerFullscreen.value) {
+    exitPlayerFullscreen()
+  } else {
+    enterPlayerFullscreen()
+  }
+}
+
 function stopPlayer() {
+  if (isPlayerFullscreen.value) {
+    exitPlayerFullscreen()
+  }
   resetRecordingUiState()
   playerRunning.value = false
   playerReady.value = false
@@ -934,11 +1058,20 @@ function handleWindowMessage(ev: MessageEvent) {
 
   if (data.type === 'uk-player-ready') {
     playerReady.value = true
+    if (isPlayerFullscreen.value) {
+      postFullscreenStateToPlayer(true)
+    }
     if (pendingBundle) {
       const { bytes, mode } = pendingBundle
       pendingBundle = null
       sendBundleToIframe(bytes, mode)
     }
+  } else if (data.type === 'uk-request-fullscreen') {
+    enterPlayerFullscreen({ pseudoOnly: Boolean(data.pseudoOnly) })
+  } else if (data.type === 'uk-exit-fullscreen') {
+    exitPlayerFullscreen()
+  } else if (data.type === 'uk-toggle-fullscreen') {
+    togglePlayerFullscreen()
   } else if (data.type === 'uk-console') {
     const level: LogEntry['level'] =
       data.level === 'error' ? 'error' : data.level === 'warn' ? 'warn' : 'info'
@@ -1034,8 +1167,12 @@ function handleWindowMessage(ev: MessageEvent) {
 }
 
 function handleWindowKeydown(ev: KeyboardEvent) {
-  if (ev.key === 'Escape' && snsModalOpen.value) {
-    closeSnsModal()
+  if (ev.key === 'Escape') {
+    if (snsModalOpen.value) {
+      closeSnsModal()
+    } else if (isPseudoFullscreen.value) {
+      exitPlayerFullscreen()
+    }
   }
 }
 
@@ -1231,6 +1368,8 @@ onMounted(async () => {
   }
   window.addEventListener('message', handleWindowMessage)
   window.addEventListener('keydown', handleWindowKeydown)
+  document.addEventListener('fullscreenchange', syncPlayerFullscreenState)
+  document.addEventListener('webkitfullscreenchange', syncPlayerFullscreenState as EventListener)
   // Start loading mrbc.wasm immediately in parallel with CodeMirror & URL parsing
   const warmupPromise = warmupMrbcCompiler().catch(() => {})
   await initCodeMirror()
@@ -1242,6 +1381,9 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('message', handleWindowMessage)
   window.removeEventListener('keydown', handleWindowKeydown)
+  document.removeEventListener('fullscreenchange', syncPlayerFullscreenState)
+  document.removeEventListener('webkitfullscreenchange', syncPlayerFullscreenState as EventListener)
+  applyBodyScrollLock(false)
   if (bannerTimer) clearTimeout(bannerTimer)
   if (snsBannerTimer) clearTimeout(snsBannerTimer)
   resetRecordingUiState()
@@ -1453,11 +1595,17 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="uk-try-btn uk-try-btn-sm"
+              :class="{ 'uk-try-btn-primary': isPlayerFullscreen }"
               :title="isEn ? 'Toggle fullscreen' : 'フルスクリーン切替'"
+              :aria-pressed="isPlayerFullscreen ? 'true' : 'false'"
               :disabled="!playerRunning"
-              @click="sendPlayerCommand('uk-toggle-fullscreen')"
+              @click="togglePlayerFullscreen"
             >
-              {{ isEn ? '⛶ Full' : '⛶ 全画面' }}
+              {{
+                isPlayerFullscreen
+                  ? (isEn ? '✕ Exit Full' : '✕ 全画面解除')
+                  : (isEn ? '⛶ Full' : '⛶ 全画面')
+              }}
             </button>
             <button
               type="button"
@@ -1487,15 +1635,23 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="uk-player-stage">
+        <div
+          ref="playerStageRef"
+          class="uk-player-stage"
+          :class="{
+            'is-fullscreen': isPlayerFullscreen,
+            'is-pseudo-fullscreen': isPseudoFullscreen,
+          }"
+        >
           <iframe
             v-if="playerRunning"
             ref="iframeRef"
             :key="iframeKey"
-            src="/try/player.html?v=2"
+            src="/try/player.html?v=3"
             title="Try Usakame WASM Player"
             class="uk-player-iframe"
             allow="autoplay; gamepad; fullscreen"
+            allowfullscreen
           />
           <div v-else class="uk-player-stopped">
             <p>{{ isEn ? 'Player is stopped' : 'プレイヤーは停止中です' }}</p>
@@ -2141,6 +2297,38 @@ onBeforeUnmount(() => {
   background: #0d1117;
 }
 
+.uk-player-stage.is-pseudo-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  background: #0d1117;
+  touch-action: none;
+  overscroll-behavior: none;
+}
+
+.uk-player-stage:fullscreen,
+.uk-player-stage:-webkit-full-screen {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: #0d1117;
+  touch-action: none;
+  overscroll-behavior: none;
+}
+
+:global(html.uk-try-fs-lock),
+:global(body.uk-try-fs-lock) {
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+  touch-action: none !important;
+}
+
 .uk-player-iframe {
   width: 100%;
   height: 100%;
@@ -2196,7 +2384,7 @@ onBeforeUnmount(() => {
     height: 380px;
   }
 
-  .uk-player-stage {
+  .uk-player-stage:not(.is-pseudo-fullscreen):not(:fullscreen) {
     height: 400px;
   }
 }
