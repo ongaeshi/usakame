@@ -14,7 +14,7 @@ $cfg = {
   stage: arg(:stage, 1),              # 例: uk check game.rb stage=3
   phase: arg(:phase, :start),         # 例: :start | :shop | :boss（特定区間への直行検証）
   time_scale: arg(:time_scale, 1.0),  # 例: 0.25（レア遭遇や長待機イベントの時間短縮検証）
-  bot: arg(:bot, :none),              # :none | :idle | :mash | :human
+  bot: arg(:bot, :none),              # :none | :idle | :mash | :hold | :camp | :human
   god: arg(:god, false)               # 無敵デバッグ
 }
 
@@ -105,6 +105,13 @@ class BotInput
       @cur[(scene.frame / 20) % 2 == 0 ? :right : :left] = true
       @cur[1] = true if scene.frame % 4 == 0
       return
+    elsif @mode == :hold
+      @cur[1] = true
+      return
+    elsif @mode == :camp
+      # 定位置（例: 画面端や特定列）で同じ操作だけを繰り返す反証ボット
+      @cur[1] = true if scene.frame % 8 == 0
+      return
     end
 
     # :human ボット: 6〜11フレームごとに状況判断し、15%で見落とす
@@ -150,13 +157,13 @@ uk check game.rb --inputs tmp/human_play.json --frames 1800 --stats --trace tmp/
 uk check game.rb scene=play bot=human --seed 42 --frames 1800 --no-draw --stats
 ```
 
-ボットの生存時間や被弾率が人間プレイと大きく乖離していれば、ボットの反応遅延や見落とし率を人間の実測値に近づけます。
+ボットの生存時間や被弾率が人間プレイと大きく乖離していれば、ボットの反応遅延や見落とし率を人間の実測値に近づけます。あわせて、**Phase 1 で書いた「① 遊んでいる最中の感覚（1文）」どおりに感じたか**を人間プレイヤーに確認し、ズレがあれば数値ではなくルールや手触りへフィードバックします。
 
 ---
 
 ## 4. 複数シード統計 ＆ アブレーション（要素の足し引き）調整
 
-単一シードのテストは乱数の当たり外れに左右されるため、必ず複数シードで比較します。
+単一シードのテストは乱数の当たり外れに左右されるため、必ず複数シードで比較します。Phase 1 で言語化した「② 単純プレイが負ける理由」に対応する反証ボット（`:idle` / `:mash` / `:hold` / `:camp` のうち該当するもの）を必ず走らせます。
 
 ```powershell
 # 基準値（ベースライン）を 20 シード高速計測（--jobs auto で並列化、決着イベントで即打ち切り）
@@ -167,6 +174,10 @@ uk check game.rb scene=play bot=idle  --seeds 1..20 --jobs auto --frames 1800 --
 
 # 比較対象2: 連打ボット（連打が human ボットを上回るならリスク設計を見直す）
 uk check game.rb scene=play bot=mash  --seeds 1..20 --jobs auto --frames 1800 --no-draw --stats --stop-on-event clear,dead
+
+# 比較対象3（必要に応じ）: 押しっぱなし / 定位置固定操作ボット
+uk check game.rb scene=play bot=hold  --seeds 1..20 --jobs auto --frames 1800 --no-draw --stats --stop-on-event clear,dead
+uk check game.rb scene=play bot=camp  --seeds 1..20 --jobs auto --frames 1800 --no-draw --stats --stop-on-event clear,dead
 ```
 
 > **並列実行時の注意**: `--jobs auto` を使う 20 シード検証は、CPU スレッド競合による極端な遅延を避けるため **1 コマンドずつ直列に実行**してください。複数パターン（例: `human` / `idle` / `mash`）を別プロセスで同時並列実行する場合は `--jobs 2`〜`4` に抑えます。実行中は `stderr` に進捗（`[uk check --seeds] 4/20 seeds done (1.2s)`）が出力されます（抑制する場合は `-q` / `--quiet` を付与）。
@@ -175,6 +186,7 @@ uk check game.rb scene=play bot=mash  --seeds 1..20 --jobs auto --frames 1800 --
 1. 現在の `check_balance` 指標（`survived_frames`, `score`, `hits`, `clear` 率など）の `mean` / `min` / `max` / `median` をメモする。
 2. **1 回の反復で変える要素は 1〜2 個に絞る**（例: 敵弾速度を `2.0 -> 2.4`、または特定の敵種別を一時的に無効化）。
 3. 同じ `--seeds 1..20` で再計測し、以下の健全性基準を満たすまで調整する：
-   - `bot=human` の成績が `bot=idle` / `bot=mash` を明確に上回っていること。
-   - 極端な運ゲー（`min` と `max` の差が異常に大きい、序盤 3 秒で即死するシードがある等）がないこと。
-   - ステージ間の難易度曲線が滑らかであること（`stage=1`, `stage=2`, `stage=3` をそれぞれ `--seeds 1..10` で比較）。
+   - `bot=human` の成績が反証ボット（`idle` / `mash` / `hold` / `camp`）を明確に上回っていること（Phase 1 の②の実証）。
+   - 得点や進行を生むイベント（Phase 1 の③）が `trace_event` / `check_balance` で意図どおり発生し、特定行動だけに偏っていないこと。
+   - 時間経過に伴う難化（Phase 1 の④）が機能しており、後半で頭打ちや序盤 3 秒での理不尽な即死が起きていないこと。
+   - 極端な運ゲー（`min` と `max` の差が異常に大きい）がなく、ステージ間の難易度曲線が滑らかであること（`stage=1`, `stage=2`, `stage=3` をそれぞれ `--seeds 1..10` で比較）。

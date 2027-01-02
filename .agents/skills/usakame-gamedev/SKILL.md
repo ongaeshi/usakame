@@ -29,25 +29,26 @@ description: >-
 
 各フェーズの詳細チェックリストとコードパターンは `references/` 配下を参照してください。
 
-### Phase 1: コンセプト発散 ＆ 不変条件（Invariants）設計
+### Phase 1: 題材からの発散・足切り ＆ 面白さの源泉・不変条件設計
 詳細: [references/design-and-invariants.md](references/design-and-invariants.md)
 
-1. **複数案の発散と比較**: いきなり実装に入らず、方向＋2ボタンで成立するコアメカニクスを 2〜3 案出し、「操作の明快さ」「リスク＆リターン」「退屈な最適解の有無」で比較選定する。
-2. **退屈な最適解の排除**: 放置・1ボタン連打・画面端ガン待ち・安全地帯ループが最適戦略にならないルール（時間圧・前進インセンティブ・弾速/誘導・リソース循環）を設計段階で組み込む。
-3. **不変条件のコード化**: パズル可解性・マップ到達性・パラメータ整合性・バランス閾値を `def uk_verify(scene)` / `def check_balance(scene)`（または引数なし版）としてスクリプトに埋め込み、`uk check` で毎回自動検証する。
+1. **題材の受け取り（ランダムタグまたはテーマ文章）**: ユーザーから与えられたランダムタグ群またはテーマ文章を出発点にする（未指定ならユーザーに確認する）。タグが与えられた場合は**引き直し・無視をせず**、組み合わせにくくても曲解・別レイヤー化（主アクション＋パワーアップ等）してすべて活かす。
+2. **10案発散と足切り**: 既存作（`examples/` や既出作）を確認したうえで 10 案ほど出して比較し、**既存作とほぼ同じもの**・**同じ操作の繰り返しが最善になるもの**・**敵の位置や数が変わっても同じ場所で同じ操作を続ければ済むもの**を落とす。
+3. **面白さの源泉 4 点の明文化（実装前必須）**: コードを書く前に、①遊んでいる最中の感覚（1文）、②単純プレイ（何もしない・連打・押しっぱなし・定位置）が上手なプレイに負ける理由（書けない案はボツ）、③得点や進行が生まれる出来事、④時間がたつと何が難しくなるか、を文章化する。
+4. **不変条件のコード化**: 4 点を踏まえ、パズル可解性・マップ到達性・パラメータ整合性・バランス閾値を `def uk_verify_once(scene)` / `def uk_verify(scene)` / `def check_balance(scene)` としてスクリプトに埋め込み、`uk check` で毎回自動検証する。
 
 ### Phase 2: ファーストプレイアブル ＆ ボット・複数シード統計による調整
 詳細: [references/refinement-and-tuning.md](references/refinement-and-tuning.md)
 
 1. **テストフックの埋め込み（通常プレイ時はゼロ負荷）**:
    - `arg(:stage, 1)` / `arg(:scene, :title)` / `arg(:bot, :none)` で任意ステージ・ボット動作へ直行できるようにする。
-   - `update` 内で `trace(...)` / `trace_event(...)` を仕込む（`--trace` / `--stats` 無効時は no-op）。
+   - `update` 内で `trace(...)` / `trace_event(...)` を仕込む（Phase 1 の「③得点・進行が生まれる出来事」をイベント化し、`--trace` / `--stats` 無効時は no-op）。
 2. **人間風ボットと人間プレイ録画による較正**:
-   - `bot=human`（反応遅延 10〜18F、見落とし、操作クールダウンを持つボット）と `bot=idle` / `bot=mash`（放置・連打ボット）を実装し、意図した戦略が放置・連打を明確に上回るか検証する。
-   - 人間のテストプレイがある場合は `uk run game.rb --record play.json` で録画し、`uk check game.rb --inputs play.json --trace trace.json --stats` でボットの成績・生存時間と較正する。
+   - `bot=human`（反応遅延 10〜18F、見落とし、操作クールダウンを持つボット）と、Phase 1 の「②単純プレイが負ける理由」に対応する反証ボット（`bot=idle` / `bot=mash` / 必要に応じ `bot=hold`・`bot=camp`）を実装し、意図したプレイが単純プレイを明確に上回るか検証する。
+   - 人間のテストプレイがある場合は `uk run game.rb --record play.json` で録画し、`uk check game.rb --inputs play.json --trace trace.json --stats` でボットの成績と較正するとともに、**Phase 1 の「①遊んでいる最中の感覚（1文）」どおりに感じたか**を評価基準として確認する。
 3. **複数シード高速統計 ＆ アブレーション（要素の足し引き）**:
    - `uk check game.rb scene=play bot=human --seeds 1..20 --frames 1800 --no-draw --stats` で 20 シード分の生存フレーム・`trace_event`・`check_balance` 返却 Hash の **mean / min / max / median** を取得する。
-   - 敵種別・ギミック・弾速・出現間隔を 1 要素ずつ変更して再計測し、数値で難易度の偏りや空白時間（Idle 率）を補正する。
+   - 敵種別・ギミック・弾速・出現間隔を 1 要素ずつ変更して再計測し、数値で難易度の偏り・時間経過による難化（④）・空白時間（Idle 率）を補正する。
 
 ### Phase 3: 手触り（Game Feel）・視認性・サウンド仕上げ
 詳細: [references/feel-visuals-and-sound.md](references/feel-visuals-and-sound.md)
@@ -55,7 +56,7 @@ description: >-
 1. **手触り演出の実装**: ヒットストップ、画面揺れ（`camera` オフセット）、被弾フラッシュ、ノックバック、先行入力、コヨーテタイム、撃破パーティクルを追加する。
 2. **連続フレーム目視確認（`--strip` / `--capture-on`）**:
    - `uk run game.rb scene=play --inputs play.json --strip tmp/strip.png --frames 1..120 --step 10` でジャンプ軌道・ノックバック・弾幕視認性・UI 遷移を 1 枚のコンタクトシート PNG で確認する。
-   - `uk run game.rb --capture-on parry,catch --strip --capture-pad 3` で `trace_event` 発火時の前後フレームを自動収録し、点滅 UI は `--strip --frames 1..60 --step 10` または高デューティ比（`(@tick % 40) < 30`）で撮り逃しを防ぐ。
+   - `uk run game.rb --capture-on parry,catch --strip --capture-pad 3` で Phase 1 の「①遊んでいる最中の感覚」を生む決定的瞬間（`trace_event` 発火前後）を自動収録して絵として成立しているか確認する。点滅 UI は `--strip --frames 1..60 --step 10` または高デューティ比（`(@tick % 40) < 30`）で撮り逃しを防ぐ。
 3. **厳格チェックとアセット品質保証**:
    - `uk check game.rb --strict -g --frames 180` でテキストはみ出し・未使用 `@SPRITE` / `@OBJECTS`・実行時例外をゼロにする。
    - `uk spr game.rb -s`、`uk map game.rb -s`、`uk sfx game.rb --check-only -q` で全アセットの音割れ・無音・視認性を検証する。
